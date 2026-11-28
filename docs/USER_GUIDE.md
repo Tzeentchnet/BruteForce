@@ -240,6 +240,13 @@ so setup builds the game on the player's PC from their own disc. The
 install Python with the packages in `tools\requirements.txt`, Git, CMake and
 Visual Studio 2022 Build Tools before setting the game up.
 
+`Brute Force.cmd` uses the first Python 3.10 or later it can run: `python.exe`
+on PATH, then the `py` launcher, so a python.org install works without "Add
+python.exe to PATH". The Microsoft Store's `python.exe` alias is skipped. If
+neither is found, setup fails with exit code 9009. Close and reopen
+RecompLauncher after installing Python so that it sees the new install, then
+set the game up again.
+
 Both launcher steps run `Brute Force.cmd` with arguments. Without arguments,
 `Brute Force.cmd` still opens the launcher window described above.
 

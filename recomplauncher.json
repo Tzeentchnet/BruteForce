@@ -44,6 +44,7 @@
     "cache": [{ "path": "{data}/cache" }]
   },
   "exit_codes": {
+    "9009": "Python 3.10 or later wasn't found. Install it from python.org, then close and reopen RecompLauncher so it sees the new Python, and set up again.",
     "120": "The game's build is missing or out of date. Press Set Up Again on the game's page.",
     "121": "These settings can't be used together: scaled resolutions don't work with the depth or stencil aliases. Change one of them and play again."
   },

@@ -552,6 +552,23 @@ long-session acceptance remain open.
   at its top, a CRLF batch file, and no game data, binaries or logs.
   RecompLauncher itself has not installed or run it yet; open follow-ups are
   in [NEXTSTEPS](NEXTSTEPS.md#d-remaining-pipeline-and-compatibility-work).
+- A RecompLauncher user reported setup failing with "Error 9009" (Python not
+  found). Fixed on 2026-11-28. `Brute Force.cmd` used the first
+  `python.exe` that `where` found. That missed python.org installs made
+  without "Add python.exe to PATH", which leave only the `py` launcher. It
+  also picked the Microsoft Store alias in `WindowsApps`, which is on PATH,
+  is not Python, and exits 9009 itself. Reproduced locally with the alias
+  and `py.exe` on PATH: the previous script exited 9009. The batch file now
+  runs each candidate in turn, `python.exe` and then `py -3`, and uses the
+  first that reports Python 3.10 or later; `pythonw.exe` is taken from beside
+  that interpreter. If none qualifies, it prints the requirement and still
+  exits 9009, and `recomplauncher.json` now explains that code. Checked by
+  hand with four PATHs: a real interpreter, the alias plus `py`, the alias
+  only, and neither. The first two ran the launcher; the last two exited
+  9009 with the message. Two synthetic batch tests cover the `py` fallback
+  and the missing-Python exit. The fix shipped as release `v0.1.1` on
+  2026-11-28. The same change listed `recomplauncher.json` under `launchers`
+  in the recomp.fyi `.recomp.json`.
 - Settings, saves, caches and the headless play log were moved into one
   [data folder](USER_GUIDE.md#data-folder) on 2026-11-26:
   `%LOCALAPPDATA%\BruteForce`, `BRUTEFORCE_DATA`, or RecompLauncher's

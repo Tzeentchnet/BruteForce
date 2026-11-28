@@ -358,6 +358,56 @@ def test_batch_with_arguments_runs_headless_and_returns_the_exit_code(tmp_path):
     assert started["argv"] == ["--prepare", f"--game={disc}"]
 
 
+def _headless_batch_root(tmp_path):
+    root = tmp_path / "Brute Force (launcher) & co"
+    (root / "tools").mkdir(parents=True)
+    shutil.copyfile(ROOT / "Brute Force.cmd", root / "Brute Force.cmd")
+    (root / "tools" / "launcher.py").write_text(
+        "import sys\nprint('RAN', sys.executable)\nsys.exit(7)\n", encoding="utf-8",
+    )
+    return root
+
+
+def _system_path():
+    windir = os.environ.get("SystemRoot", r"C:\Windows")
+    return os.pathsep.join([str(Path(windir) / "System32"), windir])
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
+def test_batch_falls_back_to_the_py_launcher_without_python_on_path(tmp_path):
+    py = shutil.which("py.exe")
+    if py is None:
+        pytest.skip("the py launcher is unavailable")
+    root = _headless_batch_root(tmp_path)
+    env = os.environ.copy()
+    # A python.org install without "Add python.exe to PATH" leaves only py.exe.
+    env["PATH"] = os.pathsep.join([str(Path(py).parent), _system_path()])
+    result = subprocess.run(
+        [str(root / "Brute Force.cmd"), "--prepare"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 7, f"{result.stdout}\n{result.stderr}"
+    assert "RAN" in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
+def test_batch_without_python_names_the_requirement_and_returns_9009(tmp_path):
+    root = _headless_batch_root(tmp_path)
+    env = os.environ.copy()
+    # Keep the Microsoft Store alias, if any: it is on PATH but is not Python.
+    store = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WindowsApps"
+    env["PATH"] = os.pathsep.join([str(store), _system_path()])
+    if shutil.which("py.exe", path=env["PATH"]):
+        pytest.skip("a py launcher is installed system-wide")
+    result = subprocess.run(
+        [str(root / "Brute Force.cmd"), "--prepare"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 9009, f"{result.stdout}\n{result.stderr}"
+    assert "Python 3.10 or later" in result.stdout
+    assert "RAN" not in result.stdout
+
+
 def test_headless_prepare_forwards_to_the_build_setup(monkeypatch):
     calls = []
     monkeypatch.setattr(launcher.build, "main", lambda argv: calls.append(argv) or 0)

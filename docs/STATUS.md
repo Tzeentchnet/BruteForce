@@ -63,9 +63,9 @@ This is an experimental Windows release for the North American retail game:
   README; releases are source zips because the game is built on the player's
   PC. Settings, saves, caches and logs share one
   [data folder](USER_GUIDE.md#data-folder). Releases carry the manifest; the
-  current one is `v0.1.1`. A player's report shows RecompLauncher starting
+  current one is `v0.1.2`. A player's report shows RecompLauncher starting
   `v0.1.0`'s setup step. That setup stopped at the Python check when Python
-  was installed without being on PATH; `v0.1.1` fixes this. A full
+  was installed without being on PATH; `v0.1.2` fixes this. A full
   RecompLauncher setup and Play has not been confirmed yet, and the project is
   not in its catalog.
 - The pinned framework is xboxrecomp v0.18.0. Its clean patch replay, focused

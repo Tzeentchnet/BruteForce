@@ -566,7 +566,7 @@ memory, decoder, PFB and display-awake fixtures passed 17 cases, and the
 separate synchronization, presenter, pushbuffer and toolkit suite passed 61.
 These are synthetic results, not a title comparison.
 
-- RecompLauncher support shipped in release `v0.1.0`, and `v0.1.1` fixed its
+- RecompLauncher support shipped in release `v0.1.0`, and `v0.1.2` fixed its
   Python detection; see
   [COMPLETED](COMPLETED.md#d-pipeline-and-compatibility). Remaining: install
   the latest release through RecompLauncher's developer tools ("Add a build") and

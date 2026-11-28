@@ -566,8 +566,9 @@ long-session acceptance remain open.
   hand with four PATHs: a real interpreter, the alias plus `py`, the alias
   only, and neither. The first two ran the launcher; the last two exited
   9009 with the message. Two synthetic batch tests cover the `py` fallback
-  and the missing-Python exit. The fix shipped as release `v0.1.1` on
-  2026-11-28. The same change listed `recomplauncher.json` under `launchers`
+  and the missing-Python exit. The fix shipped as release `v0.1.2` on
+  2026-11-28. There is no `v0.1.1` release: that tag was pushed by mistake on
+  the commit before the fix, and its release was left as an unpublished draft. The same change listed `recomplauncher.json` under `launchers`
   in the recomp.fyi `.recomp.json`.
 - Settings, saves, caches and the headless play log were moved into one
   [data folder](USER_GUIDE.md#data-folder) on 2026-11-26:

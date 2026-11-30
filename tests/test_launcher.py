@@ -60,7 +60,7 @@ def test_settings_round_trip_and_missing_defaults(tmp_path):
     launcher.save_settings(path, values)
     assert launcher.load_settings(path) == values
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data == {"version": 4, "settings": values}
+    assert data == {"version": 5, "settings": values}
     path.write_text('{"version": 1, "settings": {"renderer": "cpu"}}', encoding="utf-8")
     assert launcher.load_settings(path) == {**launcher.DEFAULTS, "renderer": "cpu"}
     path.write_text(
@@ -75,12 +75,28 @@ def test_settings_round_trip_and_missing_defaults(tmp_path):
         '{"version": 4, "settings": {"audio_dsp": "xemu"}}', encoding="utf-8"
     )
     assert launcher.load_settings(path)["audio_dsp"] == "xemu"
-
+    # Version 4 saved every key, so its old defaults move to the new ones.
+    path.write_text(
+        '{"version": 4, "settings": {"visibility": "sync", "shader_cache": "0"}}',
+        encoding="utf-8",
+    )
+    moved = launcher.load_settings(path)
+    assert (moved["visibility"], moved["shader_cache"]) == ("async", "1")
+    path.write_text('{"version": 4, "settings": {}}', encoding="utf-8")
+    moved = launcher.load_settings(path)
+    assert (moved["visibility"], moved["shader_cache"]) == ("async", "1")
+    # From version 5 a saved choice of synchronous or no cache is kept.
+    path.write_text(
+        '{"version": 5, "settings": {"visibility": "sync", "shader_cache": "0"}}',
+        encoding="utf-8",
+    )
+    kept = launcher.load_settings(path)
+    assert (kept["visibility"], kept["shader_cache"]) == ("sync", "0")
 
 @pytest.mark.parametrize("data", [
     "not json",
     "[]",
-    '{"version": 5, "settings": {}}',
+    '{"version": 6, "settings": {}}',
     '{"version": true, "settings": {}}',
     '{"version": 1, "settings": {"unexpected": "1"}}',
     '{"version": 1, "settings": {"vsync": true}}',
@@ -128,13 +144,13 @@ def test_launcher_maps_every_setting_and_preserves_unrelated_environment():
     defaults = launcher.game_environment({}, {})
     assert defaults["RECOMP_GPU"] == "d3d11"
     assert "RECOMP_D3D11_WARP" not in defaults
-    assert defaults["RECOMP_GPU_PSCACHE"] == "0"
+    assert defaults["RECOMP_GPU_PSCACHE"] == "1"
     assert defaults["RECOMP_AUDIO"] == "1"
     assert defaults["RECOMP_APU_DSP"] == "fold"
     assert defaults["RECOMP_GPU_SCALE"] == "1"
     assert defaults["RECOMP_GPU_DIRECT_PRESENT"] == "0"
     assert defaults["RECOMP_GPU_STENCIL_ALIAS"] == "0"
-    assert defaults["RECOMP_GPU_ZPASS"] == "sync"
+    assert defaults["RECOMP_GPU_ZPASS"] == "async"
     assert defaults["RECOMP_PROGRAM_NEAR_ZERO"] == "hud"
     native = launcher.game_environment({"resolution": "native", "direct_present": "0"}, {})
     assert native["RECOMP_GPU_SCALE"] == "native"
@@ -262,7 +278,7 @@ def test_window_controls_and_game_lifecycle(tmp_path, monkeypatch):
         app.defaults()
         assert app.variables["renderer"].get() == "Direct3D 11 (default)"
         assert app.variables["resolution"].get() == "480p (guest)"
-        app.variables["shader_cache"].set("On")
+        app.variables["shader_cache"].set("On (default)")
         app.variables["program_near_zero"].set("Screen-zero (HUD and glow)")
         assert str(app.boxes["shader_cache"]["state"]) == "readonly"
         assert str(app.boxes["stencil_alias"]["state"]) == "readonly"

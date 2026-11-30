@@ -136,16 +136,22 @@ API failures are reported and retried on subsequent state updates. This is
 not a launcher default and has only synthetic window-state coverage so far.
 
 The Graphics tab selects the default D3D11 renderer or the CPU reference,
-internal resolution, GPU or CPU vertex and texture processing, and the
-optional persistent pixel shader cache. Internal-resolution choices are
+internal resolution, GPU or CPU vertex and texture processing, the
+persistent pixel shader cache (on by default) and visibility reports
+(asynchronous by default). Internal-resolution choices are
 **Native (match output)**, 2160p, 1440p, 1080p, 720p and the default
 480p guest resolution. These are 4:3 picture heights: for example, 2160p is
 a 2880x2160 rendered picture inside a 3840x2160 output. They do not add
 widescreen; true Hor+ is not implemented. The Experimental tab exposes
-window clipping, asynchronous visibility reports, programmable near-plane
-clipping, depth and stencil aliases, and shared GPU presentation. The launcher
-defaults to Direct3D 11 at 480p with experimental options off or using their
-existing defaults; existing saved renderer choices are retained. Graphical
+window clipping, programmable near-plane clipping, depth and stencil aliases,
+and shared GPU presentation. The launcher defaults to Direct3D 11 at 480p,
+asynchronous visibility reports and the shader cache, with experimental
+options off or using their existing defaults; existing saved choices are
+retained. Settings files from earlier launchers (settings version 4 or
+older) stored every option, so they cannot tell the old Synchronous and
+cache-Off defaults from a deliberate choice: when they are loaded,
+Synchronous becomes Asynchronous and cache Off becomes On. Choose
+Synchronous or Off again to keep it; it is then retained. Graphical
 `build.py` runs also default to D3D11 unless `RECOMP_GPU` explicitly selects
 another path. The individual GPU paths have the limitations below.
 The planned Vulkan-first default and D3D12 startup fallback are design work
@@ -651,7 +657,8 @@ python tools\bench.py --scene movement --runs 1 --retries 0 --threads 4 `
 This requires one Basic Controls confirmation. It is phase attribution for
 the existing movement gap, not another renderer comparison or performance
 acceptance run.
-Synchronous precise visibility remains the default. Set
+Without a launcher, synchronous precise visibility remains the executable's
+default; the launchers select asynchronous reports. Set
 `RECOMP_GPU_ZPASS=async` to select the exact ordered asynchronous report path;
 it never fabricates a count and retains bounded backpressure. D3D11 remains
 the graphical default and retail comparison path
@@ -864,8 +871,10 @@ Microsoft, Digital Anvil, and intro-montage frames with zero guest/GPU
 conflicts. No matched gameplay, performance, VRAM, native-4K-display or
 original-hardware validation has been completed.
 
-`RECOMP_GPU_PSCACHE=1` enables the optional persistent combiner pixel-shader
-cache (also available in the launcher). It is off by default. After a shader
+`RECOMP_GPU_PSCACHE=1` enables the persistent combiner pixel-shader cache.
+Both launchers turn it on by default, so scenes already seen do not pause to
+compile their shaders again; the executable started without a launcher, and
+benchmarks, leave it off unless it is set. After a shader
 has compiled successfully, later launches can reuse its bytecode from
 `cache\shader-cache` in the [data folder](#data-folder) (or
 `%LOCALAPPDATA%\BruteForce\shader-cache` when the executable is started
@@ -886,12 +895,18 @@ intended warm-start effect: cold compile-and-create requests reached
 30.623 ms, while warm lookup-and-create requests reached at most 0.535 ms.
 Stationary and movement flip throughput did not show a corresponding
 steady-state gain. The title captures were visually matched but not
-byte-identical or frame-locked, so the cache remains off by default.
+byte-identical or frame-locked; that output-identity gate remains open. The
+launcher default follows a player report of compile pauses and a user
+decision on 2026-11-29 ([findings](FINDINGS.md#2026-11-29-player-report-variable-frame-rate-and-exit-crash)).
 
-`RECOMP_GPU_ZPASS=async` enables experimental asynchronous GPU visibility
-reports; synchronous reports remain the default. D3D11 and Vulkan preserve
-ordered publication and bounded backpressure. Their synthetic hardware
-fixtures pass, but the option remains experimental in the title.
+`RECOMP_GPU_ZPASS=async` enables asynchronous GPU visibility reports. Both
+launchers select it by default; the executable started without a launcher,
+and benchmarks, use synchronous reports unless it is set. The synchronous path
+stalls the game thread on the GPU for each report read (2.0–2.6 s of every
+10 s in one player's world scenes). D3D11 and Vulkan preserve ordered
+publication and bounded backpressure, and their synthetic hardware fixtures
+pass. A reviewed six-run campaign found no visibility artifact and an 11.7%
+throughput gain, but the title's overall performance gates remain open.
 
 `RECOMP_GPU_DEPTH_TEXTURE=1` enables experimental `LIN_D24S8` depth-texture
 aliases on D3D11. It only accepts exact matches to GPU-created D24S8 surfaces

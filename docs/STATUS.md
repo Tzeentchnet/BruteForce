@@ -57,17 +57,34 @@ This is an experimental Windows release for the North American retail game:
 - Internal-resolution scaling retains a 4:3 picture; true widescreen is not
   implemented.
 - Experimental rendering and performance options remain default-off unless
-  explicitly documented otherwise.
+  explicitly documented otherwise. Asynchronous visibility reports and the
+  persistent pixel-shader cache are now launcher defaults, by user decision
+  after a player reported frame rates swinging between 6 and 60 fps. That
+  player's world scenes spent 2.0–2.6 s of every 10 s waiting on synchronous
+  visibility reads. The change rests on the earlier reviewed campaigns, not on
+  new performance evidence; the performance gates and the cache's
+  output-identity gate remain open. Settings saved by earlier launchers move
+  to the new defaults once, because they stored every option; choices saved
+  from now on are kept. The executable started without a launcher keeps the
+  old behaviour.
+- Closing the game window no longer risks an access violation in the
+  DirectSound thread while audio shuts down; framework patch 0049 detaches
+  the APU first. The old exit crashed in four of six local closes; the fix had
+  no crash in eight. Once the guest has started, the executable now exits
+  without removing its MMIO handler or unmapping guest memory, because guest
+  threads can still be polling the APU.
 - [RecompLauncher](https://recomplauncher.com) can set the game up from the
   player's disc image and start it, using the build tools listed in the
   README; releases are source zips because the game is built on the player's
   PC. Settings, saves, caches and logs share one
   [data folder](USER_GUIDE.md#data-folder). Releases carry the manifest; the
-  current one is `v0.1.2`. A player's report shows RecompLauncher starting
+  current one is `v0.1.3`, which carries the exit-crash fix and the new
+  graphics defaults above. A player's report shows RecompLauncher starting
   `v0.1.0`'s setup step. That setup stopped at the Python check when Python
-  was installed without being on PATH; `v0.1.2` fixes this. A full
-  RecompLauncher setup and Play has not been confirmed yet, and the project is
-  not in its catalog.
+  was installed without being on PATH; `v0.1.2` fixes this. A later player's
+  log shows a RecompLauncher-installed game started with Play and running into
+  the tutorial's world scenes; its release version is not recorded in the
+  log. The project is not in RecompLauncher's catalog.
 - The pinned framework is xboxrecomp v0.18.0. Its clean patch replay, focused
   synthetic fixtures, retail regeneration, and bounded CPU and D3D11 Basic
   Controls smokes pass. Brute Force also enables a default-off framework

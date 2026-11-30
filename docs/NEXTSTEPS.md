@@ -4,9 +4,12 @@ The rendering architecture is in [RENDERING.md](RENDERING.md),
 the performance plan is in [PERFPLAN.md](PERFPLAN.md), measured
 results are in [FINDINGS.md](FINDINGS.md), and framework work is
 tracked in [UPSTREAM.md](UPSTREAM.md). The current framework pin is xboxrecomp
-v0.18.0 at `37b61d589168adee3680fabd51805ee81427bf07` with 44 local patches
+v0.18.0 at `37b61d589168adee3680fabd51805ee81427bf07` with 45 local patches
 and no separate selected upstream commits. Its reconstructed tree is
-`23a92b43c0042297160e985b31d61308e0d15da6`. The clean patch replay and
+`3344142772e2fddaa43ad94026897c579330c771`; runtime-only patch 0049 (APU
+detach before shutdown) moved it from
+`23a92b43c0042297160e985b31d61308e0d15da6`, and its fixture, toolkit
+verification and retail close checks pass. On the earlier tree, the clean patch replay and
 exact reverse application, toolkit verification, and the new presentation-
 provider fixture passed; focused v0.18 framework fixtures passed 32
 CTests, the FCMOV/WBINVD fixtures passed nine tests, and the project DSP
@@ -122,10 +125,21 @@ Completed, superseded and closed boundary entries are in
   no visible visibility artifact or asynchronous query/device error. Async
   improved mean reviewed world cadence from 27.401 to 30.606 changes/s and
   the mean 1% low from 13.757 to 15.697/s. G3 fell from 69.367% to 65.467%.
-  The 1% low remains below 24/s and G3 remains far above 10%, so async stays
-  opt-in. One synchronous boot stalled after flip 12 and succeeded on retry;
-  all three asynchronous attempts completed. These are matched guest-surface
-  scene reviews, not CPU-reference or physical-presentation equivalence.
+  The 1% low remains below 24/s and G3 remains far above 10%. One
+  synchronous boot stalled after flip 12 and succeeded on retry; all three
+  asynchronous attempts completed. These are matched guest-surface scene
+  reviews, not CPU-reference or physical-presentation equivalence.
+  **Settled 2026-11-29 (user decision):** async reports and the persistent
+  shader cache are now player-launcher defaults (launcher settings version 5
+  moves version 4 files' saved sync and cache-off values to the new
+  defaults once), after a player's world scenes
+  spent 2.0–2.6 s of every 10 s on synchronous reads
+  ([findings](FINDINGS.md#2026-11-29-player-report-variable-frame-rate-and-exit-crash)).
+  The executable's own default and benchmark baselines stay synchronous with
+  no cache. Still open: G2/G3 for the whole path; the cache's strict
+  output-identity gate; a reviewed in-world comparison of sync and async on the
+  current generation; and confirmation, from a player log with the new
+  defaults, that the 6 fps dips were cold shader compiles.
 - Both variants of the new movement campaign logged unsupported texture
   format `0x2E` (`LIN_D24S8`). Its effect on the visible image is not yet
   established; the CPU reference also lacks a decoder for that format.
@@ -566,8 +580,9 @@ memory, decoder, PFB and display-awake fixtures passed 17 cases, and the
 separate synchronization, presenter, pushbuffer and toolkit suite passed 61.
 These are synthetic results, not a title comparison.
 
-- RecompLauncher support shipped in release `v0.1.0`, and `v0.1.2` fixed its
-  Python detection; see
+- RecompLauncher support shipped in release `v0.1.0`, `v0.1.2` fixed its
+  Python detection, and `v0.1.3` (2026-11-29) shipped the window-close exit
+  fix and the asynchronous-visibility and shader-cache defaults; see
   [COMPLETED](COMPLETED.md#d-pipeline-and-compatibility). Remaining: install
   the latest release through RecompLauncher's developer tools ("Add a build") and
   confirm setup, the settings page and Play, then submit the project to the

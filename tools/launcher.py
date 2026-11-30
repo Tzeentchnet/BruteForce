@@ -15,7 +15,7 @@ from tkinter import messagebox, ttk
 import build
 
 
-SETTINGS_VERSION = 4
+SETTINGS_VERSION = 5
 
 
 @dataclass(frozen=True)
@@ -90,8 +90,13 @@ SETTINGS = (
     ),
     Setting(
         "shader_cache", "Graphics", "Persistent pixel-shader cache",
-        "Reuse compiled combiner shaders on later launches. Experimental; off by default.",
-        (("0", "Off"), ("1", "On")), "0", True,
+        "Reuse compiled combiner shaders on later launches, avoiding compile pauses in scenes already seen.",
+        (("0", "Off"), ("1", "On (default)")), "1", True,
+    ),
+    Setting(
+        "visibility", "Graphics", "Visibility reports",
+        "Asynchronous reports avoid stalling the game on the GPU. Synchronous is the slower comparison path.",
+        (("async", "Asynchronous (default)"), ("sync", "Synchronous")), "async", True,
     ),
     Setting(
         "window_clip", "Experimental", "Guest window clipping",
@@ -104,11 +109,6 @@ SETTINGS = (
         (("hud", "HUD without additive bloom (recommended)"),
          ("inherit", "Legacy (inherit environment; may flicker)"),
          ("0", "Legacy (force)"), ("1", "Screen-zero (HUD and glow)")), "hud",
-    ),
-    Setting(
-        "visibility", "Experimental", "Visibility reports",
-        "Async reports may change timing and have limited gameplay validation.",
-        (("sync", "Synchronous"), ("async", "Asynchronous")), "sync", True,
     ),
     Setting(
         "depth_texture", "Experimental", "Depth texture aliases",
@@ -163,15 +163,21 @@ def load_settings(path):
         data = json.load(stream)
     if (not isinstance(data, dict) or set(data) != {"version", "settings"}
             or type(data["version"]) is not int
-            or data["version"] not in (1, 2, 3, SETTINGS_VERSION)):
+            or data["version"] not in (1, 2, 3, 4, SETTINGS_VERSION)):
         raise LauncherError("Unsupported settings file format or version")
     settings = data["settings"]
     if data["version"] < SETTINGS_VERSION and isinstance(settings, dict):
         settings = dict(settings)
         if data["version"] == 1 and settings.get("program_near_zero", "inherit") == "inherit":
             settings["program_near_zero"] = "hud"
-        if settings.get("audio_dsp", "xemu") == "xemu":
+        if data["version"] < 4 and settings.get("audio_dsp", "xemu") == "xemu":
             settings["audio_dsp"] = "fold"
+        # Version 4 files saved every key, so the old defaults cannot be told
+        # apart from a deliberate choice: move them to the new defaults.
+        if settings.get("visibility", "sync") == "sync":
+            settings["visibility"] = "async"
+        if settings.get("shader_cache", "0") == "0":
+            settings["shader_cache"] = "1"
     return validate_settings(settings)
 
 

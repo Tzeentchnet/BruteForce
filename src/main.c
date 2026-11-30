@@ -32,15 +32,40 @@ static LONG CALLBACK handle_mmio(PEXCEPTION_POINTERS exception)
                                         : EXCEPTION_CONTINUE_SEARCH;
 }
 
+/* Shut the APU down while guest threads may still be running. Closing the
+ * window ends the run from the window thread while DirectSound keeps polling
+ * the APU's registers; detaching first lets those accesses finish against the
+ * instance and completes later ones against no model, instead of the access
+ * violation that clearing g_apu_state and freeing it used to cause at exit.
+ *
+ * apu_hook_detach is not reentrant, and closing the window can run the exit
+ * hooks on the window thread and the game thread at once, so only the first
+ * caller detaches. Returns 1 when this call shut the APU down, 0 when another
+ * thread got there first or register accesses were still in progress, in
+ * which case the instance stays allocated. */
+static volatile LONG g_audio_shutdown_claimed;
+
+static int shutdown_audio(void)
+{
+    MCPXAPUState *apu = NULL;
+
+    if (InterlockedExchange(&g_audio_shutdown_claimed, 1) != 0)
+        return 0;
+    if (!apu_hook_detach(1000, &apu)) {
+        fprintf(stderr, "[APU] Leaving the APU allocated: register accesses did not finish\n");
+        return 0;
+    }
+    if (apu != NULL)
+        mcpx_apu_shutdown(apu);
+    return 1;
+}
+
 static void finalize_audio_before_exit(const char *why)
 {
-    MCPXAPUState *apu = g_apu_state;
-
-    if (apu == NULL)
+    if (g_apu_state == NULL)
         return;
     fprintf(stderr, "[APU] Finalizing before %s exit\n", why);
-    g_apu_state = NULL;
-    mcpx_apu_shutdown(apu);
+    (void)shutdown_audio();
 }
 
 static char *absolute_path(const char *path, const char *kind)
@@ -314,6 +339,8 @@ int main(int argc, char **argv)
     int memory_ready = 0;
     int kernel_ready = 0;
     int usb_attempted = 0;
+    int guest_started = 0;
+    int audio_released = 1;
     int usb_requested = getenv("RECOMP_USB") != NULL;
     int audio_requested = 0;
     PVOID mmio_handler = NULL;
@@ -398,6 +425,7 @@ int main(int argc, char **argv)
     bruteforce_profile_init();
     xbox_WatchdogStart();
     printf("Starting guest entry point 0x%08X\n", BRUTEFORCE_XBE_ENTRY_POINT);
+    guest_started = 1;
     entry();
     printf("Guest entry point returned\n");
     result = 0;
@@ -413,10 +441,17 @@ cleanup:
     }
     if (kernel_ready)
         xbox_kernel_shutdown();
-    if (g_apu_state != NULL) {
-        MCPXAPUState *apu = g_apu_state;
-        g_apu_state = NULL;
-        mcpx_apu_shutdown(apu);
+    if (g_apu_state != NULL)
+        audio_released = shutdown_audio();
+    if (guest_started || !audio_released) {
+        /* Guest threads, such as DirectSound's APU poll, can outlive the
+         * entry point, and a timed-out detach leaves an APU access in
+         * progress: both need the MMIO handler and guest memory until the
+         * process ends. */
+        fprintf(stderr, "Exiting without removing the MMIO handler or unmapping guest memory\n");
+        fflush(stdout);
+        fflush(stderr);
+        ExitProcess((UINT)result);
     }
     if (mmio_handler != NULL && !RemoveVectoredExceptionHandler(mmio_handler)) {
         fprintf(stderr, "Cannot remove the MMIO handler (Windows error %lu)\n",

@@ -10,6 +10,71 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-11-29 player report: variable frame rate and exit crash
+
+A player reported frame rates that swung between 6 and 60 fps and attached a
+RecompLauncher log. It is a single unscripted run: North American retail,
+RTX 3080 (D3D11 hardware device, feature level 11_0), 640x480 internal
+resolution, GPU vertex programs, one guest CPU, the 1 ms zero-delay backoff,
+and **VSync off** (the launcher default is on). The run used the synchronous
+visibility default and had no persistent shader cache. Its periodic lines
+are 10-second flip averages; they cannot show sub-second dips, and none is a
+distinct-world-frame rate.
+
+| Interval | Flips/s | Visibility reads | Synchronous wait |
+| --- | ---: | ---: | ---: |
+| Menus and intro | 26.27 | 4,096 | 63.3 ms |
+| Tutorial load | 43.30 | 898 | 104.9 ms |
+| World | 26.17 | 45,462 | 2,255.3 ms |
+| World | 52.91 | 16,319 | 1,982.6 ms |
+| World | 46.04 | 41,161 | 2,580.8 ms |
+
+**Observation:** in world intervals the game thread waited 2.0–2.6 s of every
+10 s on synchronous visibility reads, 7.3–8.4 ms per flip. That is about
+twice the 4.244 ms/flip measured in the
+[reviewed sync/async campaign](#reviewed-synchronous-versus-asynchronous-visibility-2026-11-03)
+on an RTX 5070. Other per-flip costs were small (readback 1.8–2.4 ms per
+flip). Intervals that entered new scenes compiled 24, 3 and 5 combiner
+shaders. **Hypothesis, not measured:** the short 6 fps dips are those cold
+shader compiles (the [cache measurement](#launcher-and-pixel-shader-cache) found 388–458 ms of compiling
+per scene cold, about 5 ms warm), with visibility stalls adding to them, and
+VSync off makes a flip counter overstate visible change. The log also showed
+the known unsupported format `0x2E` and one rejected unsafe colour-alias
+draw; neither is linked to the rate.
+
+**Default change (user decision, 2026-11-29):** asynchronous visibility
+reports and the persistent pixel-shader cache became the player-launcher
+defaults (`tools/launcher.py` and `recomplauncher.json`). The evidence is the
+existing six-run A/B/A visibility campaign (+11.7% reviewed world changes,
++14.1% 1% low, no visibility artifact in 6,903 reviewed captures) and the
+cache's cold/warm campaign. Neither closes G2/G3. The cache's strict
+output-identity gate (0.06–0.13% of pixels differed in unlocked first
+captures, cause not established) remains open. Saved explicit choices are
+kept, the executable's own default without a launcher remains synchronous
+with no cache, and benchmarks still set both explicitly. On generation
+`20261121-005939-bc768cc6` (toolkit tree
+`f487f1d6c49b280c5a94c57838968e27eedcc901`, four raster threads, audio on),
+one scripted movement smoke with both options reached the world at 87.69 s.
+It wrote 43,171–196,522 asynchronous reports per interval with zero
+synchronous waits, no query or device error, and 23 cold shader compiles in
+its first world interval. This is a functional check, not a performance
+comparison: its flip rates (35.1 stationary, 63.6 movement) are unreviewed
+and from one run.
+
+**Exit crash (fixed):** the report ended with `[FBWIN] window closed:
+exiting`, `[APU] Shutting down MCPX APU...`, then an access violation at
+`image+0x1E9B5DD` reading `0xFE81200C` (guest APU offset `0x200C`), on the
+DirectSound thread. The exit hook had cleared `g_apu_state` and freed the APU
+while that thread kept polling its registers. The next access was declined by
+the MMIO trap and became a real fault. With the old exit code, closing the
+window after about 60 s crashed in four of six local runs: three matched the
+player's instruction and address, and one was a write to guest APU offset
+`0x202FC`. The process exit code stayed 0 because the window thread's
+`TerminateProcess` races the fault. With framework patch 0049
+([UPSTREAM item 52](UPSTREAM.md)), which detaches the APU from its registers
+before shutdown, eight closes (seven at about 60 s, one at 150 s) all ended
+with `[APU] Shutdown complete` and no crash.
+
 ## 2026-11-23 complete BXML and BXSD decode
 
 Static analysis of the retail executable and the 56 local `data\*.tgz`

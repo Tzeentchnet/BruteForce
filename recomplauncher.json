@@ -30,7 +30,7 @@
       "id": "main",
       "format": "json",
       "file": [{ "path": "{data}/settings.json" }],
-      "new": { "version": "4", "settings/renderer": "\"d3d11\"" }
+      "new": { "version": "5", "settings/renderer": "\"d3d11\"" }
     }
   ],
   "saves": [
@@ -116,12 +116,12 @@
     },
     {
       "id": "shader_cache", "label": "Shader cache", "group": "Graphics",
-      "help": "Keeps compiled shaders between sessions. Experimental.",
+      "help": "Keeps compiled shaders between sessions, so scenes you've seen don't pause to compile them again.",
       "choices": [
-        { "label": "Off", "set": { "settings/shader_cache": "\"0\"" } },
-        { "label": "On", "set": { "settings/shader_cache": "\"1\"" } }
+        { "label": "On", "set": { "settings/shader_cache": "\"1\"" } },
+        { "label": "Off", "set": { "settings/shader_cache": "\"0\"" } }
       ],
-      "defaults": { "settings/shader_cache": "\"0\"", "settings/renderer": "\"d3d11\"" },
+      "defaults": { "settings/shader_cache": "\"1\"", "settings/renderer": "\"d3d11\"" },
       "when": { "settings/renderer": "\"d3d11\"" }
     },
     {
@@ -142,6 +142,16 @@
         { "label": "CPU", "set": { "settings/gpu_textures": "\"0\"" } }
       ],
       "defaults": { "settings/gpu_textures": "\"1\"", "settings/renderer": "\"d3d11\"" },
+      "when": { "settings/renderer": "\"d3d11\"" }
+    },
+    {
+      "id": "visibility", "label": "Visibility reports", "group": "Graphics", "advanced": true,
+      "help": "Asynchronous keeps the game from waiting on your graphics card. Synchronous is slower and is for comparison.",
+      "choices": [
+        { "label": "Asynchronous", "set": { "settings/visibility": "\"async\"" } },
+        { "label": "Synchronous", "set": { "settings/visibility": "\"sync\"" } }
+      ],
+      "defaults": { "settings/visibility": "\"async\"", "settings/renderer": "\"d3d11\"" },
       "when": { "settings/renderer": "\"d3d11\"" }
     },
     {
@@ -182,16 +192,6 @@
         { "label": "On", "set": { "settings/window_clip": "\"1\"" } }
       ],
       "defaults": { "settings/window_clip": "\"0\"" }
-    },
-    {
-      "id": "visibility", "label": "Visibility reports", "group": "Experimental",
-      "help": "Asynchronous may change timing and is barely tested in play.",
-      "choices": [
-        { "label": "Synchronous", "set": { "settings/visibility": "\"sync\"" } },
-        { "label": "Asynchronous", "set": { "settings/visibility": "\"async\"" } }
-      ],
-      "defaults": { "settings/visibility": "\"sync\"", "settings/renderer": "\"d3d11\"" },
-      "when": { "settings/renderer": "\"d3d11\"" }
     },
     {
       "id": "depth_texture", "label": "Depth texture aliases", "group": "Experimental",

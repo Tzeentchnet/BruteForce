@@ -45,9 +45,11 @@ As of a read-only 2026-11-20 review, upstream release v0.18.0 is at
 after v0.17.0 and reports 1,023 tests passed, one skipped, and 6,368
 conformance vectors with no mismatches. The review was read-only; no upstream
 changes or communications were made. The project now pins that release with
-44 local patches and no separate upstream cherry-picks, producing tree
-`23a92b43c0042297160e985b31d61308e0d15da6`. Clean replay, exact reverse
-application and focused fixtures pass. Exact retail regeneration review and
+45 local patches and no separate upstream cherry-picks, producing tree
+`3344142772e2fddaa43ad94026897c579330c771`. Patch 0049 (item 52, runtime
+only) moved the tree from `23a92b43c0042297160e985b31d61308e0d15da6`; its
+fixture and retail close checks pass. Clean replay, exact reverse
+application and focused fixtures pass on the earlier tree. Exact retail regeneration review and
 bounded one-core, audio-on CPU and D3D11 Basic Controls smokes passed on the
 preceding 43-patch tree
 `8938ce1b635e25832539a0bc6500b2fe2fa14565`; default-inactive patch 0048 and
@@ -2553,6 +2555,87 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     or each title's manifest, measure D3D11 on a scaled display, and get
     approval.
     *Status:* planned; not patched or filed.
+
+52. **Detach the APU from its trapped registers before shutting it down.**
+    *Problem:* a host that ends a run while guest threads still execute must
+    tear the APU model down underneath them. Closing the framebuffer window
+    does this from the window thread: Brute Force's exit hook cleared
+    `g_apu_state` and called `mcpx_apu_shutdown` while the title's
+    DirectSound thread kept polling APU registers. The next trapped access
+    found no model, `xbox_VehMmioFault` declined it, and the process died of
+    an access violation at exit. An access already inside the handler could
+    instead read the instance while it was freed. The framework had no way to
+    take the model away safely: the trap's only state was the global pointer.
+    *Evidence:* a player's report (2026-11-29, RTX 3080, D3D11, North
+    American retail) ended `[FBWIN] window closed: exiting`, `[APU] Shutting
+    down MCPX APU...`, then `[CRASH] exception 0xC0000005 at ...
+    (image+0x1E9B5DD)` reading `0xFE81200C`. That is guest APU offset `0x200C`
+    with this run's +0x10000 guest mapping, and the last guest registers had
+    `ebx=FED00000`. On generation `20261121-005939-bc768cc6`, closing the
+    window after about 60 seconds with the previous exit code crashed in four
+    of six runs. Three matched the player's instruction and read address; the
+    fourth was a write to `0xFE8302FC` (guest APU offset `0x202FC`). The crash
+    races the window thread's `TerminateProcess`, so the exit code stayed 0
+    in every case.
+    *Change:* [0049-apu-detach-before-shutdown.patch](../patches/xboxrecomp/0049-apu-detach-before-shutdown.patch)
+    adds `apu_hook_detach(timeout_ms, &instance)`. Each trapped access counts
+    itself in, under a two-phase lock-free count, before it reads
+    `g_apu_state`. Detach marks the registers detached, takes the instance,
+    switches the phase and waits for the previous phase's count to drain, so
+    no access is left using the instance when it returns true. From then on,
+    accesses complete against no model: reads are zero and writes are dropped.
+    Accesses with no instance and no detach are still declined, as before. A
+    timeout reports the accesses still in progress and returns false, so the
+    caller leaves the instance allocated. `apu_hook_accesses_in_progress()`
+    reports how many accesses are inside the handler, for diagnostics and the
+    fixture. Detach is not reentrant: the caller must make sure only one
+    thread calls it. The Windows and POSIX handlers share
+    the mechanism. `xbox_VehMmioFault` and `xbox_PosixMmioFault` now always
+    reach the APU handler instead of testing `g_apu_state` themselves. This
+    is a plain bug fix with no switch; behaviour before a detach is unchanged.
+    Brute Force calls the detach in both of its APU shutdown paths in
+    `src/main.c`, guarded by a once-flag because closing the window can run
+    the exit hooks on the window and game threads at once. After the guest
+    has started, or after a timed-out detach, its cleanup exits the process
+    without removing the MMIO handler or unmapping guest memory, because a
+    detached access still needs both while guest threads run.
+    *Tests:* new Windows fixture `tests/apu_mmio_detach` drives
+    `apu_hook_handle_mmio` with a real `CONTEXT` and `mov` instruction. It
+    covers: declining with no instance before a detach; attached loads and
+    stores; a detach that times out while an access is held inside the handler
+    (the fixture waits on `apu_hook_accesses_in_progress()` until the access
+    is counted in, not on a fixed sleep; the access then completes against
+    the instance); and a detach while four threads access the registers
+    without pause, followed by `mcpx_apu_shutdown`, with no access declined.
+    The register is preset to a non-zero value, and only loads that began
+    after the detach returned must read zero. It ends with detached
+    loads and stores, and a detach with nothing attached. A first single-count
+    version never drained under continuous accesses and timed out in that
+    concurrent case, which is why the count is phased. The revised fixture
+    passed 80 consecutive runs, and 60 more with every CPU core busy. On retail, eight window closes with the fix (seven
+    at about 60 s during the opening movies and one at 150 s at the title
+    screen) exited 0 with `[APU] Shutdown complete` and no crash. The POSIX
+    handler compiles the same logic but has no fixture here.
+    *Overlap:* checked 2026-11-29 across all 361 listed pull requests, the
+    tracking index
+    [sp00nznet/xboxrecomp#184](https://github.com/sp00nznet/xboxrecomp/pull/184)
+    and issues. None covers APU teardown while guest threads run. Merged
+    [#252](https://github.com/sp00nznet/xboxrecomp/pull/252) and
+    [#191](https://github.com/sp00nznet/xboxrecomp/pull/191) own the POSIX
+    trapped-MMIO paths this touches. Merged
+    [#161](https://github.com/sp00nznet/xboxrecomp/pull/161) and
+    [#215](https://github.com/sp00nznet/xboxrecomp/pull/215) own the exit hook
+    and window close that trigger it. Item 33's hook registry is how Brute
+    Force reaches the shutdown. No upstream interaction was performed.
+    *Before filing:* add a POSIX fixture over the signal-handler path,
+    consider making detach idempotent in the framework instead of relying on
+    the caller, decide
+    whether the framework's own window-close path should detach (it currently
+    leaves that to the title's exit hook), and consider giving OHCI the same
+    treatment. Request explicit user approval before any issue, pull request
+    or comment.
+    *Status:* local framework patch; synthetic and retail validation pass.
+    Not filed.
 
 ### Open upstream work to select or coordinate with
 

@@ -480,6 +480,15 @@ long-session acceptance remain open.
   interpreters, shadows, queues, and caches are released.
 - Firmware-return and shutdown routes run full APU cleanup before
   `ExitProcess`; bounded WAVs now receive an exact RIFF header.
+- Fixed 2026-11-29: closing the window while DirectSound polled the APU
+  could crash at exit with an access violation reading guest APU offset
+  `0x200C`, after the exit hook had cleared and freed the model. Patch 0049
+  ([UPSTREAM item 52](UPSTREAM.md)) adds `apu_hook_detach`, and both
+  shutdown paths in `src/main.c` use it. The old exit crashed in four of six
+  retail closes; the fix had none in eight. Its `tests/apu_mmio_detach`
+  fixture covers held, concurrent and post-detach accesses. Shipped in
+  release `v0.1.3` on 2026-11-29, with asynchronous visibility reports and
+  the shader cache as launcher defaults.
 - Xboxrecomp v0.17.0 includes former selected PR #264 commit
   `eb7b1f5833205a24fcc0eda6eb4ed2df4f2bc2e3` for the observed 2,048-sample
   sequencer restart hold, and merged #261 is current-base behavior. Open #266

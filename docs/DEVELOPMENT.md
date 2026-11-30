@@ -172,7 +172,8 @@ from a different framework path:
 foreach ($fixture in @("apu_phys", "apu_monitor", "xaudio2",
                        "memory_regressions", "nv2a_ffp_backend",
                        "nv2a_pfb_flush", "kernel_eeprom_settings",
-                       "kernel_physical_address", "kernel_zero_delay")) {
+                       "kernel_physical_address", "kernel_zero_delay",
+                       "apu_mmio_detach")) {
   $build = "build\v018-canonical-$fixture"
   cmake -S ".deps\xboxrecomp\tests\$fixture" -B $build `
     -G "Visual Studio 17 2022" -A x64
@@ -199,6 +200,16 @@ measurable scheduler backoff while the queued worker completes. Running its
 executable with `RECOMP_ZERO_DELAY_SLEEP=0` intentionally fails the backoff
 assertion; this proves the fixture distinguishes the new path from the
 existing `SwitchToThread` default.
+
+`apu_mmio_detach` (patch 0049, Windows) drives the APU register trap with a
+real `CONTEXT`. It checks that an access with no APU is still declined before
+any detach, that a detach times out and leaves the instance allocated while
+an access is held inside the handler (it waits until the access has counted
+itself in, rather than sleeping), and that a detach under four threads
+polling without pause drains them before `mcpx_apu_shutdown`. After that,
+every load that began after the detach returned reads zero, and writes are
+dropped instead of faulting. A single shared
+in-flight count fails the concurrent case by timing out.
 
 The project-owned external DSP fixture runs the real scatter-gather wrapper
 against synthetic 64/128 MB guest mappings, including mirror and fallback
@@ -230,6 +241,7 @@ $fixtures = @(
   "display_awake",
   "kernel_eeprom_settings",
   "kernel_zero_delay",
+  "apu_mmio_detach",
   "memory_regressions",
   "nv2a_ffp_backend",
   "nv2a_gpu_audit",

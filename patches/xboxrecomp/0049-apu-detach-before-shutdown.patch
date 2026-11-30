@@ -1,0 +1,587 @@
+diff --git a/src/apu/apu.h b/src/apu/apu.h
+index ef3c813..0142de1 100644
+--- a/src/apu/apu.h
++++ b/src/apu/apu.h
+@@ -5,6 +5,7 @@
+  */
+ #pragma once
+ 
++#include <stdbool.h>
+ #include <stdint.h>
+ 
+ #ifdef __cplusplus
+@@ -21,6 +22,22 @@ MCPXAPUState *mcpx_apu_init_standalone(uint8_t *ram_ptr);
+ /* Shut down and free the APU state. */
+ void mcpx_apu_shutdown(MCPXAPUState *d);
+ 
++/* Detach the instance in g_apu_state from the trapped APU registers before
++ * shutting it down while guest threads may still be running. Clears
++ * g_apu_state, waits up to timeout_ms for register accesses already in
++ * progress to finish, and from then on completes guest accesses against no
++ * model (reads are zero, writes are dropped) instead of declining them as
++ * access violations. *detached receives the instance, or NULL if none was
++ * attached. Returns true when no access is left using it, so it may be passed
++ * to mcpx_apu_shutdown; false when accesses were still in progress at the
++ * timeout, so the instance must be left allocated. The registers stay
++ * detached for the rest of the process. */
++bool apu_hook_detach(unsigned timeout_ms, MCPXAPUState **detached);
++
++/* The number of APU register accesses inside the trap handler now, for
++ * diagnostics and tests. */
++long apu_hook_accesses_in_progress(void);
++
+ /* MMIO read from APU register space (addr is offset from 0xFE800000). */
+ uint64_t mcpx_apu_mmio_read(MCPXAPUState *d, uint64_t addr, unsigned int size);
+ 
+diff --git a/src/apu/apu_mmio_hook.c b/src/apu/apu_mmio_hook.c
+index aecce6a..188409b 100644
+--- a/src/apu/apu_mmio_hook.c
++++ b/src/apu/apu_mmio_hook.c
+@@ -18,11 +18,138 @@
+  * platform's MMIO hook is active, so define it before the #if guard. */
+ MCPXAPUState *g_apu_state = NULL;
+ 
++/* Detaching the model from its registers (apu_hook_detach).
++ *
++ * A host that tears the APU down while guest threads still run -- closing
++ * the window ends the run from the window thread -- used to clear g_apu_state
++ * and free the instance underneath them. DirectSound polls the APU from its
++ * own thread, so its next access found no model, the trap declined it, and
++ * the process died of an access violation at exit; an access already inside
++ * the handler could instead read the instance as it was freed.
++ *
++ * Each handler counts itself in, under the current phase, before it reads
++ * g_apu_state, and out when it is done with it. Detach marks the registers
++ * detached, takes the instance out of g_apu_state, switches the phase, and
++ * waits for the previous phase's count to drain. A handler that saw the
++ * instance read the phase and counted itself in before the instance was
++ * taken, so it is in the previous phase's count; once that count is zero,
++ * none is left using it. Handlers that start later count under the new phase
++ * and find no instance, so a guest thread that polls without pause -- which
++ * DirectSound does -- cannot keep the wait from ending, as it would with a
++ * single count. From then on an access completes against no model -- reads
++ * return zero and writes are dropped -- so a guest thread that is still
++ * running carries on until the process ends. Until a detach, an access with
++ * no instance is declined as before. The counts, phase and flag are lock-free
++ * atomics, so the POSIX signal handler can use them. Detach is not reentrant:
++ * one thread calls it, at shutdown. */
++static volatile long g_apu_hook_users[2];
++static volatile long g_apu_hook_phase;
++static volatile long g_apu_hook_detached;
++
++#if defined(_WIN32)
++#include <windows.h>
++static long apu_atomic_add(volatile long *p, long v) { return InterlockedExchangeAdd(p, v) + v; }
++static long apu_atomic_load(volatile long *p) { return InterlockedCompareExchange(p, 0, 0); }
++static void apu_atomic_store(volatile long *p, long v) { InterlockedExchange(p, v); }
++static MCPXAPUState *apu_state_load(void)
++{
++    return (MCPXAPUState *)InterlockedCompareExchangePointer((PVOID volatile *)&g_apu_state,
++                                                            NULL, NULL);
++}
++static MCPXAPUState *apu_state_take(void)
++{
++    return (MCPXAPUState *)InterlockedExchangePointer((PVOID volatile *)&g_apu_state, NULL);
++}
++static uint64_t apu_now_ms(void) { return GetTickCount64(); }
++static void apu_pause(void) { Sleep(1); }
++#else
++#include <time.h>
++static long apu_atomic_add(volatile long *p, long v) { return __atomic_add_fetch(p, v, __ATOMIC_SEQ_CST); }
++static long apu_atomic_load(volatile long *p) { return __atomic_load_n(p, __ATOMIC_SEQ_CST); }
++static void apu_atomic_store(volatile long *p, long v) { __atomic_store_n(p, v, __ATOMIC_SEQ_CST); }
++static MCPXAPUState *apu_state_load(void) { return __atomic_load_n(&g_apu_state, __ATOMIC_SEQ_CST); }
++static MCPXAPUState *apu_state_take(void)
++{
++    return __atomic_exchange_n(&g_apu_state, (MCPXAPUState *)NULL, __ATOMIC_SEQ_CST);
++}
++static uint64_t apu_now_ms(void)
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
++}
++static void apu_pause(void)
++{
++    struct timespec ts = { 0, 1000000 };
++    nanosleep(&ts, NULL);
++}
++#endif
++
++/* Count a handler in under the current phase and return the instance it may
++ * use until it counts itself out with the same phase, or NULL. */
++static MCPXAPUState *apu_hook_enter(long *phase)
++{
++    *phase = apu_atomic_load(&g_apu_hook_phase) & 1;
++    apu_atomic_add(&g_apu_hook_users[*phase], 1);
++    return apu_state_load();
++}
++
++static void apu_hook_leave(long phase)
++{
++    apu_atomic_add(&g_apu_hook_users[phase], -1);
++}
++
++static int apu_hook_is_detached(void)
++{
++    return apu_atomic_load(&g_apu_hook_detached) != 0;
++}
++
++/* The registers once the model is gone: reads are zero, writes are dropped. */
++static uint64_t apu_detached_rd(void *dev, uint32_t off, int size)
++{
++    (void)dev; (void)off; (void)size;
++    return 0;
++}
++
++static void apu_detached_wr(void *dev, uint32_t off, uint64_t v, int size)
++{
++    (void)dev; (void)off; (void)v; (void)size;
++}
++
++bool apu_hook_detach(unsigned timeout_ms, MCPXAPUState **detached)
++{
++    uint64_t deadline;
++    long old;
++
++    /* Detached before the instance goes, so a handler that finds no instance
++     * always finds the flag. */
++    apu_atomic_store(&g_apu_hook_detached, 1);
++    *detached = apu_state_take();
++    old = apu_atomic_load(&g_apu_hook_phase) & 1;
++    apu_atomic_store(&g_apu_hook_phase, old ^ 1);
++    deadline = apu_now_ms() + timeout_ms;
++    while (apu_atomic_load(&g_apu_hook_users[old]) != 0) {
++        if (apu_now_ms() >= deadline) {
++            fprintf(stderr, "[APU] %ld register access(es) still in progress after %u ms;"
++                            " the APU model is detached but must not be freed\n",
++                    apu_atomic_load(&g_apu_hook_users[old]), timeout_ms);
++            fflush(stderr);
++            return false;
++        }
++        apu_pause();
++    }
++    return true;
++}
++
++long apu_hook_accesses_in_progress(void)
++{
++    return apu_atomic_load(&g_apu_hook_users[0]) + apu_atomic_load(&g_apu_hook_users[1]);
++}
++
+ /* Windows: a VEH hands over the CONTEXT. POSIX arm64 and x86-64 Linux: a
+  * SIGBUS/SIGSEGV handler hands over the ucontext (apu_hook_handle_mmio_posix,
+  * at the end). */
+ #if defined(_WIN32)
+-#include <windows.h>
+ #include "../platform/mmio_decode.h"
+ 
+ /* APU MMIO base in Xbox VA space */
+@@ -70,14 +197,20 @@ static void apu_mmio_wr(void *dev, uint32_t off, uint64_t v, int size)
+     mcpx_apu_mmio_write((MCPXAPUState *)dev, off, v, (unsigned)size);
+ }
+ 
+-static bool apu_decode_and_handle(PCONTEXT ctx, uint32_t mmio_offset, int is_write)
++static bool apu_decode_and_handle(PCONTEXT ctx, MCPXAPUState *apu,
++                                  uint32_t mmio_offset, int is_write)
+ {
+     const uint8_t *ip = (const uint8_t *)ctx->Rip;
+ 
+     (void)is_write;
+-    if (!g_apu_state) return false;
+-    if (mmio_emulate(ctx, mmio_offset, g_apu_state, apu_mmio_rd, apu_mmio_wr))
++    if (apu) {
++        if (mmio_emulate(ctx, mmio_offset, apu, apu_mmio_rd, apu_mmio_wr))
++            return true;
++    } else if (!apu_hook_is_detached()) {
++        return false;
++    } else if (mmio_emulate(ctx, mmio_offset, NULL, apu_detached_rd, apu_detached_wr)) {
+         return true;
++    }
+ 
+     /* Unrecognized */
+     g_apu_mmio_decode_fail++;
+@@ -97,7 +230,12 @@ bool apu_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
+                           uint32_t fault_xbox_va, int is_write)
+ {
+     uint32_t mmio_offset = fault_xbox_va - APU_MMIO_BASE;
+-    bool ok = apu_decode_and_handle(ctx, mmio_offset, is_write);
++    long phase;
++    MCPXAPUState *apu = apu_hook_enter(&phase);
++    bool ok;
++
++    (void)fault_addr;
++    ok = apu_decode_and_handle(ctx, apu, mmio_offset, is_write);
+ 
+     /* What the title actually asks the APU for. The DSPs are stubbed here, so
+      * a title that waits on one waits forever, and the only way to work out
+@@ -109,13 +247,13 @@ bool apu_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
+             /* The value as well as the offset: finding which register carries
+              * the command-block address means recognising the address when it
+              * goes past, and an offset alone never shows it. */
+-            uint64_t v = g_apu_state
+-                       ? mcpx_apu_mmio_read(g_apu_state, mmio_offset, 4) : 0;
++            uint64_t v = apu ? mcpx_apu_mmio_read(apu, mmio_offset, 4) : 0;
+             fprintf(stderr, "  [APUMMIO] %s 0x%05X = %08X%s\n",
+                     is_write ? "write" : "read ", mmio_offset,
+                     (uint32_t)v, ok ? "" : "  (decode failed)");
+         }
+     }
++    apu_hook_leave(phase);
+     return ok;
+ }
+ 
+@@ -170,15 +308,33 @@ bool apu_hook_handle_mmio_posix(void *ucv, uintptr_t fault_addr,
+ {
+     ucontext_t *uc = (ucontext_t *)ucv;
+     uint32_t off = fault_xbox_va - APU_MMIO_BASE;
++    MCPXAPUState *apu;
++    long phase;
++    void *dev;
++    uint64_t (*rd)(void *, uint32_t, int) = apu_mmio_rd;
++    void (*wr)(void *, uint32_t, uint64_t, int) = apu_mmio_wr;
++    int ok;
+ 
+     (void)fault_addr; (void)is_write;
+-    if (!g_apu_state || off >= APU_MMIO_SIZE)
++    if (off >= APU_MMIO_SIZE)
+         return false;
++    apu = apu_hook_enter(&phase);
++    dev = apu;
++    if (!apu) {
++        if (!apu_hook_is_detached()) {
++            apu_hook_leave(phase);
++            return false;
++        }
++        rd = apu_detached_rd;
++        wr = apu_detached_wr;
++    }
+ #if defined(__aarch64__)
+-    if (mmio_emulate_a64(uc, off, g_apu_state, apu_mmio_rd, apu_mmio_wr))
++    ok = mmio_emulate_a64(uc, off, dev, rd, wr);
+ #else
+-    if (mmio_emulate_x86_64(uc, off, g_apu_state, apu_mmio_rd, apu_mmio_wr))
++    ok = mmio_emulate_x86_64(uc, off, dev, rd, wr);
+ #endif
++    apu_hook_leave(phase);
++    if (ok)
+         return true;
+     g_apu_mmio_decode_fail++;
+     /* stdio in a signal handler is not async-signal-safe. The process is
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 879f4d3..69b2cff 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -859,8 +859,6 @@ static void ac97_arm_write_trap(void)
+ #define MMIO_APU_BASE 0xFE800000u   /* what MemoryLayoutInit unmaps for the APU */
+ #define MMIO_APU_END  0xFE880000u
+ 
+-extern MCPXAPUState *g_apu_state;   /* apu_mmio_hook.c; NULL until audio is up */
+-
+ /* The guest VA a host fault address names. Only an address inside the 4 GB
+  * guest window names one: truncating the offset to 32 bits would let a host
+  * address far above it alias into a device range. */
+@@ -876,6 +874,8 @@ static int mmio_fault_va(uintptr_t fault, uint32_t *va)
+ }
+ 
+ #if defined(_WIN32)
++/* Declines an access when no APU is attached, unless apu_hook_detach has run:
++ * then it completes the access against no model. */
+ extern bool apu_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
+                                  uint32_t fault_xbox_va, int is_write);
+ 
+@@ -895,8 +895,7 @@ int xbox_VehMmioFault(void *exception_pointers)
+     if (!mmio_fault_va(fault, &va))
+         return 0;
+     if (va >= MMIO_APU_BASE && va < MMIO_APU_END)
+-        return g_apu_state
+-            && apu_hook_handle_mmio(ep->ContextRecord, fault, va,
++        return apu_hook_handle_mmio(ep->ContextRecord, fault, va,
+                    ep->ExceptionRecord->ExceptionInformation[0] ? 1 : 0);
+     if (xbox_OhciOwnsAddress(va))
+         return xbox_OhciHandleMmio(ep->ContextRecord, va);
+@@ -922,8 +921,7 @@ int xbox_PosixMmioFault(void *ucv, uintptr_t fault)
+         return 0;
+     /* The APU decodes the direction from the opcode; is_write is advisory. */
+     if (va >= MMIO_APU_BASE && va < MMIO_APU_END)
+-        return g_apu_state
+-            && apu_hook_handle_mmio_posix(ucv, fault, va, 0);
++        return apu_hook_handle_mmio_posix(ucv, fault, va, 0);
+     if (xbox_Ac97PosixFault(ucv, fault))
+         return 1;
+     if (xbox_OhciOwnsAddress(va))
+diff --git a/tests/apu_mmio_detach/CMakeLists.txt b/tests/apu_mmio_detach/CMakeLists.txt
+new file mode 100644
+index 0000000..c6da49a
+--- /dev/null
++++ b/tests/apu_mmio_detach/CMakeLists.txt
+@@ -0,0 +1,14 @@
++cmake_minimum_required(VERSION 3.20)
++project(apu_mmio_detach_test C)
++# apu_hook_detach: the APU taken away from its trapped registers while other
++# threads keep accessing them. Windows only: it drives the VEH-side handler
++# with a CONTEXT.
++set(CMAKE_C_STANDARD 11)
++add_subdirectory(../.. runtime)
++add_executable(apu_mmio_detach_test test_main.c)
++target_include_directories(apu_mmio_detach_test PRIVATE ../../src ../../src/apu)
++# test_main.c defines every xa2_* function, so no host audio device is opened.
++target_link_libraries(apu_mmio_detach_test PRIVATE xboxrecomp)
++enable_testing()
++add_test(NAME apu_mmio_detach COMMAND apu_mmio_detach_test)
++set_tests_properties(apu_mmio_detach PROPERTIES TIMEOUT 30)
+diff --git a/tests/apu_mmio_detach/test_main.c b/tests/apu_mmio_detach/test_main.c
+new file mode 100644
+index 0000000..0debd41
+--- /dev/null
++++ b/tests/apu_mmio_detach/test_main.c
+@@ -0,0 +1,249 @@
++/* The APU detached from its trapped registers while guest threads still use
++ * them (apu_hook_detach).
++ *
++ * Closing the window ends a run from the window thread while the title's
++ * DirectSound thread keeps polling the APU. The host used to clear
++ * g_apu_state and free the instance underneath it; the next access found no
++ * model, the trap declined it, and the process died of an access violation at
++ * exit. An access already inside the handler could instead read the instance
++ * as it was freed.
++ *
++ * The handler is called directly with a CONTEXT whose Rip points at a real
++ * mov instruction, as the VEH would hand it over; no guest memory is mapped.
++ * Cases, in this order because detaching is permanent for the process:
++ *   - before any detach, an access with no instance is still declined;
++ *   - attached, accesses reach the model;
++ *   - a detach that times out while an access is in progress reports it and
++ *     hands back the instance, which the in-progress access still uses;
++ *   - a detach under concurrent accesses waits for them, after which the
++ *     instance is shut down and later accesses complete as zero reads and
++ *     dropped writes. Four threads access the registers without pause, as
++ *     DirectSound's poll does; a detach that waited on one count of all
++ *     accesses never saw it reach zero here and timed out;
++ *   - a detach with nothing attached succeeds with no instance. */
++#include "apu_state.h"
++#include "apu.h"
++#include "apu_xaudio2.h"
++#include "apu_regs.h"
++
++#include <windows.h>
++#include <process.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++extern MCPXAPUState *g_apu_state;
++extern bool apu_hook_handle_mmio(PCONTEXT ctx, uintptr_t fault_addr,
++                                 uint32_t fault_xbox_va, int is_write);
++
++/* The runtime links against the title's dispatch; nothing here calls it. */
++void *recomp_lookup(unsigned long address) { (void)address; abort(); }
++void *recomp_lookup_manual(unsigned long address) { (void)address; abort(); }
++
++/* ---- fake device: every xa2_* symbol, so apu_xaudio2.o is not linked ---- */
++int  xa2_init(void)            { return 1; }
++void xa2_shutdown(void)        {}
++int  xa2_is_active(void)       { return 1; }
++int  xa2_get_buffer_size(void) { return 512; }
++int  xa2_get_buffer_count(void) { return 4; }
++unsigned xa2_underruns(void)   { return 0; }
++int  xa2_queued_samples(void)  { return 0; }
++uint64_t xa2_samples_played(void) { return 0; }
++void xa2_expect_drain(void)    {}
++int  xa2_submit_samples(const int16_t *s, int n) { (void)s; (void)n; return 1; }
++
++#define FAKE_RAM  (256u << 10)
++#define APU_BASE  0xFE800000u
++#define REG       NV_PAPU_GPSADDR       /* a plain stored register */
++
++static const uint8_t k_load[]  = { 0x8B, 0x01, 0x90 };   /* mov eax, [rcx] */
++static const uint8_t k_store[] = { 0x89, 0x01, 0x90 };   /* mov [rcx], eax */
++
++static int failures;
++
++static void check(int ok, const char *what)
++{
++    printf("  %-66s %s\n", what, ok ? "PASS" : "FAIL");
++    fflush(stdout);
++    if (!ok) failures++;
++}
++
++/* One trapped access through the hook. Returns whether it was handled;
++ * *value receives eax after a load, *advanced whether Rip moved past the
++ * instruction. */
++static bool apu_access(int store, uint32_t in, uint32_t *value, int *advanced)
++{
++    CONTEXT *ctx = (CONTEXT *)_aligned_malloc(sizeof(CONTEXT), 16);
++    const uint8_t *code = store ? k_store : k_load;
++    bool ok;
++
++    memset(ctx, 0, sizeof *ctx);
++    ctx->Rip = (DWORD64)(uintptr_t)code;
++    ctx->Rax = store ? in : 0xDEADBEEFu;
++    ok = apu_hook_handle_mmio(ctx, 0, APU_BASE + REG, store);
++    if (value)
++        *value = (uint32_t)ctx->Rax;
++    if (advanced)
++        *advanced = ctx->Rip == (DWORD64)(uintptr_t)(code + 2);
++    _aligned_free(ctx);
++    return ok;
++}
++
++/* ---- an access held inside the handler ---------------------------------- */
++
++typedef struct {
++    bool ok;
++    uint32_t value;
++} HeldAccess;
++
++static unsigned __stdcall held_access(void *arg)
++{
++    HeldAccess *h = (HeldAccess *)arg;
++    h->ok = apu_access(0, 0, &h->value, NULL);
++    return 0;
++}
++
++/* Wait up to ten seconds for *count to reach target. */
++static int wait_for(volatile LONG *count, LONG target)
++{
++    ULONGLONG deadline = GetTickCount64() + 10000;
++
++    while (InterlockedCompareExchange(count, 0, 0) < target) {
++        if (GetTickCount64() >= deadline)
++            return 0;
++        Sleep(1);
++    }
++    return 1;
++}
++
++/* ---- concurrent accesses across a detach -------------------------------- */
++
++#define HAMMER_VALUE 0x00001000u        /* what the threads store; not zero */
++
++static volatile LONG s_stop;
++static volatile LONG s_detached;        /* set once apu_hook_detach returned */
++static volatile LONG s_calls;
++static volatile LONG s_after_loads;
++
++typedef struct {
++    long calls, declined, after_loads, after_zero_loads;
++} Hammer;
++
++static unsigned __stdcall hammer(void *arg)
++{
++    Hammer *h = (Hammer *)arg;
++    while (!InterlockedCompareExchange(&s_stop, 0, 0)) {
++        uint32_t v = 1;
++        int store = (h->calls & 3) == 0;
++        /* Only a load that begins after the detach returned is known to run
++         * detached; one that races the detach may see either side. */
++        int after = InterlockedCompareExchange(&s_detached, 0, 0) != 0;
++        if (!apu_access(store, HAMMER_VALUE, &v, NULL)) {
++            h->declined++;
++        } else if (!store && after) {
++            h->after_loads++;
++            if (v == 0)
++                h->after_zero_loads++;
++            InterlockedIncrement(&s_after_loads);
++        }
++        h->calls++;
++        InterlockedIncrement(&s_calls);
++    }
++    return 0;
++}
++
++int main(void)
++{
++    uint8_t *ram = (uint8_t *)calloc(1, FAKE_RAM);
++    MCPXAPUState *d, *got = (MCPXAPUState *)1;
++    uint32_t v = 0;
++    int advanced = 0;
++    HeldAccess held = { false, 0 };
++    HANDLE thread, threads[4];
++    Hammer hammers[4];
++    int i;
++    long calls = 0, declined = 0, after_loads = 0, after_zero_loads = 0;
++
++    printf("apu_mmio_detach\n");
++    if (!ram)
++        return 2;
++
++    /* Unchanged behaviour: no instance and no detach is declined. */
++    check(!apu_access(0, 0, NULL, NULL), "no instance before any detach: access declined");
++
++    /* Attached. */
++    d = mcpx_apu_init_standalone(ram);
++    if (!d)
++        return 2;
++    g_apu_state = d;
++    check(apu_access(1, 0x00004000u, NULL, &advanced) && advanced, "attached store handled and Rip advanced");
++    check(d->regs[REG] == 0x00004000u, "attached store reached the model");
++    check(apu_access(0, 0, &v, &advanced) && advanced && v == 0x00004000u,
++          "attached load returned the model's value");
++
++    /* A detach that times out while an access is in progress. RECOMP_APU_TRACE
++     * makes the handler print before it counts itself out; holding stderr's
++     * lock holds the access there. The trace switch is read live by the hook
++     * and was cached as off by the model's own trace check above. */
++    _putenv_s("RECOMP_APU_TRACE", "1");
++    _lock_file(stderr);
++    thread = (HANDLE)_beginthreadex(NULL, 0, held_access, &held, 0, NULL);
++    /* It counts itself in before it blocks on stderr: wait for that rather
++     * than guess how long the thread takes to get there. */
++    for (i = 0; i < 10000 && apu_hook_accesses_in_progress() == 0; i++)
++        Sleep(1);
++    check(apu_hook_accesses_in_progress() == 1, "the held access is inside the handler");
++    check(!apu_hook_detach(50, &got), "detach with an access in progress times out");
++    check(got == d, "timed-out detach hands back the instance");
++    check(g_apu_state == NULL, "timed-out detach still detached the instance");
++    _unlock_file(stderr);
++    WaitForSingleObject(thread, INFINITE);
++    CloseHandle(thread);
++    _putenv_s("RECOMP_APU_TRACE", "");
++    check(held.ok && held.value == 0x00004000u,
++          "the in-progress access completed against the instance");
++    mcpx_apu_shutdown(d);
++
++    /* A detach under concurrent accesses. */
++    d = mcpx_apu_init_standalone(ram);
++    if (!d)
++        return 2;
++    d->regs[REG] = HAMMER_VALUE;        /* so no attached load reads zero */
++    g_apu_state = d;
++    memset(hammers, 0, sizeof hammers);
++    for (i = 0; i < 4; i++)
++        threads[i] = (HANDLE)_beginthreadex(NULL, 0, hammer, &hammers[i], 0, NULL);
++    check(wait_for(&s_calls, 1000), "accesses are running before the detach");
++    got = (MCPXAPUState *)1;
++    check(apu_hook_detach(2000, &got), "detach under concurrent accesses drains them");
++    InterlockedExchange(&s_detached, 1);
++    check(got == d, "detach hands back the attached instance");
++    mcpx_apu_shutdown(d);               /* freed while the threads keep going */
++    check(wait_for(&s_after_loads, 1000), "loads ran after the detach returned");
++    InterlockedExchange(&s_stop, 1);
++    WaitForMultipleObjects(4, threads, TRUE, INFINITE);
++    for (i = 0; i < 4; i++) {
++        CloseHandle(threads[i]);
++        calls += hammers[i].calls;
++        declined += hammers[i].declined;
++        after_loads += hammers[i].after_loads;
++        after_zero_loads += hammers[i].after_zero_loads;
++    }
++    printf("  (%ld accesses, %ld loads after the detach)\n", calls, after_loads);
++    check(calls > 0 && declined == 0, "no access declined before, during or after the detach");
++    check(after_loads > 0 && after_zero_loads == after_loads,
++          "every load begun after the detach read zero");
++
++    /* Detached: completed against no model. */
++    v = 1;
++    check(apu_access(0, 0, &v, &advanced) && advanced && v == 0, "detached load handled, reads zero");
++    check(apu_access(1, 0x1234u, NULL, &advanced) && advanced, "detached store handled and dropped");
++
++    /* Nothing attached. */
++    got = (MCPXAPUState *)1;
++    check(apu_hook_detach(10, &got) && got == NULL, "detach with nothing attached succeeds");
++
++    free(ram);
++    printf(failures ? "FAILED (%d)\n" : "all passed\n", failures);
++    return failures ? 1 : 0;
++}

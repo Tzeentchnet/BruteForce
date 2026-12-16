@@ -1491,9 +1491,16 @@ def test_depth_read_as_linear_color_matches_cpu_word(mode, tmp_path):
 ])
 @pytest.mark.parametrize("vertex", ["", "-vsh"])
 @pytest.mark.parametrize("alias", ["stencil", "stencil-depth"])
-def test_packed_depth_guest_writes_and_ownership(device, vertex, alias, tmp_path):
+@pytest.mark.parametrize("probe", ["pass", "draw"])
+def test_packed_depth_guest_writes_and_ownership(device, vertex, alias, probe, tmp_path):
+    # pass: a depth surface's guest bytes are probed once per NV2A pass (the
+    # default); draw: on every use (RECOMP_GPU_DEPTH_PROBE=draw). The scene
+    # runs a pass after each guest write, and checks that a write within one
+    # pass is only seen at the next one unless every use probes.
     mode = f"gpu-ownership-{alias}{vertex}-{device}"
-    frames, result = render_frames(mode, tmp_path / "ownership.raw", 9)
+    frames, result = render_frames(mode, tmp_path / "ownership.raw", 9,
+                                   {"RECOMP_GPU_DEPTH_PROBE": probe})
+
     assert "depth ownership frames 9" in result.stdout
     assert "depth ownership rejected" in result.stderr
     expected = [
@@ -1520,6 +1527,20 @@ def test_packed_depth_guest_writes_and_ownership(device, vertex, alias, tmp_path
                 assert actual[3] == color[3], (mode, frame, x, y, actual, color)
 
 
+@pytest.mark.parametrize("device", [
+    "warp",
+    pytest.param("hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+def test_stencil_alias_without_depth_texture_rejects_shadow_maps(device, tmp_path):
+    # The stencil alias brings 0x2E depth sampling with it; an explicit
+    # RECOMP_GPU_DEPTH_TEXTURE=0 keeps the earlier rejection.
+    _, result = render_frames(f"gpu-ownership-stencil-{device}", tmp_path / "ownership.raw", 9,
+                              {"RECOMP_GPU_DEPTH_TEXTURE": "0"})
+    assert "depth ownership frames 9" in result.stdout
+    assert "0x2E textures over tracked depth are rejected" in result.stderr
+
+
 GLARE_CASES = [
     ((0x20, 0x20, 0x20), 0xFF, 0xC0, False),
     ((0xA0, 0xA0, 0xA0), 0xFF, 0xC0, False),
@@ -1531,6 +1552,7 @@ GLARE_CASES = [
     ((0xE0, 0x20, 0x10), 0xFF, 0x50, True),
     ((0xA0, 0xA0, 0xA0), 0x80, 0x40, True),
 ]
+
 
 
 def glare_pixels(color, alpha, passes):

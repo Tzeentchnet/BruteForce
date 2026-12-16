@@ -336,7 +336,151 @@ starts the saved zone when it belongs to the chosen level. Whether plain
 *Observed, cause unknown:* lighting was overbright from some view angles, like the tutorial defects seen earlier. The
 log confirms only D3D11; the other render options in effect were not
 recorded, so this is not yet attributed to a renderer option or to the
-level.
+level. `build.py run` does not read the launcher's `settings.json`: that run
+was native 640x480 D3D11 with the runtime defaults, packed stencil alias off.
+Since 2026-12-16 graphical `build.py run` starts from the launcher's default
+graphics settings instead (USER_GUIDE).
+
+**M01_b with the packed stencil alias: lighting fixed, characters and frame
+rate lost (observed, one retail run, 2026-12-16).** Same generation, command
+and freshly seeded M01_b slot, with only `RECOMP_GPU_STENCIL_ALIAS=1` added
+(the log confirms "experimental packed D24S8 texture aliases enabled").
+`M01_b.tgz` loaded as before. The operator reported that the overbright
+lighting was gone, but no characters appeared and the game ran at about
+7 fps. The 10-second D3D11 summaries agree: 70–76 flips per window in M01_b,
+against about 530 with the alias off (one run each, not A/B/A; flips, not
+distinct frames). Each M01_b window has 70–76 packed conversions (one per
+flip) and 4,358–8,343 depth rejections (0 with the alias off).
+
+Every other depth-rejection site prints on first use, and only the
+`get_texture` overlap message appeared. So the rejections come from
+textures that overlap a tracked GPU depth surface in a format the alias does
+not rebuild (anything but `0x41`, `0x12`, `0x1E`) or not exactly. Such a draw
+is dropped (`required_depth_alias`), which fits whole characters vanishing.
+With the alias off, the same textures read guest memory and draw. The first
+rejection came after `M01_b.tgz` opened. The stale-depth check
+(`depth_known_stale`) runs on every check, so a depth surface whose memory
+was later reused for character textures would have to keep its allocation
+identity to be matched; why it is matched is *not established*. The same
+symptom appeared earlier at 4.5x in the tutorial: the player was absent with
+the alias on and visible with it off ([USER_GUIDE](USER_GUIDE.md)).
+
+*Diagnostic added:* the overlap rejection now logs its first 32 cases with
+the texture's format, address, size, pitch, levels and stage and the
+overlapped depth surface. A `[GPU-DEPTH]` line in each 10-second window
+reports the number and time of overlap checks and the rejections by format.
+The depth/stencil D3D11 fixtures pass on WARP and hardware (63 tests).
+
+**Rejected texture: the M01_b shadow map (observed, alias-on diagnostic run,
+2026-12-16).** Same setup as above with the diagnostic build. All 32 logged
+rejections are one texture: format `0x2E` (`LIN_D24S8`) at `0x81754080`,
+512x512, pitch 2048, one level, sampled on stages 1 and 2. It exactly
+matches a tracked 512x512 depth surface (format 2, linear), so it is a
+shadow map. The packed alias only rebuilds `0x41`, `0x12` and `0x1E`;
+`0x2E` needs `RECOMP_GPU_DEPTH_TEXTURE=1`. With the alias alone, every draw
+that samples the shadow map is dropped. The tutorial's xemu comparison above
+had linear D24S8 depth sampling on as well as the alias. The overlap checks
+took at most 51 ms per 10-second window, so they are not the slowdown; the
+frame rate was again about 7–11 flips/s (operator: still 7 fps).
+
+**Slowdown: a full guest-depth probe on every draw (observed, profiled run,
+2026-12-16).** Same setup with both `RECOMP_GPU_STENCIL_ALIAS=1` and
+`RECOMP_GPU_DEPTH_TEXTURE=1`, and `BRUTEFORCE_PROFILE` gated to 30 s in
+M01_b (60.7–90.7 s, 8,792 ticks, caller attribution on). No texture was
+rejected; about 4,500 depth samples per window (about 48 per flip) were
+served, so the shadow-map draws went through. The rate stayed at 78–94
+flips per 10 s.
+
+- The renderer thread (`nv2a_ack_thread`) was 99.0% busy: 44.4%
+  `NtQueryVirtualMemory` from `readable_guest_range`, 30.4%
+  `ZwReadVirtualMemory` from `gpu_guest_copy`, 9.7% `memmove` from
+  `probe_depth_guest`.
+- The guest main thread was 82.4% busy, 67.1% of it in the PFB flush poll
+  `sub_00372180_gen`, waiting for the renderer. Its 10.6%
+  `NtQueryVirtualMemory` from `guest_word` is the known cost of caller
+  attribution.
+
+`begin()` runs for every clear and draw (`d3d_clear`, `d3d_draw`, the
+extended draw path). With either depth-view option on, it calls
+`sync_depth_guest()` on the bound depth surface, and `probe_depth_guest()`
+walks the whole surface with `VirtualQuery`, copies it from guest memory and
+compares it with the shadow copy: about 1.2 MB for the 640x480 depth, per
+draw. That cost is the same with the alias alone, which explains the first
+alias run. The probe guards against guest CPU writes to a depth surface the
+GPU owns, so removing it is not a plain speed-up.
+
+The operator reported that in this run characters drew and the lighting was
+not blown out. Other defects remained: in the vignette after Brutus is freed,
+characters disappeared, and the vision-mode demonstration showed missing
+square blocks (a screenshot shows rectangular holes cut out of the thermal
+view of a character) and other faults. Their cause is not examined yet.
+
+**Depth probe once per NV2A pass (synthetic, 2026-12-16).** A clean probe of a
+depth surface now holds until the executor's next `poll()` on the device
+thread (`d3d_pass_poll`), which runs once per pass of the NV2A thread. That is
+where guest CPU writes made before a kickoff become visible. A conflicting or
+unreadable result is never cached. `RECOMP_GPU_DEPTH_PROBE=draw` restores the
+probe on every use. The visibility-report code's own internal `d3d_poll`
+calls do not advance the epoch, nor do `poll()` calls from another thread:
+in the host fixture the framework's NV2A thread runs beside the fixture's
+draws, and counting its passes hid the change at first. The ownership
+fixture now runs a pass after each guest write, page-protection change and
+free, as a kickoff would. It adds a check that a write within one pass is
+only seen at the next pass, and runs in both modes. The full D3D11 suite
+passes on WARP and hardware (431 tests). The game rate with it is not
+measured yet.
+
+*Why the alias cost so much (code review and profile, 2026-12-16).* Either
+depth option turns on depth-ownership tracking (`depth_views_enabled()`);
+the slow path is not alias-specific. Commit `5edfc09` (2026-11-11) added the
+check of a bound depth surface's guest bytes to `begin()`, described then as
+conservative snapshot detection, with no game frame rate recorded. Each check
+walks the span with `VirtualQuery`, copies it through `ZwReadVirtualMemory`
+and compares it: about 1.2 MB for 640x480, at roughly 600 clears and draws
+per flip. That is about 700 MB per flip, and at 8 flips/s about 6 GB/s on
+one thread, consistent with the 85% of the renderer thread the profile puts
+in those three calls.
+
+*Is the per-pass probe sound (framework review, 2026-12-16).* In segmented
+mode `nv2a_segments_service` walks exactly one queued kickoff per pass of
+`nv2a_ack_thread`, and `nv2a_pb_exec_poll` runs at the top of the pass
+before the walk; non-segmented mode reads `PUT` once per pass. Draws only
+happen during the walk, so a depth surface's first use in a pass follows any
+guest write made before that kickoff. The device thread is the NV2A thread
+(the device is created by its first draw). What is no longer caught is a
+guest write in the middle of a segment that the same segment then uses
+without a kickoff, which races on hardware as well. The PFB flush handshake,
+semaphores and flip holds are unchanged.
+
+*Design gap closed (synthetic, 2026-12-16):* with the alias on and
+`RECOMP_GPU_DEPTH_TEXTURE` off, a `0x2E` texture over tracked depth was
+rejected by design and its draws dropped, which removed characters; with
+both off the same draws read stale guest bytes but show. The alias now turns
+on `0x2E` depth sampling unless `RECOMP_GPU_DEPTH_TEXTURE=0` is set
+explicitly, which logs that such draws are skipped. The launcher sends
+`RECOMP_GPU_DEPTH_TEXTURE=1` whenever the alias is chosen. The ownership
+fixture samples the shadow map with the alias alone and rejects it with the
+explicit `0`; the D3D11 suite (433 tests) and launcher tests (65) pass.
+
+**M01_b with the launcher settings, aliases off: lighting normal (observed,
+one retail run, 2026-12-16).** Same generation and seeded M01_b slot,
+started through `launcher.py --play` with the data folder's settings: D3D11,
+render scale 4.5 (2880x2160), GPU vertex programs and texture decode,
+shader cache, asynchronous visibility, mipmaps, HUD-safe near-zero clipping,
+shared presentation (forced by the scale), depth texture and stencil alias
+off. The operator saw normal lighting at about 54 fps; the summaries give
+about 540 flips per 10 s, the same as the native alias-off runs. In the
+vignette after Brutus is freed no characters appeared and his heat vision
+showed nothing, as in the runs with the aliases on.
+
+The overbright run differed in several settings at once: native scale,
+synchronous visibility, no HUD-safe near-zero clipping (`build.py run` does
+not set `RECOMP_PROGRAM_NEAR_ZERO`), no mipmaps and no shared presentation.
+Which of them removes the overbright lighting is *not established*. The
+HUD-safe mode (patch 0029) was written for an earlier 1440p UI and bloom
+report, and the visibility tests can feed how bright a light source looks,
+so both are candidates. The vignette failure appears with every setting
+tried, so it is not an alias effect.
 
 **Start zone (static, generation `20261215-202859-dc0ced82`, `default.xbe`
 of the USA disc, 2026-12-16; no game run).** A loaded campaign starts in the

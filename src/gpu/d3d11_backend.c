@@ -83,6 +83,11 @@ static int s_failed;
 static int s_warp;
 static int s_depth_texture;
 static int s_stencil_alias;
+/* RECOMP_GPU_DEPTH_PROBE=draw re-probes a depth surface's guest bytes on every
+ * use; by default a clean probe holds until the NV2A thread's next pass
+ * (poll), the point where guest CPU writes made before a kickoff appear. */
+static int s_depth_probe_every_draw;
+static unsigned s_depth_probe_epoch = 1;
 static int s_direct_present;
 static int s_skip_clean_readback;
 static int s_tex_mips;
@@ -213,6 +218,9 @@ static struct {
     unsigned tex_unsupported, tex_unsupported_hits;
     unsigned depth_seeds, depth_samples, depth_snapshots, depth_rejected;
     unsigned stencil_samples, stencil_conversions;
+    unsigned depth_overlap_checks;     /* overlapping_depth() calls */
+    double depth_overlap_ms;           /* ... and their time */
+    unsigned depth_overlap_rejects[256]; /* get_texture overlap rejections by format */
     unsigned guest_uploads, guest_conflicts;
     unsigned present_shared, present_busy;
     unsigned readback_coherent, work_batches, work_waits;
@@ -393,6 +401,19 @@ static void stats_flip(void)
                     s_mip_reachable_set.count, s_st.mip_sampled, s_st.mip_uploads,
                     s_mip_declared_set.overflow || s_mip_reachable_set.overflow
                         ? " (distinct-texture table full; counts are lower bounds)" : "");
+        if (s_st.depth_overlap_checks) {
+            char formats[256];
+            int n = 0, f;
+            formats[0] = 0;
+            for (f = 0; f < 256 && n < (int)sizeof formats - 16; f++)
+                if (s_st.depth_overlap_rejects[f])
+                    n += snprintf(formats + n, sizeof formats - n, " 0x%02X:%u", f,
+                                  s_st.depth_overlap_rejects[f]);
+            fprintf(stderr, "[GPU-DEPTH] %u depth-overlap checks taking %.1f ms over %u flips;"
+                            " overlap rejections by format:%s\n",
+                    s_st.depth_overlap_checks, s_st.depth_overlap_ms, s_st.flips,
+                    n ? formats : " none");
+        }
         if (g_bruteforce_perf_counters_enabled)
             report_detailed_perf();
         gpu_upscale_diag_report();
@@ -804,6 +825,7 @@ typedef struct {
     unsigned scale_epoch;
     uint64_t revision, packed_revision;
     int packed_valid, packed_kind, gpu_dirty, guest_conflict;
+    unsigned probed_epoch;   /* s_depth_probe_epoch of the last clean probe */
     uint8_t *guest_shadow;
     size_t guest_shadow_bytes;
     GuestSpanIdentity identity;
@@ -1668,12 +1690,18 @@ static int sync_depth_guest(Depth *d)
     if (!depth_views_enabled() || gpu_scale_requested() ||
         d->format != 2 || d->surface_type != 1)
         return 1;
+    if (!s_depth_probe_every_draw && !d->guest_conflict &&
+        d->probed_epoch == s_depth_probe_epoch)
+        return 1;
     change = probe_depth_guest(d);
     if (change == 2 || (!d->gpu_dirty && change >= 0 &&
                         (change != 0 || d->guest_conflict))) {
-        if (depth_reseed(d))
+        if (depth_reseed(d)) {
+            d->probed_epoch = s_depth_probe_epoch;
             return 1;
+        }
     } else if (change == 0 && !d->guest_conflict) {
+        d->probed_epoch = s_depth_probe_epoch;
         return 1;
     }
     d->guest_conflict = 1;
@@ -1963,7 +1991,19 @@ static int physical_range(uint64_t start, uint64_t span, uint64_t *physical)
     return 1;
 }
 
+static Depth *overlapping_depth_scan(const Nv2aTexture *t, int cube, int *ambiguous);
+
+/* Counted and timed for the [GPU-DEPTH] report. */
 static Depth *overlapping_depth(const Nv2aTexture *t, int cube, int *ambiguous)
+{
+    double started = qpc_ms();
+    Depth *match = overlapping_depth_scan(t, cube, ambiguous);
+    s_st.depth_overlap_checks++;
+    s_st.depth_overlap_ms += qpc_ms() - started;
+    return match;
+}
+
+static Depth *overlapping_depth_scan(const Nv2aTexture *t, int cube, int *ambiguous)
 {
     GpuTextureLayout layout;
     uint64_t start = t->offset, end = start;
@@ -3350,12 +3390,25 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
     }
     if (depth_views_enabled()) {
         int ambiguous;
-        if (overlapping_depth(t, cube, &ambiguous)) {
-            static int warned_overlap;
+        Depth *overlap = overlapping_depth(t, cube, &ambiguous);
+        if (overlap) {
+            static unsigned reports;
             s_st.depth_rejected++;
-            if (!warned_overlap++)
+            s_st.depth_overlap_rejects[t->color & 0xFF]++;
+            if (reports < 32) {
+                ++reports;
                 fprintf(stderr, "[GPU-D3D11] texture overlaps GPU-owned depth with"
-                                " an unsupported format or address; texture rejected\n");
+                                " an unsupported format or address; texture rejected:"
+                                " format 0x%02X at %08X %ux%u pitch %u levels %u cube %d"
+                                " stage %u ambiguous %d; depth %08X %ux%u pitch %u"
+                                " format %u type %u allocation %016llX%s\n",
+                        t->color, t->offset, t->width, t->height, t->pitch,
+                        (nv2a_backend_reg(0x1B04 + stage * 0x40) >> 16) & 0xF, cube,
+                        stage, ambiguous, overlap->va, overlap->w, overlap->h,
+                        overlap->pitch, overlap->format, overlap->surface_type,
+                        (unsigned long long)overlap->identity.allocation,
+                        reports == 32 ? " (further reports suppressed)" : "");
+            }
             return NULL;
         }
     }
@@ -5528,6 +5581,17 @@ static void d3d_poll(void)
     }
 }
 
+/* The executor's poll hook: once per pass of the NV2A thread. A new pass is
+ * where guest writes made before the last kickoff become visible, so depth
+ * surfaces are probed again on their next use. */
+static void d3d_pass_poll(void)
+{
+    LONG owner = InterlockedCompareExchange(&s_device_thread, 0, 0);
+    if (owner && (DWORD)owner == GetCurrentThreadId() && ++s_depth_probe_epoch == 0)
+        s_depth_probe_epoch = 1;
+    d3d_poll();
+}
+
 static int d3d_zpass_report(uint32_t report_va, uint64_t stamp)
 {
     Report *r;
@@ -6628,7 +6692,7 @@ ID3D11SamplerState *bruteforce_d3d11_test_sampler(uint32_t addr_u, uint32_t addr
 static const Nv2aBackend s_backend = { d3d_clear, d3d_draw, d3d_flip };
 static const Nv2aBackendExt s_backend_ext = { d3d_xdraw, d3d_xdraw_vsh, d3d_vsh_readback,
                                               d3d_vsh_raw_ok, d3d_flip_readback, d3d_zpass,
-                                              d3d_zpass_count, d3d_zpass_report, d3d_poll,
+                                              d3d_zpass_count, d3d_zpass_report, d3d_pass_poll,
                                               NV2A_BACKEND_CAP_WINDOW_CLIP };
 
 int bruteforce_d3d11_install(void)
@@ -6646,6 +6710,7 @@ int bruteforce_d3d11_install(void)
     const char *shader_diag = getenv("RECOMP_GPU_SHADER_DIAG");
     const char *depth_texture = getenv("RECOMP_GPU_DEPTH_TEXTURE");
     const char *stencil_alias = getenv("RECOMP_GPU_STENCIL_ALIAS");
+    const char *depth_probe = getenv("RECOMP_GPU_DEPTH_PROBE");
     const char *direct_present = getenv("RECOMP_GPU_DIRECT_PRESENT");
     const char *skip_clean_readback = getenv("RECOMP_GPU_SKIP_CLEAN_READBACK");
     GpuScaleConfig scale;
@@ -6747,8 +6812,18 @@ int bruteforce_d3d11_install(void)
     s_ntex = 0;
     s_tex_snapshot_bytes = 0;
     memset(s_tex_index, 0, sizeof s_tex_index);
-    s_depth_texture = depth_texture && strcmp(depth_texture, "1") == 0;
     s_stencil_alias = stencil_alias && strcmp(stencil_alias, "1") == 0;
+    /* The packed alias tracks depth ownership, which rejects any other format
+     * read over tracked depth. A shadow map read as 0x2E would then drop its
+     * draws, so the alias brings D24 depth sampling with it unless
+     * RECOMP_GPU_DEPTH_TEXTURE=0 is set explicitly. */
+    s_depth_texture = depth_texture && *depth_texture
+                    ? strcmp(depth_texture, "1") == 0 : s_stencil_alias;
+    s_depth_probe_every_draw = depth_probe && strcmp(depth_probe, "draw") == 0;
+    if (depth_probe && *depth_probe && strcmp(depth_probe, "draw") != 0 &&
+        strcmp(depth_probe, "pass") != 0)
+        fprintf(stderr, "[GPU-D3D11] RECOMP_GPU_DEPTH_PROBE=%s ignored; use draw or pass\n",
+                depth_probe);
     s_skip_clean_readback = skip_clean_readback && strcmp(skip_clean_readback, "1") == 0;
     s_direct_present = (direct_present && strcmp(direct_present, "1") == 0) ||
                        (scale.requested && (!direct_present || !*direct_present));
@@ -6784,7 +6859,12 @@ int bruteforce_d3d11_install(void)
     fprintf(stderr, "[GPU] Direct3D 11 back end registered (RECOMP_GPU=d3d11%s)\n",
             s_warp ? ", WARP" : "");
     if (s_depth_texture)
-        fprintf(stderr, "[GPU-D3D11] experimental D24 depth texture aliases enabled\n");
+        fprintf(stderr, "[GPU-D3D11] experimental D24 depth texture aliases enabled%s\n",
+                depth_texture && *depth_texture ? "" : " (with RECOMP_GPU_STENCIL_ALIAS=1)");
+    else if (s_stencil_alias)
+        fprintf(stderr, "[GPU-D3D11] RECOMP_GPU_DEPTH_TEXTURE=0 with the stencil alias:"
+                        " 0x2E textures over tracked depth are rejected and their draws"
+                        " skipped\n");
     if (s_stencil_alias)
         fprintf(stderr, "[GPU-D3D11] experimental packed D24S8 texture aliases enabled\n");
     if (s_direct_present)

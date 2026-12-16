@@ -709,7 +709,14 @@ is their observation until checked here:
   with the per-pass probe. With the launcher settings (4.5x, aliases off)
   the lighting was normal at about 54 fps; which setting removes the native
   overbright lighting (HUD-safe near-zero clipping, asynchronous
-  visibility, scale, mipmaps) is open and needs one run per setting. Open
+  visibility, scale, mipmaps) is open. *Hypothesis (review, 2026-12-16):*
+  stale stencil in the bright pass causes it, and HUD-safe clipping hides
+  it by dropping the additive glow
+  ([FINDINGS](FINDINGS.md#2026-12-15-campaign-saves-and-level-records),
+  *Narrowing the overbright candidates*). Two runs, with approval: native,
+  aliases off, HUD-safe on; then 4.5x with `RECOMP_PROGRAM_NEAR_ZERO=0`.
+  For the vignette, one CPU-renderer run at that shot would show whether
+  the defect is D3D11-specific; keep the renderer output this time. Open
   with every setting: in the vignette after Brutus is freed no characters
   appear and the heat-vision effect shows nothing; with the aliases on, the
   vision-mode demonstration also had missing square blocks. The aliases

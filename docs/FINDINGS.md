@@ -482,6 +482,44 @@ report, and the visibility tests can feed how bright a light source looks,
 so both are candidates. The vignette failure appears with every setting
 tried, so it is not an alias effect.
 
+*Narrowing the overbright candidates (review of earlier evidence,
+2026-12-16; no new run).* The three M01_b runs fit one mechanism already
+established in the tutorial, but which setting removes the overbright
+lighting is still not observed in M01_b:
+
+| Run | Scale | Stencil alias | Near-zero clipping | Lighting |
+| --- | --- | --- | --- | --- |
+| `build.py run`, before e95ebba | native | off | legacy | overbright |
+| same, alias added | native | on | legacy | normal |
+| `launcher.py --play` | 4.5 | off | HUD-safe | normal |
+
+- The title's bright pass samples the depth/stencil surface as `0x41` and
+  gates scene brightness by its alpha, the stencil byte. With the alias
+  off, D3D11 reads stale guest bytes there. A synthetic fixture showed
+  stale stencil saturating the composite, and in the tutorial the alias
+  alone brought a Basic Controls frame from 43% to 3.7% of pixels differing
+  from xemu ([Packed depth/stencil aliases](#packed-depthstencil-aliases-and-shared-presentation),
+  and the matched Basic Controls comparison). That accounts for the second
+  row.
+- HUD-safe clipping (patch 0029) clips zero-depth additive draws, which in
+  its fixtures removes the additive glow composite entirely. If M01_b's glow
+  composite is such a draw, the third row is normal because the glow is
+  missing, not because the bright pass is right
+  ([HUD and glow](#user-reported-hud-and-glow-correlation)).
+- No evidence ties scale, asynchronous visibility or mipmaps to brightness
+  in this title.
+
+*Hypothesis:* stale stencil in the bright pass causes the overbright
+lighting, and HUD-safe clipping hides it by dropping the glow. To test:
+native scale with aliases off and HUD-safe on (expect normal lighting if
+HUD-safe hides it); then 4.5x with HUD-safe off (expect overbright if
+scale is irrelevant). Since e95ebba, `build.py run` applies HUD-safe
+clipping by default, so a run that should match the first row needs
+`RECOMP_PROGRAM_NEAR_ZERO=0` (the legacy `c[59].z` plane) set explicitly.
+The renderer output of the three runs was not kept (only the kernel logs
+are under the generation's `boots`), so the vignette defect cannot be
+examined offline.
+
 **Start zone (static, generation `20261215-202859-dc0ced82`, `default.xbe`
 of the USA disc, 2026-12-16; no game run).** A loaded campaign starts in the
 zone named by `campaign/#fa24c672`, not by the level records. All local

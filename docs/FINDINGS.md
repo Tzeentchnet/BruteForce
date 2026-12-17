@@ -10,6 +10,125 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## European (PAL) executable
+
+**Static comparison, 2026-12-17.** The European retail disc
+(Brute Force (Europe) (En,Fr,De,Es,It), XISO) has a `default.xbe` identified by
+[retail-pal.json](../fingerprints/retail-pal.json): 4,366,336 bytes (the same
+size as the North American one), SHA-256
+`2575d4ab2b229f81d11a159e020345c31c728d9cab83c9be9a185785b76b26e6`. Its
+certificate gives title `4D53001E`, version 7, game region `0x4` (Europe) and
+a date of 2003-05-08; the XBE header is dated 2003-05-07 22:56:08 UTC. It links
+the same XDK 5233 libraries, has the same 30 sections, and the same retail
+entry point `0x002F5D1F`.
+
+Evidence that the code layout matches the North American executable:
+
+- Of 45,573 `E8` call encodings inside `.text` whose targets fall in `.text`,
+  44,736 land exactly on a function entry from BruteForceDecomp's inventory of
+  the North American executable (`B6EA5D4D...`, 13,694 Ghidra functions).
+  Most of the remaining 837 are `E8` bytes inside other instructions or data.
+- 11,413 of those 13,694 published function-body SHA-256 values match the
+  European bytes at the same address, for some body length up to the next
+  inventory entry. The other 2,281 were not investigated individually. Two
+  sampled mismatches (`0x12000`, `0xF7230`) show the stack layout, call
+  target and data address that the North American sources describe, so at
+  least those differences come from the inventory's body boundaries rather
+  than from code.
+- Each title-specific address used by [src/recomp_manual.c](../src/recomp_manual.c)
+  and [retail-seeds.json](../fingerprints/retail-seeds.json) was disassembled
+  and has the instructions the hook expects: the view getters `0x67D30` and
+  `0x67D60`, the heap sizer `0x68020` (calling `GlobalMemoryStatus`
+  `0x2F2937`), the projection builder `0x6EE30` and its return sites
+  `0x6BFA2` (followed by the `[0x469B54]` view-manager load) and `0x6D291`,
+  the mouse-look call at `0x134046` to `0x11E570` and the turn routines
+  `0x11E5E0`/`0x11E840`, the I/O worker `0x264620` (waiting on
+  `[0x4433B0] + 3` handles at `0x443320`), the push-buffer kickoff
+  `0x371AB0` and device global `0x37DD88`, the PFB flush `0x372180` with
+  callers `0x371FBC`, `0x37206B`, `0x371D85`, `0x371DAB`, `0x3780E6`, the
+  store sites `0x371FA0`/`0x372050`, the software-trap handler `0x377F80`,
+  the gamma ramp `0x37834E`, the XPP `cli`/`sti` pair at `0x384FA5`/`0x384FB6`
+  with the three loads between them, and the seeds `0x2F04DC`, `0x2F04E3`,
+  `0x37EE7C` (called from `0x37F1CA`).
+
+Generation `20261217-225001-1f714fe4` from the European executable (pinned
+toolkit, capstone 5.0.9) translated 22,295 functions with zero failures, six
+unresolved direct-call targets and 11 untranslated instruction sites (two
+`cli`, two `sti`, six `aas`, one `salc`): the same counts as the North
+American generations in [COMPLETED](COMPLETED.md). The guarded XPP
+`cli`/`sti` check in `tools/build.py` passed. Disassembly took 107.4 s and
+recompilation 65.1 s.
+
+It was built with Visual Studio 2026 Build Tools (MSVC 19.52, CMake 4.3.1
+bundled with Visual Studio, generator `Visual Studio 18 2026`). That
+compiler stalls on one generated function; see the MSVC entry in
+[UPSTREAM](UPSTREAM.md#potential-upstream-issues) and
+`BRUTEFORCE_SSA_STALL_FUNCTIONS` in [CMakeLists.txt](../CMakeLists.txt).
+
+**Bounded run, 2026-12-17.** Release `bruteforce.exe` was started through
+`prepare_game_run(experimental_tutorial=True)` with an isolated save folder
+and stopped after 100 s. The log has no `[ICALL]`, `[UNIMPL]`, unresolved
+target or abort lines; all kernel imports were bridged (two
+`NtFsControlFile` stub calls). The GPU semaphore was registered at
+`0x80001000`. The intro movie was playing at 50 s, and by 100 s the D3D11
+renderer showed 3D gameplay with the health/energy bars, ammunition counter
+and radar (618,800 draws in total). Another full-screen game was running at
+the same time and held focus for most of the run, so the frame rate (17 FPS
+in the title bar) and the input that advanced the menus are not meaningful.
+
+The runtime still reports an NTSC-M, 60 Hz, North American console. The
+European game is therefore expected to take the same video and movie paths
+as the North American game. Game region and video-standard handling for a
+50 Hz console are not modelled or tested.
+
+## 2026-12-18 ground drawn in the fog colour with GPU vertex programs
+
+**Observation.** On the European executable (generation
+`20261217-225001-1f714fe4`, D3D11 on an AMD Radeon RX 9070 XT, internal
+resolution 4.5, GPU vertex programs on), a large blue-grey triangle covered
+the ground from mid-screen to the bottom on some gameplay frames: 6 of about
+90 dumped frames at one spot in the first level. It was hidden behind the
+player and the grass, so it was drawn at ground depth. With
+`RECOMP_GPU_VSH=0` at the same spot, none of 103 dumped frames showed it.
+
+**Evidence.** Frame traces of a bad and a good frame at the same view had the
+same roughly 880 batches with the same state; only particle batches
+differed. The terrain's final combiner is the standard fog blend
+(`fog.a * colour + (1 - fog.a) * fog colour`), and the triangle was the fog
+colour. The GPU path's vertex shader outputs fog, diffuse and specular as
+`noperspective` values and left clipping at w = 1e-3 to the hardware
+clipper through `SV_ClipDistance`. For a triangle with a corner behind the
+eye, the hardware gives a new corner the value of the unclipped triangle's
+screen-linear function, extrapolated from where the corner behind the eye
+projects. The fog factor then left 0..1 and the ground went to the fog colour.
+The CPU clipper (`xf_clip_poly`) blends every output in clip space instead,
+so the `RECOMP_GPU_VSH=0` path stayed correct.
+
+**Synthetic reproduction.** `scene_wplane` in `tests/d3d11_test.c` draws a
+64x64 triangle with corners (16, 25.6, w 4) and (48, 25.6, w 4) at red 0.6
+and (32, -32, w -1) at red 1.0. With the CPU clipper feeding D3D11, every
+visible pixel is red 153. With hardware clipping, the bottom rows fell from
+151 to 88 on WARP; on the RX 9070 XT the check for a fall of more than 30
+also held. With the fix, both devices give 153 within 1. The CPU rasteriser
+gives 159 to 215 there because it interpolates colours perspective-correctly;
+the D3D11 and Vulkan paths interpolate them in screen space, a difference
+that predates this fix.
+
+**Fix.** The geometry shader that every GPU-program batch already passes
+through now clips triangles crossing w = 1e-3 or the near plane itself, as
+`xf_clip_poly` does, and emits the result as a strip of up to five vertices
+(D3D11 `gpu_vsh_gs_hlsl`, Vulkan `vsh_gs`). Triangles wholly inside pass
+unchanged. `RECOMP_GPU_VSH_GS_CLIP=0` restores hardware clipping on D3D11
+for comparison. After the fix the player saw no fog-coloured ground at the
+same spot. All 427 D3D11 compatibility tests pass on WARP and the RX 9070
+XT. The Vulkan fixture passes, and fails with the previous geometry shader.
+
+**Performance, unconfirmed.** At matched draw counts, the session after the
+fix took a median of 19.8 ms per flip for 800 to 900 draws (21.0 ms for 900
+to 1,000) against 17.5 ms (18.9 ms) in the session before it. The two
+sessions covered different parts of the level and are not an A/B/A
+comparison, so the geometry shader's cost is not established.
+
 ## 2026-12-15 review of an independent Brute Force loader
 
 **Source review plus static generated-code reading; no retail run.** The

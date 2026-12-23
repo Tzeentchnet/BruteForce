@@ -50,11 +50,13 @@ framework details.
 
 You need 64-bit Windows 10 or 11, a Direct3D 11-capable GPU, Python 3.10 or
 later with Tkinter, Git, CMake 3.20 or later, Visual Studio 2022 Build Tools
-17.5 or later (or Visual Studio 2026 Build Tools) with the C++ workload and
-Windows SDK, and an XDVDFS/XISO image made from a supported retail disc. When
-CMake is not on PATH, the build uses the copy bundled with Visual Studio. Explicit Vulkan testing additionally
-requires a Vulkan 1.3-capable driver. The build downloads pinned Vulkan
-headers and DXC; no Vulkan SDK installation is required. See the
+17.5 or later (or Visual Studio 2026 Build Tools, which need CMake 4.2 or
+later) with the C++ workload and Windows SDK, and an XDVDFS/XISO image made
+from a supported retail disc. When CMake is not on PATH, or is too old for the
+installed Visual Studio, the build uses the copy bundled with Visual Studio if
+it is suitable. Explicit Vulkan testing additionally requires a Vulkan
+1.3-capable driver. The build downloads pinned Vulkan headers and DXC; no
+Vulkan SDK installation is required. See the
 [user guide](docs/USER_GUIDE.md#requirements-and-build-workflow) for the full
 requirements and incremental workflow.
 

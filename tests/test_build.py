@@ -65,8 +65,10 @@ def test_ltcg_build_uses_isolated_flags_and_metadata(tmp_path, monkeypatch):
         return 0.1
 
     monkeypatch.setattr(build, "run_logged", fake_run)
+    monkeypatch.setattr(build, "visual_studio_generator", lambda build_dir: "Visual Studio 17 2022")
     build.build(compiler_profile="ltcg")
     configure = commands[0][1]
+    assert configure[configure.index("-G") + 1] == "Visual Studio 17 2022"
     assert configure[configure.index("-B") + 1] == build_dir / "compiler-ltcg"
     assert "-DBRUTEFORCE_ENABLE_LTCG=ON" in configure
     assert "-DBRUTEFORCE_ENABLE_AVX2=OFF" in configure
@@ -83,6 +85,7 @@ def test_ltcg_build_uses_isolated_flags_and_metadata(tmp_path, monkeypatch):
         "compiler_profile": "ltcg",
         "ltcg": True,
         "avx2": False,
+        "generator": "Visual Studio 17 2022",
     }
     with pytest.raises(build.BuildError, match="require a Release build"):
         build.build(config="Debug", compiler_profile="ltcg")
@@ -197,6 +200,30 @@ def test_extract_rejects_an_unsupported_xbe_before_writing(tmp_path, monkeypatch
     with pytest.raises(build.BuildError, match="unsupported executable"):
         build.extract_disc(image, target)
     assert not target.exists()
+
+
+@pytest.mark.skipif(
+    not (ROOT / ".deps" / "xboxrecomp" / "tools" / "xiso").is_dir(),
+    reason="run tools/toolkit.py to install the XISO reader",
+)
+def test_extract_rejects_another_region_before_writing(tmp_path, monkeypatch):
+    image = tmp_path / "test.iso"
+    executable = synthetic_xiso(image)
+    fingerprint = tmp_path / "fingerprint.json"
+    fingerprint.write_text(
+        json.dumps({"xbe_size": len(executable), "xbe_sha256": hashlib.sha256(executable).hexdigest()}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(build, "FINGERPRINT", fingerprint)
+    monkeypatch.setattr(build, "verify_toolkit", lambda: ROOT / ".deps" / "xboxrecomp")
+    target = tmp_path / "disc"
+    target.mkdir()
+    other = b"O" * len(executable)
+    (target / "default.xbe").write_bytes(other)
+    with pytest.raises(build.BuildError, match="different default.xbe"):
+        build.extract_disc(image, target)
+    assert [path.name for path in target.iterdir()] == ["default.xbe"]
+    assert (target / "default.xbe").read_bytes() == other
 
 
 def configure_generation(tmp_path, monkeypatch, failed=0):
@@ -756,7 +783,10 @@ def test_build_tools_check_accepts_a_complete_toolchain(monkeypatch):
     monkeypatch.setattr(build.shutil, "which", lambda name: f"C:/bin/{name}.exe")
     monkeypatch.setattr(build, "visual_studio_installed", lambda: True)
     monkeypatch.setattr(build, "check_python_dependencies", lambda: None)
+    checked = []
+    monkeypatch.setattr(build, "visual_studio_generator", checked.append)
     build.check_build_tools()
+    assert checked == [build.BUILD_DIR]
 
 
 def test_visual_studio_check_uses_vswhere(tmp_path, monkeypatch):
@@ -781,13 +811,99 @@ def test_visual_studio_check_uses_vswhere(tmp_path, monkeypatch):
     assert build.visual_studio_installed() is False
     assert seen[0][0] == str(vswhere)
     assert build.VISUAL_STUDIO_VERSIONS in seen[0]
-    assert build.visual_studio_generator() == "Visual Studio 18 2026"
+    assert build.visual_studio_installations()[0]["installationVersion"] == "18.12.1"
 
 
-def test_visual_studio_generator_reuses_existing_build_tree(tmp_path):
-    (tmp_path / "CMakeCache.txt").write_text(
-        "CMAKE_GENERATOR:INTERNAL=Visual Studio 17 2022\n", encoding="utf-8")
-    assert build.visual_studio_generator(tmp_path) == "Visual Studio 17 2022"
+VS2022 = "Visual Studio 17 2022"
+VS2026 = "Visual Studio 18 2026"
+
+
+def stub_toolchain(tmp_path, monkeypatch, majors, path_cmake, bundled=None):
+    """Installed VS majors, PATH CMake's generators, and bundled CMakes by major."""
+    installations, by_cmake = [], {"cmake": path_cmake}
+    for major in majors:
+        root = tmp_path / f"vs{major}"
+        installations.append({"installationPath": str(root), "installationVersion": f"{major}.1.0"})
+        if major in (bundled or {}):
+            cmake = (root / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" /
+                     "CMake" / "CMake" / "bin" / "cmake.exe")
+            cmake.parent.mkdir(parents=True)
+            cmake.write_bytes(b"")
+            by_cmake[str(cmake)] = bundled[major]
+    monkeypatch.setattr(build, "BUILD_DIR", tmp_path / "build")
+    monkeypatch.setattr(build, "visual_studio_installations", lambda: installations)
+    monkeypatch.setattr(build, "cmake_generators", lambda cmake="cmake": by_cmake[str(cmake)])
+    monkeypatch.setenv("PATH", "original")
+
+
+def write_cache(build_dir, generator):
+    build_dir.mkdir(parents=True, exist_ok=True)
+    (build_dir / "CMakeCache.txt").write_text(
+        f"CMAKE_GENERATOR:INTERNAL={generator}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("majors, path_cmake, expected", [
+    ((18, 17), {VS2022, VS2026}, VS2026),
+    ((18, 17), {VS2022}, VS2022),
+    ((17,), {VS2022, VS2026}, VS2022),
+    ((18,), None, VS2026),
+    ((), {VS2022}, VS2022),
+])
+def test_new_build_tree_uses_a_generator_cmake_supports(
+        tmp_path, monkeypatch, majors, path_cmake, expected):
+    stub_toolchain(tmp_path, monkeypatch, majors, path_cmake)
+    assert build.visual_studio_generator(build.BUILD_DIR) == expected
+    assert build.os.environ["PATH"] == "original"
+
+
+def test_old_cmake_falls_back_to_the_bundled_one(tmp_path, monkeypatch):
+    stub_toolchain(tmp_path, monkeypatch, (18,), {VS2022}, {18: {VS2022, VS2026}})
+    assert build.visual_studio_generator(build.BUILD_DIR) == VS2026
+    first, rest = build.os.environ["PATH"].split(build.os.pathsep, 1)
+    assert (Path(first) / "cmake.exe").is_file() and rest == "original"
+
+
+def test_cmake_without_a_usable_generator_is_reported(tmp_path, monkeypatch):
+    stub_toolchain(tmp_path, monkeypatch, (18,), {VS2022}, {18: {VS2022}})
+    with pytest.raises(build.BuildError, match="needs CMake 4.2 or later"):
+        build.visual_studio_generator(build.BUILD_DIR)
+
+
+def test_existing_build_tree_keeps_only_an_installed_generator(tmp_path, monkeypatch):
+    stub_toolchain(tmp_path, monkeypatch, (18, 17), {VS2022, VS2026})
+    write_cache(build.BUILD_DIR, VS2022)
+    assert build.visual_studio_generator(build.BUILD_DIR) == VS2022
+    stub_toolchain(tmp_path, monkeypatch, (18,), {VS2022, VS2026})
+    with pytest.raises(build.BuildError, match="2022, which is not installed; delete CMakeCache.txt"):
+        build.visual_studio_generator(build.BUILD_DIR)
+
+
+def test_new_profile_tree_follows_the_default_trees_generator(tmp_path, monkeypatch):
+    stub_toolchain(tmp_path, monkeypatch, (18, 17), {VS2022, VS2026})
+    write_cache(build.BUILD_DIR, VS2022)
+    assert build.visual_studio_generator(build.BUILD_DIR / "compiler-avx2") == VS2022
+
+
+def test_compiler_comparison_requires_one_generator(tmp_path, monkeypatch):
+    monkeypatch.setattr(build, "BUILD_DIR", tmp_path / "build")
+    profile = build.BUILD_DIR / "compiler-avx2"
+    write_cache(build.BUILD_DIR, VS2022)
+    with pytest.raises(build.BuildError, match="avx2: unknown"):
+        build.check_same_generator(("default", "avx2"))
+    write_cache(profile, VS2022)
+    assert build.check_same_generator(("default", "avx2")) == VS2022
+    build.write_json(profile / "latest.json", {"generator": VS2026})
+    with pytest.raises(build.BuildError, match="same Visual Studio version"):
+        build.check_same_generator(("default", "avx2"))
+
+
+def test_cmake_generators_reads_capabilities(monkeypatch):
+    replies = [(0, json.dumps({"generators": [{"name": VS2022}]})), (0, "not json"), (1, "")]
+    monkeypatch.setattr(build.subprocess, "run", lambda command, **kwargs: SimpleNamespace(
+        **dict(zip(("returncode", "stdout"), replies.pop(0)))))
+    assert build.cmake_generators() == {VS2022}
+    assert build.cmake_generators() is None
+    assert build.cmake_generators() is None
 
 
 def test_select_fingerprint_accepts_each_supported_executable(tmp_path, monkeypatch):

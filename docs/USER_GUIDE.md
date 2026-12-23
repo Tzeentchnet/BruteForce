@@ -10,12 +10,19 @@ the shortest supported build-and-run path, start with the
   for the extracted disc, generated C, and build. Explicit Vulkan testing
   requires a Vulkan 1.3-capable driver; the default D3D11 path does not.
 - Python 3.10 or later with Tkinter for the launcher, Git, CMake 3.20 or later, and Visual Studio 2022
-  17.5 or later (or Visual Studio 2026) Build Tools with the C++ workload and Windows SDK. The MSVC
+  17.5 or later (or Visual Studio 2026) Build Tools with the C++ workload and Windows SDK.
+  Visual Studio 2026 needs CMake 4.2 or later; when the CMake on PATH is older,
+  the build uses an installed Visual Studio 2022 or a suitable CMake bundled
+  with Visual Studio. An existing build folder keeps its Visual Studio version.
+  If that version is no longer installed, delete `CMakeCache.txt` and
+  `CMakeFiles` from the folder and build again. The MSVC
   build enables its experimental C11 atomics support for the guest memory
   fence.
 - A local XDVDFS/XISO image of the supported game. The build downloads only
   public tooling; it does not upload the disc, extracted files, or generated
-  code.
+  code. To switch between the North American and European releases, first move
+  or delete `game\disc`; extraction stops before copying when it holds the
+  other release's executable.
 
 The repository pins xboxrecomp v0.18.0. Its framework stack has synthetic
 coverage, and the North American retail game has been regenerated and reached
@@ -1609,7 +1616,9 @@ python tools\build.py build --config Release --parallel 4 --compiler-profile avx
 sources. `avx2` enables `/arch:AVX2` for those sources and therefore requires a
 compatible host CPU. Profiles are Release-only, mutually exclusive, and kept
 under `build\compiler-ltcg` and `build\compiler-avx2`; the normal executable
-remains under `build\Release`. A successful build establishes neither
+remains under `build\Release`. A new profile folder uses the same Visual Studio
+version as the default build, and `--compiler-comparison` refuses profiles built
+with different versions. A successful build establishes neither
 correctness nor speed.
 
 When the higher-priority Phase 5 gates are complete and an operator can

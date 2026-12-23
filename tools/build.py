@@ -203,6 +203,12 @@ def extract_disc(image, destination=GAME_DIR):
             if not matching:
                 raise BuildError("Disc image contains an unsupported executable")
             fingerprint = matching[0]
+            existing = destination / "default.xbe"
+            if existing.is_file() and sha256_file(existing) != digest:
+                raise BuildError(
+                    f"{destination} already holds a different default.xbe, such as another "
+                    "region's; move or delete that folder before extracting this disc"
+                )
             entries = validate_disc_paths(list(disc.walk()))
             destination.mkdir(parents=True, exist_ok=True)
             with image.open("rb") as source:
@@ -569,10 +575,11 @@ def build(config="Release", parallel=4, extra_targets=(), compiler_profile="defa
     if compiler_profile != "default" and config != "Release":
         raise BuildError("Experimental compiler profiles require a Release build")
     fingerprint_path, fingerprint = select_fingerprint()
+    generator = visual_studio_generator(build_dir)
     build_dir.mkdir(parents=True, exist_ok=True)
     configure = [
         "cmake", "-S", ROOT, "-B", build_dir,
-        "-G", visual_studio_generator(build_dir), "-A", "x64",
+        "-G", generator, "-A", "x64",
         f"-DXBOXRECOMP_DIR={toolkit}", f"-DBRUTEFORCE_GEN_DIR={gen_dir}",
         f"-DBRUTEFORCE_FINGERPRINT_FILE={Path(fingerprint_path).resolve().as_posix()}",
         f"-DBRUTEFORCE_VULKAN_HEADERS_DIR={vulkan_headers}",
@@ -602,6 +609,7 @@ def build(config="Release", parallel=4, extra_targets=(), compiler_profile="defa
             "compiler_profile": compiler_profile,
             "ltcg": ltcg,
             "avx2": avx2,
+            "generator": generator,
         },
     )
     print(f"Built: {executable}", flush=True)
@@ -847,26 +855,96 @@ VISUAL_STUDIO_GENERATORS = {
 }
 
 
+def cmake_generators(cmake="cmake"):
+    """The generator names this CMake knows, or None when it cannot be asked."""
+    try:
+        result = subprocess.run(
+            [str(cmake), "-E", "capabilities"], capture_output=True, text=True,
+            encoding="utf-8", stdin=subprocess.DEVNULL, check=False,
+        )
+        if result.returncode != 0:
+            return None
+        return {item["name"] for item in json.loads(result.stdout)["generators"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def cached_generator(build_dir):
+    """The generator a build tree was configured with, or None."""
+    cache = Path(build_dir) / "CMakeCache.txt"
+    if cache.is_file():
+        for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("CMAKE_GENERATOR:INTERNAL="):
+                return line.split("=", 1)[1]
+    return None
+
+
 def visual_studio_generator(build_dir=None):
-    """Reuse an existing build tree's generator, else the newest installed one."""
-    if build_dir is not None:
-        cache = Path(build_dir) / "CMakeCache.txt"
-        if cache.is_file():
-            for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
-                if line.startswith("CMAKE_GENERATOR:INTERNAL="):
-                    return line.split("=", 1)[1]
+    """Choose a generator that both CMake and an installed Visual Studio support.
+
+    An existing build tree keeps its generator. A new one follows the default
+    tree, so compiler profiles share a compiler, else the newest Visual
+    Studio. When the CMake on PATH supports no candidate, a suitable CMake
+    bundled with Visual Studio is put first on PATH.
+    """
+    installed = []
     for installation in visual_studio_installations():
-        version = str(installation.get("installationVersion", ""))
-        major = version.split(".", 1)[0]
-        if major.isdigit() and int(major) in VISUAL_STUDIO_GENERATORS:
-            return VISUAL_STUDIO_GENERATORS[int(major)]
-    return VISUAL_STUDIO_GENERATORS[17]
+        major = str(installation.get("installationVersion", "")).split(".", 1)[0]
+        name = VISUAL_STUDIO_GENERATORS.get(int(major)) if major.isdigit() else None
+        if name and name not in installed:
+            installed.append(name)
+    cached = cached_generator(build_dir) if build_dir is not None else None
+    if cached is not None:
+        if installed and cached not in installed:
+            raise BuildError(
+                f"{build_dir} was configured with {cached}, which is not installed; "
+                f"delete CMakeCache.txt and the CMakeFiles folder there, then build again"
+            )
+        candidates = [cached]
+    else:
+        candidates = installed or [VISUAL_STUDIO_GENERATORS[17]]
+        default = cached_generator(BUILD_DIR)
+        candidates.sort(key=lambda name: name != default)
+    known = cmake_generators()
+    if known is None:
+        return candidates[0]
+    for name in candidates:
+        if name in known:
+            return name
+    for folder in bundled_cmake_dirs():
+        known = cmake_generators(folder / "cmake.exe") or ()
+        for name in candidates:
+            if name in known:
+                prepend_to_path(folder)
+                return name
+    raise BuildError(
+        f"The installed CMake does not support {candidates[0]}; "
+        "Visual Studio 2026 needs CMake 4.2 or later"
+    )
 
 
-def ensure_cmake_on_path():
-    """Add the CMake bundled with Visual Studio to PATH when none is installed."""
-    if shutil.which("cmake") is not None:
-        return
+def check_same_generator(profiles):
+    """Refuse to compare compiler profiles built by different Visual Studios."""
+    generators = {}
+    for profile in profiles:
+        build_dir = compiler_profile_settings(profile)[0]
+        metadata = build_dir / "latest.json"
+        recorded = load_json(metadata).get("generator") if metadata.is_file() else None
+        # Builds made before the generator was recorded still have their cache.
+        generators[profile] = recorded or cached_generator(build_dir)
+    if len(set(generators.values())) != 1 or None in generators.values():
+        found = ", ".join(f"{name}: {value or 'unknown'}" for name, value in generators.items())
+        raise BuildError(
+            f"Compiler profiles must be built with the same Visual Studio version ({found}); "
+            "delete CMakeCache.txt and the CMakeFiles folder in the build folder to change, "
+            "then build that profile again"
+        )
+    return generators[profiles[0]]
+
+
+def bundled_cmake_dirs():
+    """Folders of the CMake copies bundled with Visual Studio, newest first."""
+    folders = []
     for installation in visual_studio_installations():
         path = installation.get("installationPath")
         if not path:
@@ -874,8 +952,19 @@ def ensure_cmake_on_path():
         bundled = (Path(path) / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" /
                    "CMake" / "CMake" / "bin")
         if (bundled / "cmake.exe").is_file():
-            os.environ["PATH"] = str(bundled) + os.pathsep + os.environ.get("PATH", "")
-            return
+            folders.append(bundled)
+    return folders
+
+
+def prepend_to_path(folder):
+    os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
+
+
+def ensure_cmake_on_path():
+    """Add the CMake bundled with Visual Studio to PATH when none is installed."""
+    if shutil.which("cmake") is None:
+        for folder in bundled_cmake_dirs()[:1]:
+            prepend_to_path(folder)
 
 
 def check_build_tools():
@@ -883,7 +972,7 @@ def check_build_tools():
     if shutil.which("git") is None:
         missing.append("Git")
     if shutil.which("cmake") is None:
-        missing.append("CMake 3.20 or later")
+        missing.append("CMake 3.20 or later (4.2 or later for Visual Studio 2026)")
     if not visual_studio_installed():
         missing.append("Visual Studio 2022 (17.5 or later) or 2026 Build Tools with the C++ workload")
     try:
@@ -894,6 +983,8 @@ def check_build_tools():
         )
     if missing:
         raise BuildError(f"Missing: {'; '.join(missing)}. {BUILD_TOOLS_HINT}")
+    # Report an unusable generator now, not after the long recompilation.
+    visual_studio_generator(BUILD_DIR)
 
 
 def retire_stale_dependency(path, verify):

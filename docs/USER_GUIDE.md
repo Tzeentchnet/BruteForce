@@ -10,7 +10,7 @@ the shortest supported build-and-run path, start with the
   for the extracted disc, generated C, and build. Explicit Vulkan testing
   requires a Vulkan 1.3-capable driver; the default D3D11 path does not.
 - Python 3.10 or later with Tkinter for the launcher, Git, CMake 3.20 or later, and Visual Studio 2022
-  17.5 or later Build Tools with the C++ workload and Windows SDK. The MSVC
+  17.5 or later (or Visual Studio 2026) Build Tools with the C++ workload and Windows SDK. The MSVC
   build enables its experimental C11 atomics support for the guest memory
   fence.
 - A local XDVDFS/XISO image of the supported game. The build downloads only
@@ -902,6 +902,9 @@ vertex programs on the CPU. `RECOMP_GPU_VSH_VERIFY=<n>` compares every nth
 GPU-program batch with the CPU interpreter; fully culled batches are logged
 as skipped because they have no GPU vertex output. Missing or failed readback
 and interpreter failures also report skips, capped at 16 messages.
+`RECOMP_GPU_VSH_GS_CLIP=0` leaves clipping of GPU-program triangles to the
+hardware, which paints ground passing under the camera in the fog colour on
+some frames; it is only a comparison switch.
 `RECOMP_GPU_SHADER_DIAG=1` logs at most 32 vertex-program queue, compilation,
 ready/failure or prolonged-pending events; unset or `0` leaves it off and
 other values reject D3D11 initialization. It does not force synchronous

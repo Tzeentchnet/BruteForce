@@ -45,8 +45,8 @@ A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
 and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are.
-No upstream changes were made; the one comment, on #400, was posted
-afterwards with approval.
+No upstream changes were made; the two comments, on #400 and #306, were
+posted afterwards with approval.
 
 77 PRs are open, 51 of them new since the 2026-12-11 recheck (#417 and
 later). Apart from #405 and #406, each head was merged alone onto the
@@ -129,6 +129,34 @@ retail comparison.
 
 #411 has no reply to the 2026-12-11 palette-count comment and its head is
 unchanged. #306 and #380 have no maintainer answer to Q1/Q2.
+
+**#346 review and #306.** The maintainer's 2026-12-07
+[review of #346](https://github.com/sp00nznet/xboxrecomp/pull/346#issuecomment-7469942527)
+names this project without an @-mention, and the earlier rechecks missed it.
+It does not answer Q1, but it bears on the #306 plan:
+
+- Q1 (pre-transform batches in `Nv2aBatch` or in a separate versioned table)
+  is "still open on #306"; #346's author is asked to settle it there first.
+  Program batches will be taken "in whatever shape #306 settles on".
+- They must pass program words, start slot and constants, not generated HLSL.
+- Stages 1-3 and combiner state would be taken as an optional extension,
+  coordinated with this project, which has the same item queued on #306.
+- Full renderers stay downstream.
+
+#346's author has since filed the other three requested pieces as #409
+(NOTICE credit), #410 (16-bit clears) and #411 (back-end fields). As of
+2026-12-22 no separate PR adds stage 1-3 or combiner state to the back-end
+contract. #346 itself still carries a version (`Nv2aStage` and the combiner
+state, passed with a batch), and #184 has its own seam, which the maintainer
+is not adopting wholesale. #403, #451 and #464 change only the CPU
+rasterizer. The shared header and this piece are now prepared as local
+branches (item 66). Both downstream back ends described on #306, rtaranu's
+and this project's, use a separate table. With approval,
+[commented on #306](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7976451831)
+on 2026-12-22. It asks the maintainer to confirm that shape, describes the two
+prepared changes and their test limits, offers #346's author the choice of who
+sends the stage/combiner piece, and asks rtaranu (now `recomplicated`) about
+sharing one per-stage definition. Awaiting replies.
 
 ### 2026-12-11 rebase onto v0.19.0
 
@@ -610,7 +638,7 @@ guidance and not a duplicate of the ownership or configuration contracts below.
 | Readiness | Candidate | Why an issue rather than a PR | Status or next action |
 | --- | --- | --- | --- |
 | Resolved | Item 38, `XC_VIDEO` layout and policy | v0.17.0 corrects the high-word encoding identified by retail XAPI wrappers and independent EEPROM documentation. The compatibility default and configuration surface were separate policy decisions. | [#301](https://github.com/sp00nznet/xboxrecomp/issues/301) closed on 2026-11-06. Merged #320, included in v0.18, adds exact-value widescreen and 480p opt-ins while preserving the 4:3 480i/60 default. |
-| Direction recorded | Renderer backend ownership and contract | Items 12, 15, 24-28, 31, 36, 39 and 40 intersect one versioning, capability, ownership, failure, synchronization and presentation boundary. Separate issues would fragment that decision. | [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) keeps `Nv2aBackend`, grows it in small synthetic-test PRs, keeps full renderers downstream for now, and keeps presentation host-owned. Merged #319, included in v0.18, is the first fake-backend fixture. The 2026-12-02 comment posted readback data, the 0048 provider and the next-PR order; next, after the maintainer answers Q1, is a shared version/size/capability header PR. Add requirements or reproducers there only with approval. |
+| Direction recorded | Renderer backend ownership and contract | Items 12, 15, 24-28, 31, 36, 39 and 40 intersect one versioning, capability, ownership, failure, synchronization and presentation boundary. Separate issues would fragment that decision. | [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) keeps `Nv2aBackend`, grows it in small synthetic-test PRs, keeps full renderers downstream for now, and keeps presentation host-owned. Merged #319, included in v0.18, is the first fake-backend fixture. The 2026-12-02 comment posted readback data, the 0048 provider and the next-PR order; next, after the maintainer answers Q1, is a shared version/size/capability header PR. The 2026-12-07 #346 review leaves Q1 open and asks for stages 1-3 and combiner state to be coordinated with this project; both pieces are prepared as local branches (item 66); see the [2026-12-22 recheck](#2026-12-22-recheck-no-rebase-target-400-now-covers-the-pfb-flush). Add requirements or reproducers there only with approval. |
 | Ready with approval | Item 6a, `MmQueryStatistics` uses host free memory | Current `main` caps host `ullAvailPhys` to half of the Xbox's fixed 64 MiB total, so a modern host normally reports 8,192 available pages regardless of guest allocations. The defect is concrete, but the correct accounting must cover image, stack, heap, contiguous, extended and exported allocator paths and devkit memory. No exact issue or PR exists; #261/#269/#286 concern physical-page identity rather than this API contract. | File a requirements-first issue with the current-code reproducer and local fixture limitations. Keep patch 0007 out of the issue as a proposed solution until exported allocators and reset/concurrency are covered. |
 | Coordinate in #306 | Item 36, CPU writes to GPU-owned colour surfaces | The failure and project workaround are concrete, but a generic ownership/write-notification contract crosses #184's renderer work and #285's readback seam. | Distill the existing CPU-write/GPU-overlay fixture into a backend-neutral reproducer, then add its required ordering cases to #306 with approval. |
 | Coordinate in #306 | Item 39, aspect-aware output sizing | #184 carries title-facing aspect and Hor+ heuristics, but not the presenter's requested-picture-size contract. A standalone issue would split the same API discussion. | With approval, ask in #306 whether the backend should request a ratio or validated dimensions; file separately only if maintainers request it. |
@@ -3652,6 +3680,62 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     preparing anything.
     *Status:* planned; not prepared.
 
+66. **Version the back-end contract and pass combiners and stages 1-3.**
+    *Problem:* `Nv2aBackend` cannot tell what a back end was built against,
+    so nothing optional can be added safely, and `Nv2aBatch` carries only
+    stage 0 and the diffuse colour. A back end cannot draw anything that
+    needs a second stage or a combiner program.
+    *Evidence:* the header and `pushbuffer-executor.md` in v0.19.0 state the
+    second gap. Local patch 0016 had to add its own table for it. The
+    maintainer asked for both pieces on #306 (2026-11-06) and for the second
+    again in the #346 review (2026-12-07).
+    *Change:* two stacked, generic commits on v0.19.0, held as local branches
+    in `.deps/xboxrecomp-upstream` (ignored by git, push disabled). They are
+    not in the numbered patch stack and the title does not use them.
+    - `pr/nv2a-backend-table` (`56e88352`): `nv2a_backend_table.h`, a
+      version/size/capability header and one reader. Older tables read as
+      zero past their end, newer ones pass while their extra fields are
+      unused, and a wrong version or unknown capability is refused.
+      `nv2a_backend_register_info` applies it to `Nv2aBackend`; the two
+      existing registration calls go through it unchanged.
+    - `pr/nv2a-pixel-state` (`91e5ad4c`): with
+      `NV2A_BACKEND_CAP_PIXEL_STATE`, `Nv2aBatch.pixel` carries the combiner
+      registers, four stages (mode, coordinate units, cube-face stride,
+      border), clip-plane and shadow-compare modes and the fog colour, and
+      `pixel_vertices` carries both colours, the fog factor and four
+      coordinate sets. Off unless a back end asks. Pre-transformed batches do
+      not get it, because the CPU rasterizer runs no combiners on them.
+
+    *Tests:* on the #319 fixture, checked 2026-12-22 with MSVC on Windows.
+    `nv2a-backend-table` covers the reader, refusal and replacement.
+    `nv2a-backend-pixel` shades six scenes from the batch alone and compares
+    every pixel with the CPU rasterizer's: no difference in any channel. 18
+    deliberate faults in the new executor code each fail it. All eight CTests
+    in `tests/nv2a_ffp_backend`, the ten other fixture groups that cover the
+    executor or combiners, and the full toolkit build pass, with no new
+    warnings in the executor or back-end headers. The table, pixel and
+    contract tests also pass built with MinGW gcc. Not covered: linear
+    filtering, mip levels, P8, DXT and swizzled depth stages, stage modes
+    above 5, Linux and macOS, the cost of filling the extra vertices, and any
+    title or real GPU back end.
+    *Overlap:* checked 2026-12-22. #346 carries similar structures
+    (`Nv2aStage`, `Nv2aPixelState`) inside its renderer PR; these were
+    written against the CPU path after reading it. rtaranu's downstream
+    `Nv2aBatchTexture` holds nearly the same per-stage data. #411 conflicts
+    in one hunk and a CMake list; resolved in a scratch merge, all nine
+    CTests passed. #410 conflicts only in the CMake list. #400, #403, #442,
+    #451, #452, #456-#461, #463, #464, #468 and #470 merge cleanly. #184,
+    #222 and #231 already conflict with v0.19.0 itself.
+    *Before filing:* the maintainer's answer to Q1 on #306, agreement with
+    #346's author on who sends the second commit, crediting #346 if its
+    structure names stay, a rebase on #411 if it merges first, and a Linux
+    run. Durable failure reporting, the other item promised on #306, is not
+    started. Request explicit user approval before any issue, pull request or
+    comment.
+    *Status:* prepared as local branches; described in a
+    [#306 comment](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7976451831)
+    on 2026-12-22, awaiting replies; no PR filed.
+
 ### Open upstream work to select or coordinate with
 
 These existing PRs may help Brute Force directly or own an interface touched
@@ -3664,7 +3748,7 @@ selected as if they were interchangeable implementations.
 | Work | Purpose | Relevance | Status |
 | --- | --- | --- | --- |
 | [#184](https://github.com/sp00nznet/xboxrecomp/pull/184) | Index the portability, kernel and GPU-backend series | Coordination point for 0008 and 0014-0029; explicitly not intended to merge | Open draft index |
-| [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) | Incrementally evolve `Nv2aBackend`; keep renderers downstream and presentation host-owned | Governs the contract used by the Vulkan exemplar; #319 is its merged first fixture | Open design record with maintainer direction; build on it, do not duplicate |
+| [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) | Incrementally evolve `Nv2aBackend`; keep renderers downstream and presentation host-owned | Governs the contract used by the Vulkan exemplar; #319 is its merged first fixture | Open design record with maintainer direction; build on it, do not duplicate. Q1/Q2 unanswered on 2026-12-22; [follow-up posted](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7976451831) that day, awaiting reply |
 | [#312](https://github.com/sp00nznet/xboxrecomp/issues/312) | Decide which downstream host-layer hooks belong upstream | Its unanswered presentation question is adjacent to the host-owned Vulkan handoff | Open discussion; no maintainer response |
 | [#222](https://github.com/sp00nznet/xboxrecomp/pull/222) | Re-sent NV2A state, window clip, clear rect and face culling | Fold demonstrated 0009/0010 corrections and fixtures here instead of competing | Open |
 | [#231](https://github.com/sp00nznet/xboxrecomp/pull/231) | Pipeline the CPU rasterizer behind the executor | CPU reference path; overlaps 0008 and 0013 | Open, stacked on merged #228; not measured |

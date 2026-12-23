@@ -1049,7 +1049,11 @@ for live backend switching is outside this workstream.
    [#306](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7368063429)
    on 2026-12-02: shared version/size/capability header once Q1 is answered,
    then durable failure, then stages 1-3 and combiners; close #306 after
-   Q1/Q2, #380 and the first two PRs).** Do not upstream local
+   Q1/Q2, #380 and the first two PRs).** The header and the stage/combiner
+   piece are prepared as local branches on v0.19.0, not filed
+   ([UPSTREAM](UPSTREAM.md) item 66). Durable failure is not started. Q1 was
+   asked again on [#306](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7976451831)
+   on 2026-12-22; wait for the answer before filing either piece. Do not upstream local
    patch 0016 as one wholesale seam. Separate version/capabilities, durable
    failure, texture stages and combiners, vertex programs, visibility and
    other required state into optional, synthetic-test changes. Keep a narrow

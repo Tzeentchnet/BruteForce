@@ -65,6 +65,12 @@ Open from the base work:
   but its exact writer is unresolved; keep GPU-wins conflicts and mandatory
   readback (F7). The subthreshold cross-API drift at Basic Controls is not
   isolated.
+- No rebase is due: on 2026-12-22 upstream `main` was still the pinned
+  v0.19.0. At the next release, re-cut patch 0036 on #400 if it is included,
+  and settle #440's bumper swap and #473's `RECOMP_USB=0` change first.
+  Before then, consider selecting #461 (CPU stencil test) to give the M01_b
+  stencil hypothesis a CPU reference
+  ([UPSTREAM](UPSTREAM.md#2026-12-22-recheck-no-rebase-target-400-now-covers-the-pfb-flush)).
 - The software-interrupt ABI fix is the strongest small upstream candidate,
   followed by the immediate-entry guard, firmware-exit half of patch 0032 and
   patch 0013. The remaining rebase decision is whether to retire

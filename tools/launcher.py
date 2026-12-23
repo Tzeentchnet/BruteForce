@@ -200,7 +200,8 @@ SETTINGS = (
     ),
     Setting(
         "stencil_alias", "Experimental", "Packed depth/stencil aliases",
-        "Use GPU stencil for supported exact aliases. May darken glow; gameplay fidelity is unverified.",
+        "Use GPU stencil for supported exact aliases; also turns on depth texture aliases, which"
+        " shadow maps need. May darken glow; gameplay fidelity is unverified.",
         (("0", "Off"), ("1", "On")), "0", D3D11_ONLY,
     ),
     Setting(
@@ -667,7 +668,11 @@ def game_environment(values, base_env=None):
         "RECOMP_GPU_PSCACHE": settings["shader_cache"],
         "RECOMP_WINDOW_CLIP": settings["window_clip"],
         "RECOMP_GPU_ZPASS": settings["visibility"],
-        "RECOMP_GPU_DEPTH_TEXTURE": settings["depth_texture"],
+        # The stencil alias rejects other formats read over tracked depth, so
+        # it needs depth texture aliases for shadow maps (0x2E) to draw.
+        "RECOMP_GPU_DEPTH_TEXTURE": (
+            "1" if "1" in (settings["depth_texture"], settings["stencil_alias"]) else "0"
+        ),
         "RECOMP_GPU_STENCIL_ALIAS": settings["stencil_alias"],
         "RECOMP_GPU_SCALE": settings["resolution"],
         "RECOMP_GPU_MIPS": "0" if settings["texture_filtering"] == "0" else "1",

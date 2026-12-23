@@ -1244,8 +1244,14 @@ default-D3D11 movement regression remains unresolved; see the
   are supported on base and extended draws; PROJECT3D is limited to extended
   draws. Unsupported depth aliases or stage modes cause the draw to be
   skipped with a diagnostic.
-- `RECOMP_GPU_STENCIL_ALIAS=1` enables an independent packed D24S8 path when
-  a `0x41`, `0x12` or `0x1E` texture overlaps a tracked depth surface. Each
+- `RECOMP_GPU_STENCIL_ALIAS=1` enables a packed D24S8 path when
+  a `0x41`, `0x12` or `0x1E` texture overlaps a tracked depth surface. It also
+  turns on `0x2E` depth sampling unless `RECOMP_GPU_DEPTH_TEXTURE=0` is set
+  explicitly: depth tracking rejects other formats read over tracked depth,
+  so a shadow map read as `0x2E` would otherwise lose its draws (M01_b,
+  2026-12-16). With either option on, a depth surface's guest bytes are
+  checked once per NV2A pass, or on every use with
+  `RECOMP_GPU_DEPTH_PROBE=draw`. Each
   format gets the channel order its decoder would read from the guest word.
   For `0x12`, A is depth high, R mid, G low and B stencil, matching the CPU
   path's host-depth read. A cached conversion is reused only for the same

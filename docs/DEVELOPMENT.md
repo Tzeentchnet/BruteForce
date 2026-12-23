@@ -561,6 +561,14 @@ For hardware-device coverage as well as WARP, set
 `BRUTEFORCE_TEST_D3D11_HARDWARE=1` before the pytest command.
 The host fixture does not contain game code and cannot run the game.
 
+The depth-ownership fixture (`test_packed_depth_guest_writes_and_ownership`)
+runs once per depth-probe mode: `pass`, the default, where a pass of the
+NV2A thread follows each guest write, and `draw`
+(`RECOMP_GPU_DEPTH_PROBE=draw`). It also checks that the stencil alias alone
+samples a `0x2E` shadow map over clean tracked depth, and
+`test_stencil_alias_without_depth_texture_rejects_shadow_maps` checks that
+an explicit `RECOMP_GPU_DEPTH_TEXTURE=0` keeps rejecting it.
+
 For the render-artifact audit, depth-ownership, clipping and benchmark
 regressions using an already prepared **isolated** framework checkout:
 

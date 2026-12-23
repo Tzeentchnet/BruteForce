@@ -63,7 +63,13 @@ This is an experimental Windows release for the North American retail game:
 - Tutorial gameplay is running, but full-game correctness is not established.
   Seeded campaign saves (`tools\campaign_save.py seed`) reached the e01
   mission and m01's second zone (`M01_b`) in one retail run each
-  (2026-12-16); other levels and zones are untried.
+  (2026-12-16); other levels and zones are untried. Two M01_b defects are
+  open ([FINDINGS](FINDINGS.md#2026-12-15-campaign-saves-and-level-records)).
+  At native D3D11 scale the lighting is overbright from some angles; the
+  launcher settings (4.5x, asynchronous visibility, mipmaps, HUD-safe
+  near-zero clipping) avoid it, but which setting does is not established.
+  With every setting tried, the vignette after Brutus is freed shows no
+  characters and its heat-vision effect shows nothing.
 - Networking is not supported.
 - Asset-format research for a future Blender importer has decoded the
   resource bundles, name hash, and complete binary-XML descriptor and schema

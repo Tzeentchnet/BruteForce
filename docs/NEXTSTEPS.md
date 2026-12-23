@@ -65,6 +65,12 @@ Open from the base work:
   but its exact writer is unresolved; keep GPU-wins conflicts and mandatory
   readback (F7). The subthreshold cross-API drift at Basic Controls is not
   isolated.
+- No rebase is due: on 2026-12-22 upstream `main` was still the pinned
+  v0.19.0. At the next release, re-cut patch 0036 on #400 if it is included,
+  and settle #440's bumper swap and #473's `RECOMP_USB=0` change first.
+  Before then, consider selecting #461 (CPU stencil test) to give the M01_b
+  stencil hypothesis a CPU reference
+  ([UPSTREAM](UPSTREAM.md#2026-12-22-recheck-no-rebase-target-400-now-covers-the-pfb-flush)).
 - The software-interrupt ABI fix is the strongest small upstream candidate,
   followed by the immediate-entry guard, firmware-exit half of patch 0032 and
   patch 0013. The remaining rebase decision is whether to retire
@@ -689,6 +695,38 @@ is their observation until checked here:
   mission runs. E01 is the third campaign level, after m01; it needs the
   campaign level route below. This also gives
   [UPSTREAM](UPSTREAM.md) item 6a a second load point.
+- **M01_b with the packed stencil alias.** One run (2026-12-16) removed the
+  overbright lighting but dropped every character and ran at about 7 fps
+  (flips); about 60–120 textures per flip overlapped tracked depth in an
+  unsupported way and their draws were skipped
+  ([FINDINGS](FINDINGS.md#2026-12-15-campaign-saves-and-level-records)).
+  Diagnostic and profiled runs (2026-12-16) found both causes. The dropped
+  texture is the 512x512 `0x2E` shadow map, which needs
+  `RECOMP_GPU_DEPTH_TEXTURE=1` alongside the alias. The slowdown is
+  `begin()` re-probing the whole guest depth surface (`VirtualQuery`, copy,
+  compare) on every draw while either depth-view option is on
+  ([FINDINGS](FINDINGS.md#2026-12-15-campaign-saves-and-level-records)).
+  With both options on, characters drew and the lighting was not blown out.
+  *Done 2026-12-16, synthetic:* the probe now runs once per depth surface
+  per NV2A pass (`RECOMP_GPU_DEPTH_PROBE=draw` keeps the old behaviour);
+  the D3D11 suite passes. *Done 2026-12-16, synthetic:* the alias now
+  turns on `0x2E` depth sampling unless `RECOMP_GPU_DEPTH_TEXTURE=0`. Next,
+  with approval: one M01_b run with the alias alone to measure the rate
+  with the per-pass probe. With the launcher settings (4.5x, aliases off)
+  the lighting was normal at about 54 fps; which setting removes the native
+  overbright lighting (HUD-safe near-zero clipping, asynchronous
+  visibility, scale, mipmaps) is open. *Hypothesis (review, 2026-12-16):*
+  stale stencil in the bright pass causes it, and HUD-safe clipping hides
+  it by dropping the additive glow
+  ([FINDINGS](FINDINGS.md#2026-12-15-campaign-saves-and-level-records),
+  *Narrowing the overbright candidates*). Two runs, with approval: native,
+  aliases off, HUD-safe on; then 4.5x with `RECOMP_PROGRAM_NEAR_ZERO=0`.
+  For the vignette, one CPU-renderer run at that shot would show whether
+  the defect is D3D11-specific; keep the renderer output this time. Open
+  with every setting: in the vignette after Brutus is freed no characters
+  appear and the heat-vision effect shows nothing; with the aliases on, the
+  vision-mode demonstration also had missing square blocks. The aliases
+  stay default-off.
 - **Rescue Brutus depth of field.** Check whether the "and Brutus" cutscene
   shot goes dark on D3D11: it reads the depth buffer as colour format `0x12`,
   which the stencil alias does not cover. Static check done 2026-12-15: the
@@ -1011,7 +1049,11 @@ for live backend switching is outside this workstream.
    [#306](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7368063429)
    on 2026-12-02: shared version/size/capability header once Q1 is answered,
    then durable failure, then stages 1-3 and combiners; close #306 after
-   Q1/Q2, #380 and the first two PRs).** Do not upstream local
+   Q1/Q2, #380 and the first two PRs).** The header and the stage/combiner
+   piece are prepared as local branches on v0.19.0, not filed
+   ([UPSTREAM](UPSTREAM.md) item 66). Durable failure is not started. Q1 was
+   asked again on [#306](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7976451831)
+   on 2026-12-22; wait for the answer before filing either piece. Do not upstream local
    patch 0016 as one wholesale seam. Separate version/capabilities, durable
    failure, texture stages and combiners, vertex programs, visibility and
    other required state into optional, synthetic-test changes. Keep a narrow

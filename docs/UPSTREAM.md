@@ -39,6 +39,125 @@ PR.
 
 ## Current comparison snapshot
 
+### 2026-12-22 recheck: no rebase target, #400 now covers the PFB flush
+
+A read-only recheck on 2026-12-22 found upstream `main` and the latest
+release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
+rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
+and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are.
+No upstream changes were made; the two comments, on #400 and #306, were
+posted afterwards with approval.
+
+77 PRs are open, 51 of them new since the 2026-12-11 recheck (#417 and
+later). Apart from #405 and #406, each head was merged alone onto the
+finished stack in a scratch clone; the unmodified replay reproduced the
+pinned tree first. 47 of the 75 merge without a conflict, and 45 of those
+also merge together. This is a text check only: none was built or run except
+#400. The 28 with conflicts are #184, #209, #222, #231, #266, #346, #399,
+#400, #403, #410-#412, #433, #439, #442, #443, #449, #451-#453, #455, #460,
+#461, #463 and #470-#473. #449 and #455 conflict only in documentation and
+#399 only in a test.
+
+**#400.** Commit `b34485c747` (2026-12-13) does what the 2026-12-11 comment
+asked. The clear of `0x100410` bit 16 now notifies waiters, only when the bit
+goes from set to clear, and never while a flip hold refuses it. #377's
+trap-wait spin uses the same path, which closes the gap found during the
+v0.19 rebase. The author asked how it affects Brute Force's KickOff wait.
+With approval, [replied](https://github.com/sp00nznet/xboxrecomp/pull/400#issuecomment-7975736149)
+on 2026-12-22 with the synthetic results below, the Windows timer-resolution
+note and #470's missing stub, stating that there are no in-game numbers yet.
+
+Checked locally (Windows, MSVC, Release, scratch builds, no game run):
+
+- #400's own `nv2a_progress` test passes at its head, ten repeats.
+- On the full stack it conflicts in `nv2a_pb_exec.c` (0003's semaphore
+  target) and `xbox_memory_layout.c` (declarations and the two PFB clears).
+  A trial resolution keeps `nv2a_pfb_flush_ack` as the only clear and
+  notifies when it reports one. With it, 15 fixture groups pass:
+  `nv2a_progress`, `nv2a_pfb_flush`, `nv2a_idle_wait`, `nv2a_segments`,
+  `nv2a_ffp_backend`, `nv2a_pb_walk`, `nv2a_pb_segment`,
+  `nv2a_pb_constants`, `nv2a_clear_rect`, `nv2a_shadow_map`,
+  `nv2a_raster_batch`, `nv2a_near_clip`, `nv2a_gpu_audit`, `pgraph_trap` and
+  `flip_hold`.
+- `nv2a_clear_rect` (0053) first needed an `xbox_Nv2aProgressNotify` stub.
+  `presenter_capture`'s executor test (0027/0052) compiles the same file and
+  should need it too; it was not run.
+- Synthetic wake latency, acknowledgement to waiter, matches 0036: medians of
+  5-6 us for acknowledgements after 50 and 500 us. After 5 ms it is 9-10 us
+  against 0036's 5-6 us.
+- The backstop differs. An unsignalled `Wait(epoch, 1)` returned after a
+  median 15.5 ms at the default Windows timer resolution and 1.5 ms under
+  `timeBeginPeriod(1)`; 0036's high-resolution timer rechecks every 200 us.
+  The title's default dispatch gate selects the paced vblank, which requests
+  `timeBeginPeriod(1)`.
+
+Other differences that matter for adopting it:
+
+- The primitive does not run `xbox_IrqSafePoint`; the title hook must call it
+  after each wake. A posted interrupt does not wake the waiter, so its
+  delivery can wait for the backstop.
+- It releases the guest CPU while asleep, which 0036 does not. This matters
+  only under `RECOMP_GUEST_LOCK=1`, which the title does not set.
+- One counter covers semaphore releases, fence mirrors and the flush, so a
+  flush waiter also wakes for the other two and must recheck its bit.
+- It has no switch, counters, prolonged-wait report or timeout. Those parts
+  of 0036 and 0042 would stay local.
+
+**Decision:** do not select #400 now. 0036 already covers this wait, is off
+by default, and has the finer backstop. When #400 is released, re-cut 0036 on
+it: drop the private event, and keep the switch, diagnostics, safe point and
+timeout. Measure the backstop difference in the title before retiring the
+200 us timer.
+
+New PRs that touch local work:
+
+| PR | Local work | Assessment |
+| --- | --- | --- |
+| #461 | CPU reference path, M01_b | Adds the stencil test to the CPU rasterizer, which today ignores stencil, and puts stencil in the low byte of a depth buffer read as colour. This could give the open stale-stencil hypothesis a CPU reference. Conflicts first at 0009. Best candidate for an early selection, after a re-cut and a check of format `0x41`. |
+| #456, #462 | Executor and CPU path | Stride of signed shorts in `INLINE_ARRAY`, and size of swizzled depth textures. Plain fixes that merge cleanly; no title evidence for either. |
+| #451, #452 | 0012, 0013 | Faster combiners and DXT sampling with bit-exact tests. Compare with 0012/0013 before filing 0013 (queue item 5); one may replace the other. #450 (per-worker pixel counts) merges cleanly. |
+| #442 | 0003, title fence hooks | Generic XDK D3D fence handling through `RECOMP_D3D_DEVICE`. Its caught-up fill writes fence values from GET == PUT; keep it off here, because it completes a fence without its release. |
+| #453, #433, #439, #412, #410 | 0014, 0061, 0055, 0030, 0053 | Overlapping timing report, wait log, controller profiles, host reverb and 16-bit clears. Re-cut if released. |
+| #440 | 0055, launcher controls | Merges cleanly but swaps the bumpers: White moves from RB to LB. The launcher lists White as RB, so its labels, defaults and saved mappings need a decision before a rebase includes it. |
+| #473 | `src/main.c` | `RECOMP_USB=0` becomes off in the framework, but the title treats any set value as a request and would then stop at startup. Change the title check in the same rebase. |
+| #468 | 0024, 0028 | Presents the surface the title's swap names instead of the largest one drawn. Merges cleanly; check it against scaled and shared presentation. |
+| #402, #434, #465, #466 | None | Audio-list, file-share, failed-read and APU-counter fixes from other titles. They merge cleanly; no matching Brute Force symptom is recorded. |
+
+#357, #398 and #467 change `tools/disasm`, `tools/recomp` or the runtime
+template, so any rebase that includes one requires regeneration and the
+retail comparison.
+
+#411 has no reply to the 2026-12-11 palette-count comment and its head is
+unchanged. #306 and #380 have no maintainer answer to Q1/Q2.
+
+**#346 review and #306.** The maintainer's 2026-12-07
+[review of #346](https://github.com/sp00nznet/xboxrecomp/pull/346#issuecomment-7469942527)
+names this project without an @-mention, and the earlier rechecks missed it.
+It does not answer Q1, but it bears on the #306 plan:
+
+- Q1 (pre-transform batches in `Nv2aBatch` or in a separate versioned table)
+  is "still open on #306"; #346's author is asked to settle it there first.
+  Program batches will be taken "in whatever shape #306 settles on".
+- They must pass program words, start slot and constants, not generated HLSL.
+- Stages 1-3 and combiner state would be taken as an optional extension,
+  coordinated with this project, which has the same item queued on #306.
+- Full renderers stay downstream.
+
+#346's author has since filed the other three requested pieces as #409
+(NOTICE credit), #410 (16-bit clears) and #411 (back-end fields). As of
+2026-12-22 no separate PR adds stage 1-3 or combiner state to the back-end
+contract. #346 itself still carries a version (`Nv2aStage` and the combiner
+state, passed with a batch), and #184 has its own seam, which the maintainer
+is not adopting wholesale. #403, #451 and #464 change only the CPU
+rasterizer. The shared header and this piece are now prepared as local
+branches (item 66). Both downstream back ends described on #306, rtaranu's
+and this project's, use a separate table. With approval,
+[commented on #306](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7976451831)
+on 2026-12-22. It asks the maintainer to confirm that shape, describes the two
+prepared changes and their test limits, offers #346's author the choice of who
+sends the stage/combiner piece, and asks rtaranu (now `recomplicated`) about
+sharing one per-stage definition. Awaiting replies.
+
 ### 2026-12-11 rebase onto v0.19.0
 
 The local stack was rebased onto release v0.19.0
@@ -183,7 +302,7 @@ New open PRs that touch local candidates:
 | PR | Local work | Assessment |
 | --- | --- | --- |
 | #411 | 0040, item 24 | Passes the stage-0 P8 palette address to back ends and lets `nv2a_backend_decode_texture` decode P8. v0.19 drops `SET_TEXTURE_PALETTE`'s entry-count bits (`param & ~0x3F`), and #411 does not restore them, so a back end cannot bound an index to a 32-, 64- or 128-entry palette. 0040 carries `256 >> ((param >> 2) & 3)`. With approval, [commented](https://github.com/sp00nznet/xboxrecomp/pull/411#issuecomment-7641886240) on 2026-12-11 proposing a `palette_entries` field (0 = 256) and offering the range check and its test as a follow-up; awaiting reply. If adopted, 0040 shrinks to the checked decoder. |
-| #400 | 0036, item 17 | Generic `xbox_Nv2aProgressEpoch`/`Wait`/`Notify` for title wait hooks; notifies on semaphore release and fence-mirror updates only. The PFB flush acknowledgement (`0x100410` bit 16, cleared in `nv2a_ack_busy_bits`) is not a notify site, so 0036's wait could not adopt it unchanged. With approval, [commented](https://github.com/sp00nznet/xboxrecomp/pull/400#issuecomment-7641886559) on 2026-12-11 asking for a notify after that clear, never while a flip hold refuses it; awaiting reply. If adopted, re-cut 0036 onto the primitive. |
+| #400 | 0036, item 17 | Generic `xbox_Nv2aProgressEpoch`/`Wait`/`Notify` for title wait hooks; notifies on semaphore release and fence-mirror updates only. The PFB flush acknowledgement (`0x100410` bit 16, cleared in `nv2a_ack_busy_bits`) is not a notify site, so 0036's wait could not adopt it unchanged. With approval, [commented](https://github.com/sp00nznet/xboxrecomp/pull/400#issuecomment-7641886559) on 2026-12-11 asking for a notify after that clear, never while a flip hold refuses it. Added in `b34485c747` on 2026-12-13; see the [2026-12-22 recheck](#2026-12-22-recheck-no-rebase-target-400-now-covers-the-pfb-flush). |
 | #398 | Title XPP `cli`/`sti` handler in `src/recomp_manual.c` | Draft, default-off `RECOMP_PRIVILEGED_INSTRUCTIONS=1`, split from #357; the maintainer wants a title where it changes something on main. Brute Force reaches its XPP `CLI` at `0x00384FA5` at IRQL 2 holding the dispatch gate (FINDINGS), unlike Burnout 3's always-masked path. That has not been tested with #398, and no failure on main without a handler is established. Hold any comment until a #398 run replaces the title handler. |
 | #415 | 0049, item 52 | Removes `SDL_Quit` to avoid a window-close audio race on Linux; same exit-while-guest-runs class as item 52 but a different subsystem. Cite it when 0049 is filed; no comment needed. |
 | #399, #401, #412 | 0046, project shader cache, 0030/0031 | Contiguous shader-constant runs, a bundled-D3D8 shader cache (Brute Force omits that layer) and a host I3DL2 reverb model. Rebase-conflict risk only; no comment. |
@@ -519,7 +638,7 @@ guidance and not a duplicate of the ownership or configuration contracts below.
 | Readiness | Candidate | Why an issue rather than a PR | Status or next action |
 | --- | --- | --- | --- |
 | Resolved | Item 38, `XC_VIDEO` layout and policy | v0.17.0 corrects the high-word encoding identified by retail XAPI wrappers and independent EEPROM documentation. The compatibility default and configuration surface were separate policy decisions. | [#301](https://github.com/sp00nznet/xboxrecomp/issues/301) closed on 2026-11-06. Merged #320, included in v0.18, adds exact-value widescreen and 480p opt-ins while preserving the 4:3 480i/60 default. |
-| Direction recorded | Renderer backend ownership and contract | Items 12, 15, 24-28, 31, 36, 39 and 40 intersect one versioning, capability, ownership, failure, synchronization and presentation boundary. Separate issues would fragment that decision. | [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) keeps `Nv2aBackend`, grows it in small synthetic-test PRs, keeps full renderers downstream for now, and keeps presentation host-owned. Merged #319, included in v0.18, is the first fake-backend fixture. The 2026-12-02 comment posted readback data, the 0048 provider and the next-PR order; next, after the maintainer answers Q1, is a shared version/size/capability header PR. Add requirements or reproducers there only with approval. |
+| Direction recorded | Renderer backend ownership and contract | Items 12, 15, 24-28, 31, 36, 39 and 40 intersect one versioning, capability, ownership, failure, synchronization and presentation boundary. Separate issues would fragment that decision. | [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) keeps `Nv2aBackend`, grows it in small synthetic-test PRs, keeps full renderers downstream for now, and keeps presentation host-owned. Merged #319, included in v0.18, is the first fake-backend fixture. The 2026-12-02 comment posted readback data, the 0048 provider and the next-PR order; next, after the maintainer answers Q1, is a shared version/size/capability header PR. The 2026-12-07 #346 review leaves Q1 open and asks for stages 1-3 and combiner state to be coordinated with this project; both pieces are prepared as local branches (item 66); see the [2026-12-22 recheck](#2026-12-22-recheck-no-rebase-target-400-now-covers-the-pfb-flush). Add requirements or reproducers there only with approval. |
 | Ready with approval | Item 6a, `MmQueryStatistics` uses host free memory | Current `main` caps host `ullAvailPhys` to half of the Xbox's fixed 64 MiB total, so a modern host normally reports 8,192 available pages regardless of guest allocations. The defect is concrete, but the correct accounting must cover image, stack, heap, contiguous, extended and exported allocator paths and devkit memory. No exact issue or PR exists; #261/#269/#286 concern physical-page identity rather than this API contract. | File a requirements-first issue with the current-code reproducer and local fixture limitations. Keep patch 0007 out of the issue as a proposed solution until exported allocators and reset/concurrency are covered. |
 | Coordinate in #306 | Item 36, CPU writes to GPU-owned colour surfaces | The failure and project workaround are concrete, but a generic ownership/write-notification contract crosses #184's renderer work and #285's readback seam. | Distill the existing CPU-write/GPU-overlay fixture into a backend-neutral reproducer, then add its required ordering cases to #306 with approval. |
 | Coordinate in #306 | Item 39, aspect-aware output sizing | #184 carries title-facing aspect and Hor+ heuristics, but not the presenter's requested-picture-size contract. A standalone issue would split the same API discussion. | With approval, ask in #306 whether the backend should request a ratio or validated dimensions; file separately only if maintainers request it. |
@@ -1268,14 +1387,19 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     [sp00nznet/xboxrecomp#184](https://github.com/sp00nznet/xboxrecomp/pull/184)
     on 2026-11-03. No current change implements this handshake.
     [sp00nznet/xboxrecomp#285](https://github.com/sp00nznet/xboxrecomp/pull/285)
-    concerns pre-snapshot readback and does not overlap.
-    *Before filing:* if the campaign is resumed, run and review
+    concerns pre-snapshot readback and does not overlap. Rechecked
+    2026-12-22: open [#400](https://github.com/sp00nznet/xboxrecomp/pull/400)
+    now notifies from this acknowledgement and supersedes 0036's private
+    event, but not its 200 us backstop, safe point or diagnostics.
+    *Before filing:* do not file a competing primitive; build on #400. If the
+    campaign is resumed, run and review
     poll/event/poll/event/poll/event, explain the timer/recheck counts and
     retain the CPU reference. Test another title or a framework fixture at
     the integration boundary, and split any unrelated documentation or title
     hook from the generic patch.
     *Status:* local default-off framework patch; applies in the pinned toolkit
     tree; the title comparison is deferred, so it is not prepared or filed.
+    Re-cut on #400 once that is released.
 
 18. **Walk one KickOff segment at a time.**
     *Problem:* the walk runs from the last PUT to the register's current PUT
@@ -3556,6 +3680,62 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     preparing anything.
     *Status:* planned; not prepared.
 
+66. **Version the back-end contract and pass combiners and stages 1-3.**
+    *Problem:* `Nv2aBackend` cannot tell what a back end was built against,
+    so nothing optional can be added safely, and `Nv2aBatch` carries only
+    stage 0 and the diffuse colour. A back end cannot draw anything that
+    needs a second stage or a combiner program.
+    *Evidence:* the header and `pushbuffer-executor.md` in v0.19.0 state the
+    second gap. Local patch 0016 had to add its own table for it. The
+    maintainer asked for both pieces on #306 (2026-11-06) and for the second
+    again in the #346 review (2026-12-07).
+    *Change:* two stacked, generic commits on v0.19.0, held as local branches
+    in `.deps/xboxrecomp-upstream` (ignored by git, push disabled). They are
+    not in the numbered patch stack and the title does not use them.
+    - `pr/nv2a-backend-table` (`56e88352`): `nv2a_backend_table.h`, a
+      version/size/capability header and one reader. Older tables read as
+      zero past their end, newer ones pass while their extra fields are
+      unused, and a wrong version or unknown capability is refused.
+      `nv2a_backend_register_info` applies it to `Nv2aBackend`; the two
+      existing registration calls go through it unchanged.
+    - `pr/nv2a-pixel-state` (`91e5ad4c`): with
+      `NV2A_BACKEND_CAP_PIXEL_STATE`, `Nv2aBatch.pixel` carries the combiner
+      registers, four stages (mode, coordinate units, cube-face stride,
+      border), clip-plane and shadow-compare modes and the fog colour, and
+      `pixel_vertices` carries both colours, the fog factor and four
+      coordinate sets. Off unless a back end asks. Pre-transformed batches do
+      not get it, because the CPU rasterizer runs no combiners on them.
+
+    *Tests:* on the #319 fixture, checked 2026-12-22 with MSVC on Windows.
+    `nv2a-backend-table` covers the reader, refusal and replacement.
+    `nv2a-backend-pixel` shades six scenes from the batch alone and compares
+    every pixel with the CPU rasterizer's: no difference in any channel. 18
+    deliberate faults in the new executor code each fail it. All eight CTests
+    in `tests/nv2a_ffp_backend`, the ten other fixture groups that cover the
+    executor or combiners, and the full toolkit build pass, with no new
+    warnings in the executor or back-end headers. The table, pixel and
+    contract tests also pass built with MinGW gcc. Not covered: linear
+    filtering, mip levels, P8, DXT and swizzled depth stages, stage modes
+    above 5, Linux and macOS, the cost of filling the extra vertices, and any
+    title or real GPU back end.
+    *Overlap:* checked 2026-12-22. #346 carries similar structures
+    (`Nv2aStage`, `Nv2aPixelState`) inside its renderer PR; these were
+    written against the CPU path after reading it. rtaranu's downstream
+    `Nv2aBatchTexture` holds nearly the same per-stage data. #411 conflicts
+    in one hunk and a CMake list; resolved in a scratch merge, all nine
+    CTests passed. #410 conflicts only in the CMake list. #400, #403, #442,
+    #451, #452, #456-#461, #463, #464, #468 and #470 merge cleanly. #184,
+    #222 and #231 already conflict with v0.19.0 itself.
+    *Before filing:* the maintainer's answer to Q1 on #306, agreement with
+    #346's author on who sends the second commit, crediting #346 if its
+    structure names stay, a rebase on #411 if it merges first, and a Linux
+    run. Durable failure reporting, the other item promised on #306, is not
+    started. Request explicit user approval before any issue, pull request or
+    comment.
+    *Status:* prepared as local branches; described in a
+    [#306 comment](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7976451831)
+    on 2026-12-22, awaiting replies; no PR filed.
+
 ### Open upstream work to select or coordinate with
 
 These existing PRs may help Brute Force directly or own an interface touched
@@ -3568,13 +3748,13 @@ selected as if they were interchangeable implementations.
 | Work | Purpose | Relevance | Status |
 | --- | --- | --- | --- |
 | [#184](https://github.com/sp00nznet/xboxrecomp/pull/184) | Index the portability, kernel and GPU-backend series | Coordination point for 0008 and 0014-0029; explicitly not intended to merge | Open draft index |
-| [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) | Incrementally evolve `Nv2aBackend`; keep renderers downstream and presentation host-owned | Governs the contract used by the Vulkan exemplar; #319 is its merged first fixture | Open design record with maintainer direction; build on it, do not duplicate |
+| [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) | Incrementally evolve `Nv2aBackend`; keep renderers downstream and presentation host-owned | Governs the contract used by the Vulkan exemplar; #319 is its merged first fixture | Open design record with maintainer direction; build on it, do not duplicate. Q1/Q2 unanswered on 2026-12-22; [follow-up posted](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7976451831) that day, awaiting reply |
 | [#312](https://github.com/sp00nznet/xboxrecomp/issues/312) | Decide which downstream host-layer hooks belong upstream | Its unanswered presentation question is adjacent to the host-owned Vulkan handoff | Open discussion; no maintainer response |
 | [#222](https://github.com/sp00nznet/xboxrecomp/pull/222) | Re-sent NV2A state, window clip, clear rect and face culling | Fold demonstrated 0009/0010 corrections and fixtures here instead of competing | Open |
 | [#231](https://github.com/sp00nznet/xboxrecomp/pull/231) | Pipeline the CPU rasterizer behind the executor | CPU reference path; overlaps 0008 and 0013 | Open, stacked on merged #228; not measured |
 | [#266](https://github.com/sp00nznet/xboxrecomp/pull/266) | Treat a short sequencer-off interval as active | Audio alternative adjacent to local 0030-0034 | Open; do not select without title A/B/A |
 | [#344](https://github.com/sp00nznet/xboxrecomp/pull/344) | Make six 512-sample buffers the Windows XAudio2 default | Adjacent to 0033/0034 and issue #259; Brute Force already selects eight | Merged in v0.19.0 (checked 2026-12-11); no title effect |
-| [#400](https://github.com/sp00nznet/xboxrecomp/pull/400) | Title wait hooks sleep until NV2A progress | Generic primitive 0036 could adopt if the PFB flush clear also notifies | Open; commented 2026-12-11, awaiting reply |
+| [#400](https://github.com/sp00nznet/xboxrecomp/pull/400) | Title wait hooks sleep until NV2A progress | Generic primitive for 0036; since `b34485c747` the PFB flush clear also notifies | Open; [replied](https://github.com/sp00nznet/xboxrecomp/pull/400#issuecomment-7975736149) 2026-12-22 with synthetic results; re-cut 0036 on it once released |
 | [#411](https://github.com/sp00nznet/xboxrecomp/pull/411) | Swizzled-surface, zeta-format and P8-palette back-end fields | Owns the field 0040 extends; drops the palette entry count | Open; commented 2026-12-11, awaiting reply |
 | [#308](https://github.com/sp00nznet/xboxrecomp/pull/308) | Kernel crypto, DPC exclusion and shared-read behavior | Adjacent to the software-interrupt ABI candidate but does not fix its calling convention | Closed unmerged; maintainers requested current-main topic PRs |
 

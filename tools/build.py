@@ -730,12 +730,35 @@ def prepare_game_run(config="Release", graphics=False, experimental_tutorial=Fal
     return [str(executable), str(GAME_DIR)], boot_dir, env
 
 
+def graphics_defaults(env):
+    """The launcher's default graphics settings for a D3D11 `run`.
+
+    Render scale 4.5, asynchronous visibility tests, HUD-safe near-zero
+    clipping and mipmaps, with the depth and stencil aliases off. A variable
+    already set wins. The scale is left native when an alias is on, since the
+    two cannot be combined. bench.py does not use this: its comparisons keep
+    their own native defaults.
+    """
+    env = dict(env)
+    if env.get("RECOMP_GPU", "d3d11") != "d3d11":
+        return env
+    aliases = "1" in (env.get("RECOMP_GPU_DEPTH_TEXTURE"), env.get("RECOMP_GPU_STENCIL_ALIAS"))
+    if not aliases:
+        env.setdefault("RECOMP_GPU_SCALE", "4.5")
+    env.setdefault("RECOMP_GPU_ZPASS", "async")
+    env.setdefault("RECOMP_GPU_MIPS", "1")
+    if not env.get("RECOMP_CLIP_NEAR_Z", "").startswith("0"):
+        env.setdefault("RECOMP_PROGRAM_NEAR_ZERO", "hud")
+    return env
+
+
 def run_game(config="Release", graphics=False, experimental_tutorial=False,
              experimental_audio=False, isolated_saves=None, no_audio=False,
              compiler_profile="default"):
+    base_env = graphics_defaults(os.environ) if graphics or experimental_tutorial else None
     command, boot_dir, env = prepare_game_run(
         config, graphics, experimental_tutorial, experimental_audio, isolated_saves,
-        no_audio=no_audio, compiler_profile=compiler_profile,
+        base_env=base_env, no_audio=no_audio, compiler_profile=compiler_profile,
     )
     return subprocess.run(command, cwd=boot_dir, env=env, check=False).returncode
 

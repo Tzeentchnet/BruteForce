@@ -131,7 +131,8 @@ before pressing Play.
   console.
 
 Outside the launcher, set the matching environment variable before running
-`python tools\build.py run --config Release --experimental-tutorial`. For
+`python tools\build.py run --config Release --experimental-tutorial`; the run
+starts from the launcher's default graphics settings. For
 example, `$env:RECOMP_LANGUAGE = "es"` selects Spanish (`en`, `de`, `fr`, `es`
 or `it`). `$env:RECOMP_VIDEO_WIDESCREEN = "1"` only tells the game that the
 console is set to widescreen. It does not change the picture, and it has not

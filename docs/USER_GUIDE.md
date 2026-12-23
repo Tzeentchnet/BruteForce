@@ -269,7 +269,13 @@ are on, which need 480p. The launcher writes the upgraded file back
 (settings version 7), so this happens once and a later choice of 480p is
 kept, also when RecompLauncher edits the file. Graphical
 `build.py` runs also default to D3D11 unless `RECOMP_GPU` explicitly selects
-another path. The individual GPU paths have the limitations below.
+another path, and since 2026-12-16 they use the launcher's default graphics
+settings: render scale 4.5 (`RECOMP_GPU_SCALE`, left native when a depth or
+stencil alias is set to `1`), asynchronous visibility (`RECOMP_GPU_ZPASS`),
+HUD-safe near-zero clipping (`RECOMP_PROGRAM_NEAR_ZERO`) and mipmaps
+(`RECOMP_GPU_MIPS`), with both aliases off. A variable that is already set
+wins. `build.py run` does not read the launcher's `settings.json`, and
+`bench.py` keeps its own native defaults. The individual GPU paths have the limitations below.
 The planned Vulkan-first default and D3D12 startup fallback are design work
 only; Direct3D 11 stays the default and nothing falls back automatically.
 
@@ -1215,8 +1221,12 @@ active render scale. With this option on but packed-stencil aliasing off,
 a `0x41` texture over tracked depth is rejected rather than reading
 potentially stale guest bytes; with both options off, legacy behavior remains.
 
-`RECOMP_GPU_STENCIL_ALIAS=1` separately enables experimental packed D24S8
-sampling when a `0x41`, `0x12` or `0x1E` texture exactly aliases a tracked
+`RECOMP_GPU_STENCIL_ALIAS=1` enables experimental packed D24S8
+sampling, and with it the `LIN_D24S8` depth-texture sampling above unless
+`RECOMP_GPU_DEPTH_TEXTURE=0` is set explicitly (the launcher sends `1` for
+both when the alias is chosen). Without depth sampling, a shadow map read
+over tracked depth is rejected and the characters it lights are not drawn.
+It applies when a `0x41`, `0x12` or `0x1E` texture exactly aliases a tracked
 GPU depth surface. The GPU rebuilds, in a filterable texture, the channels
 the texture decoder would read from the guest's depth/stencil word. For
 `0x41` that is R = depth high, G = mid, B = low and A = stencil. For `0x12`
@@ -1236,6 +1246,19 @@ not sun-facing gameplay or complete original-hardware fidelity. This option
 cannot be combined with an active render scale. The retained scale-two
 synthetic experiment is not a supported mode: in a later 4.5x retail spawn
 comparison the player was absent with the alias on and visible with it off.
+At native 640x480 in M01_b (2026-12-16), the alias removed the overbright
+lighting but no characters drew and the game ran at about 7 fps; see
+[FINDINGS](FINDINGS.md#2026-12-15-campaign-saves-and-level-records). A
+texture rejected for overlapping tracked depth is logged with its format,
+address and size and the depth surface it hit (the first 32), and with either
+alias option on a `[GPU-DEPTH]` line every 10 seconds gives the number and
+time of depth-overlap checks and the rejections by format.
+
+With either alias option on, the renderer checks a depth surface's guest
+bytes before using it, to catch game CPU writes. By default it checks each
+surface once per pass of the NV2A thread, which is where such writes become
+visible. `RECOMP_GPU_DEPTH_PROBE=draw` checks on every use instead, as
+before 2026-12-16; it is much slower in play (about 7 fps in M01_b).
 
 Neither alias switch establishes a synchronized guest-write/read contract.
 Same-value writes, concurrent writes after a check, unregistered

@@ -69,6 +69,13 @@ static void method_float(uint32_t address, float value)
     method(address, bits);
 }
 
+/* The NV2A thread's next pass, as after a kickoff: guest writes made before
+ * it are seen by the back end's depth probes from here on. */
+static void pass(void)
+{
+    nv2a_pb_exec_poll();
+}
+
 static void *guest(uint32_t va)
 {
     return (void *)((uintptr_t)va + xbox_GetMemoryOffset());
@@ -1542,7 +1549,7 @@ static int scene_stencil_color_texture(const char *out_path, int program)
     return 1;
 }
 
-static int scene_depth_ownership(const char *out_path, int program, int depth_alias)
+static int scene_depth_ownership(const char *out_path, int program)
 {
     static const Pos full[4] = {{0, 0, 0, 1}, {64, 0, 0, 1},
                                  {64, 64, 0, 1}, {0, 64, 0, 1}};
@@ -1600,9 +1607,29 @@ static int scene_depth_ownership(const char *out_path, int program, int depth_al
     REQUIRE(save_frame(f, color), "save initial checked depth seed");
     REQUIRE(bruteforce_d3d11_test_pipeline(color, depth, &before) && before.packed_valid,
             "initial packed conversion is cached");
+    /* The stencil alias brings D24 depth sampling with it (unless
+     * RECOMP_GPU_DEPTH_TEXTURE=0), so a shadow map over tracked depth is
+     * served in both variants instead of being rejected. */
+    {
+        const char *depth_texture = getenv("RECOMP_GPU_DEPTH_TEXTURE");
+        int depth_off = depth_texture && strcmp(depth_texture, "0") == 0;
+        REQUIRE(!bruteforce_d3d11_test_texture(&shadow, 0, 0, &levels) == depth_off,
+                depth_off ? "RECOMP_GPU_DEPTH_TEXTURE=0 keeps rejecting a 0x2E shadow map"
+                          : "a 0x2E shadow map over clean tracked depth is sampled");
+    }
     for (y = 0; y < B_SIZE; ++y)
         for (x = 0; x < B_SIZE / 2; ++x)
             ((uint32_t *)guest(depth))[y * B_SIZE + x] = 0x55667788u;
+    {
+        const char *probe = getenv("RECOMP_GPU_DEPTH_PROBE");
+        int every_draw = probe && strcmp(probe, "draw") == 0;
+        if (!every_draw)
+            REQUIRE(bruteforce_d3d11_test_texture(&texture, 0, 0, &levels) &&
+                    bruteforce_d3d11_test_pipeline(color, depth, &after) &&
+                    after.depth_revision == before.depth_revision,
+                    "a guest write within one pass is probed at the next pass");
+    }
+    pass();
     bruteforce_d3d11_test_fail("depth-seed-race", 1);
     REQUIRE(!bruteforce_d3d11_test_texture(&texture, 0, 0, &levels) &&
             bruteforce_d3d11_test_pipeline(color, depth, &after) &&
@@ -1625,11 +1652,12 @@ static int scene_depth_ownership(const char *out_path, int program, int depth_al
     REQUIRE(bruteforce_d3d11_test_pipeline(color, depth, &before) && before.depth_gpu_dirty,
             "GPU clear owns the depth planes");
     ((uint32_t *)guest(depth))[0] ^= 0x00000100u;
+    pass();
     clear(0xF0, 0xFF19334Du, 0);
     draw(8, full, white, uv, 4, vb);
     REQUIRE(save_frame(f, color), "save rejected conflicting draw");
     REQUIRE(!bruteforce_d3d11_test_texture(&texture, 0, 0, &levels) &&
-            (!depth_alias || !bruteforce_d3d11_test_texture(&shadow, 0, 0, &levels)) &&
+            !bruteforce_d3d11_test_texture(&shadow, 0, 0, &levels) &&
             bruteforce_d3d11_test_pipeline(color, depth, &after) &&
             after.depth_conflict && after.depth_revision == before.depth_revision,
             "guest/GPU conflict rejects bound packed and depth views");
@@ -1657,6 +1685,7 @@ static int scene_depth_ownership(const char *out_path, int program, int depth_al
     surface(color, B_SIZE, other_z);
     clear(0xF3, 0xFF000000u, 0x11111111u);
     ((uint32_t *)guest(depth))[B_SIZE * B_SIZE - 1] ^= 1u;
+    pass();
     clear(0xF0, 0xFF19334Du, 0);
     draw(8, full, white, uv, 4, vb);
     REQUIRE(save_frame(f, color), "save rejected unbound conflicting alias");
@@ -1670,6 +1699,7 @@ static int scene_depth_ownership(const char *out_path, int program, int depth_al
 
     old_depth = depth;
     REQUIRE(xbox_ContiguousFree(depth), "free previous GPU depth allocation");
+    pass();
     REQUIRE(!bruteforce_d3d11_test_texture(&texture, 0, 0, &levels),
             "a freed GPU-owned depth allocation cannot be sampled");
     surface(color, B_SIZE, depth);
@@ -1680,6 +1710,7 @@ static int scene_depth_ownership(const char *out_path, int program, int depth_al
     REQUIRE(depth == old_depth, "reuse the old guest depth address");
     for (y = 0; y < B_SIZE * B_SIZE; ++y)
         ((uint32_t *)guest(depth))[y] = 0x778899AAu;
+    pass();
     texture.offset = shadow.offset = depth;
     surface(color, B_SIZE, depth);
     texture_packed_depth(depth, B_SIZE, B_SIZE, B_SIZE * 4);
@@ -1748,8 +1779,9 @@ static int scene_depth_ownership(const char *out_path, int program, int depth_al
     clean_texture = texture;
     clean_texture.offset = clean_depth;
     texture_packed_depth(clean_depth, B_SIZE, B_SIZE, B_SIZE * 4);
-    REQUIRE(xbox_ContiguousFree(clean_depth) &&
-            !bruteforce_d3d11_test_texture(&clean_texture, 0, 0, &levels),
+    REQUIRE(xbox_ContiguousFree(clean_depth), "free a clean depth owner");
+    pass();
+    REQUIRE(!bruteforce_d3d11_test_texture(&clean_texture, 0, 0, &levels),
             "a freed clean depth owner cannot be reseeded from unallocated bytes");
     surface(clean_depth, B_SIZE, 0);
     clear(0xF0, 0xFF556677u, 0);
@@ -1778,12 +1810,14 @@ static int scene_depth_ownership(const char *out_path, int program, int depth_al
             bruteforce_d3d11_test_pipeline(color, padded_depth, &before) &&
             !before.depth_gpu_dirty, "capture padded clean depth");
     ((uint8_t *)guest(padded_depth))[B_SIZE * 4] ^= 1u;
+    pass();
     REQUIRE(bruteforce_d3d11_test_texture(&padded, 0, 0, &levels) &&
             bruteforce_d3d11_test_pipeline(color, padded_depth, &after) &&
             after.depth_revision != before.depth_revision,
             "a write in row padding invalidates the clean depth snapshot");
     clear(3, 0, 0x11223344u);
     ((uint8_t *)guest(padded_depth))[B_SIZE * 4 + 1] ^= 1u;
+    pass();
     REQUIRE(!bruteforce_d3d11_test_texture(&padded, 0, 0, &levels),
             "padding changes conflict with GPU-owned depth conservatively");
     clear(3, 0, 0x55667788u);
@@ -1793,6 +1827,7 @@ static int scene_depth_ownership(const char *out_path, int program, int depth_al
     REQUIRE(VirtualProtect(guest(guard_depth + 4096), 4096,
                            PAGE_READWRITE | PAGE_GUARD, &old_protect),
             "guard an interior depth page");
+    pass();
     surface(color, B_SIZE, guard_depth);
     clear(3, 0, 0x01020304u);
     REQUIRE(bruteforce_d3d11_test_pipeline(color, guard_depth, &after) &&
@@ -1801,6 +1836,7 @@ static int scene_depth_ownership(const char *out_path, int program, int depth_al
             (guard.Protect & PAGE_GUARD), "guarded depth is rejected without consuming guard");
     REQUIRE(VirtualProtect(guest(guard_depth + 4096), 4096, old_protect, &ignored),
             "restore guarded depth page");
+    pass();
     clear(3, 0, 0x01020304u);
     REQUIRE(bruteforce_d3d11_test_pipeline(color, guard_depth, &after) &&
             !after.depth_conflict && after.depth_initialized == 3,
@@ -4377,8 +4413,7 @@ int main(int argc, char **argv)
     if (strstr(argv[2], "pipeline-scaled-z-overlap"))
         return test_pipeline_scaled_depth_overlap() ? 0 : 1;
     if (strstr(argv[2], "ownership-stencil"))
-        return scene_depth_ownership(argv[3], strstr(argv[2], "vsh") != NULL,
-                                     strstr(argv[2], "depth") != NULL) ? 0 : 1;
+        return scene_depth_ownership(argv[3], strstr(argv[2], "vsh") != NULL) ? 0 : 1;
     if (strstr(argv[2], "pipeline-stencil"))
         return test_pipeline_stencil(strstr(argv[2], "vsh") != NULL) ? 0 : 1;
     if (strcmp(argv[2], "gpu-cache-keys") == 0)

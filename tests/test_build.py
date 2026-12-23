@@ -971,3 +971,21 @@ def test_vulkan_present_shaders_use_hlsl_2018_and_the_fsr1_headers():
                        "present_easu_ps", "present_rcas_ps"}
     base = {entry for _, entry, _ in compile_vulkan_shaders.SHADERS}
     assert not entries & base
+
+
+def test_graphics_defaults_follow_the_launcher_settings():
+    env = build.graphics_defaults({"UNRELATED": "keep"})
+    assert {key: env[key] for key in env if key.startswith("RECOMP_")} == {
+        "RECOMP_GPU_SCALE": "4.5", "RECOMP_GPU_ZPASS": "async",
+        "RECOMP_GPU_MIPS": "1", "RECOMP_PROGRAM_NEAR_ZERO": "hud",
+    }
+    assert env["UNRELATED"] == "keep"
+    assert build.graphics_defaults({"RECOMP_GPU_ZPASS": "sync"})["RECOMP_GPU_ZPASS"] == "sync"
+    for alias in ("RECOMP_GPU_DEPTH_TEXTURE", "RECOMP_GPU_STENCIL_ALIAS"):
+        assert "RECOMP_GPU_SCALE" not in build.graphics_defaults({alias: "1"})
+    assert "RECOMP_PROGRAM_NEAR_ZERO" not in build.graphics_defaults({"RECOMP_CLIP_NEAR_Z": "0"})
+    assert build.graphics_defaults({"RECOMP_GPU": "vulkan"}) == {"RECOMP_GPU": "vulkan"}
+    import launcher
+    launcher_env = launcher.game_environment({}, {})
+    for key, value in build.graphics_defaults({}).items():
+        assert launcher_env[key] == value, key

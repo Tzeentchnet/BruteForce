@@ -699,6 +699,17 @@ From the 2026-12-26 review of the open issues:
 - **Character waist-deep in a hillside (#10).** Needs the level and place, to
   tell a port defect from the original game's behaviour.
 
+Open after PR #13 (European executable, Visual Studio 2026 and geometry-shader
+clipping; [FINDINGS](FINDINGS.md#european-pal-executable)):
+
+- Regenerate from the European executable with the current seeds, check
+  `0x1D8F0` and `0x2E490` in it, and play its campaign.
+- Build the `ltcg` compiler profile with Visual Studio 2026. The workaround
+  for its compiler stall is set per source file, which link-time code
+  generation may ignore.
+- Measure the geometry shader's cost in an A/B/A run with
+  `RECOMP_GPU_VSH_GS_CLIP`.
+
 Checks from the 2026-12-15 review of an independent loader for the same
 executable ([FINDINGS](FINDINGS.md#other-findings-from-the-review)); each
 is their observation until checked here:

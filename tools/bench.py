@@ -1532,6 +1532,8 @@ def main(argv=None):
                 key.upper() in PERFORMANCE_SWITCHES for _, env in variants for key in env))
         if performance_collection:
             validate_performance_variants(variants, args, args.compiler_comparison)
+        compiler_generator = (build.check_same_generator(("default", args.compiler_comparison))
+                              if args.compiler_comparison else None)
         audio_modes = {name: "on" if bench_control.audio_enabled(env) else "off"
                        for name, env in variants}
         mixed_audio = len(set(audio_modes.values())) > 1
@@ -1647,6 +1649,7 @@ def main(argv=None):
                     name: {"toolkit_tree": identity[0], "executable_sha256": identity[1]}
                     for name, identity in compiler_identities.items()
                 } if args.compiler_comparison else None,
+                "compiler_generator": compiler_generator,
                 "metric_definitions": {
                     "stationary_fps": "flip rate",
                     "movement_fps": "flip rate, not world FPS",

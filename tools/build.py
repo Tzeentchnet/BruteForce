@@ -35,6 +35,10 @@ ANALYSIS_DIR = ROOT / "analysis"
 GENERATED_DIR = ROOT / "generated"
 BUILD_DIR = ROOT / "build"
 FINGERPRINT = ROOT / "fingerprints" / "retail.json"
+# The European release's executable has the same code layout as the North
+# American one: every title-specific guest address used by src/ and the
+# function seeds was checked against it (docs/FINDINGS.md, PAL section).
+FINGERPRINT_PAL = ROOT / "fingerprints" / "retail-pal.json"
 SEED_FUNCTIONS = ROOT / "fingerprints" / "retail-seeds.json"
 MANUAL_SOURCE = ROOT / "src" / "recomp_manual.c"
 CHUNK_SIZE = 1024 * 1024
@@ -93,6 +97,32 @@ def verify_xbe(path, fingerprint):
     if actual != fingerprint["xbe_sha256"]:
         raise BuildError(f"Unsupported executable SHA-256: {actual} ({path})")
     return actual
+
+
+def fingerprint_files():
+    """The supported executables' fingerprint files, North American first."""
+    return [Path(path) for path in (FINGERPRINT, FINGERPRINT_PAL) if Path(path).is_file()]
+
+
+def select_fingerprint(path=None):
+    """Return (fingerprint file, fingerprint) for a supported executable.
+
+    The extracted default.xbe is used when no path is given. The first
+    mismatch is reported when no fingerprint matches.
+    """
+    path = Path(path) if path is not None else GAME_DIR / "default.xbe"
+    errors = []
+    for fingerprint_path in fingerprint_files():
+        fingerprint = load_json(fingerprint_path)
+        try:
+            verify_xbe(path, fingerprint)
+        except BuildError as exc:
+            errors.append(exc)
+            continue
+        return fingerprint_path, fingerprint
+    if errors:
+        raise errors[0]
+    raise BuildError("No executable fingerprints are installed")
 
 
 def supported_executable(data, fingerprint):
@@ -203,7 +233,7 @@ def copy_or_verify(source, offset, size, destination, root):
 
 def extract_disc(image, destination=GAME_DIR):
     toolkit = verify_toolkit()
-    fingerprint = load_json(FINGERPRINT)
+    fingerprints = [load_json(path) for path in fingerprint_files()]
     image = Path(image).resolve()
     destination = Path(destination)
     if not image.is_file():
@@ -218,14 +248,28 @@ def extract_disc(image, destination=GAME_DIR):
             if executable is None or executable.is_dir:
                 raise DiscError("Disc image has no root default.xbe")
             original = disc.read(executable)
-            supported = supported_executable(original, fingerprint)
-            if supported is None:
+            for fingerprint in fingerprints:
+                supported = supported_executable(original, fingerprint)
+                if supported is not None:
+                    break
+            else:
                 raise DiscError(
                     f"Disc image contains an unsupported executable ({describe_executable(original)}). "
-                    "Only the North American retail release, version 6, is supported"
+                    "Only the North American (version 6) and European (version 7) retail releases are supported"
+                )
+            existing = destination / "default.xbe"
+            if existing.is_file() and sha256_file(existing) != fingerprint["xbe_sha256"]:
+                raise BuildError(
+                    f"{destination} already holds a different default.xbe, such as another "
+                    "region's; move or delete that folder before extracting this disc"
                 )
             if supported != original:
                 print("Converting the media check in the disc's executables to the supported form", flush=True)
+            # The other executables follow the form of the supported default.xbe.
+            conversion = (
+                (MEDIA_CHECK_PATCHED, MEDIA_CHECK) if MEDIA_CHECK in supported
+                else (MEDIA_CHECK, MEDIA_CHECK_PATCHED)
+            )
             entries = validate_disc_paths(list(disc.walk()))
             destination.mkdir(parents=True, exist_ok=True)
             with image.open("rb") as source:
@@ -234,9 +278,7 @@ def extract_disc(image, destination=GAME_DIR):
                     if parts[-1].casefold().endswith(".xbe"):
                         # The same files result from either kind of image.
                         main = len(parts) == 1 and parts[0].casefold() == "default.xbe"
-                        data = supported if main else disc.read(entry).replace(
-                            MEDIA_CHECK, MEDIA_CHECK_PATCHED
-                        )
+                        data = supported if main else disc.read(entry).replace(*conversion)
                         stream, offset = io.BytesIO(data), 0
                     copy_or_verify(
                         stream,
@@ -419,10 +461,10 @@ def check_usb_interrupt_sequence(gen_dir):
 def generate():
     toolkit = verify_toolkit()
     check_python_dependencies()
-    fingerprint = load_json(FINGERPRINT)
     xbe = GAME_DIR / "default.xbe"
-    xbe_sha256 = verify_xbe(xbe, fingerprint)
-    fingerprint_sha256 = sha256_file(FINGERPRINT)
+    fingerprint_path, fingerprint = select_fingerprint(xbe)
+    xbe_sha256 = fingerprint["xbe_sha256"]
+    fingerprint_sha256 = sha256_file(fingerprint_path)
     seed_sha256 = sha256_file(SEED_FUNCTIONS)
     seeds = load_function_seeds()
     manual_sha256 = sha256_file(MANUAL_SOURCE)
@@ -502,7 +544,7 @@ def generate():
                     or analysis["entry_point"].lower() != fingerprint["entry_point"].lower()
                 ):
                     raise BuildError("Parsed XBE identity does not match the fingerprint")
-        if (sha256_file(FINGERPRINT) != fingerprint_sha256 or
+        if (sha256_file(fingerprint_path) != fingerprint_sha256 or
                 sha256_file(SEED_FUNCTIONS) != seed_sha256 or
                 sha256_file(MANUAL_SOURCE) != manual_sha256):
             raise BuildError("Fingerprint, function seeds, or manual source changed during generation")
@@ -563,10 +605,17 @@ def latest_generation():
         manifest.get("status") != "generated"
         or manifest.get("toolkit_base") != TOOLKIT_BASE
         or not generation_toolkit_matches(manifest)
-        or manifest.get("fingerprint_sha256") != sha256_file(FINGERPRINT)
+    ):
+        raise BuildError(
+            "Latest generation does not match the game, fingerprint, function seeds, manual source, "
+            "or pinned toolkit; run generate again"
+        )
+    fingerprint_path, fingerprint = select_fingerprint()
+    if (
+        manifest.get("fingerprint_sha256") != sha256_file(fingerprint_path)
         or manifest.get("seed_sha256") != sha256_file(SEED_FUNCTIONS)
         or manifest.get("manual_sha256") != sha256_file(MANUAL_SOURCE)
-        or manifest.get("xbe_sha256") != verify_xbe(GAME_DIR / "default.xbe", load_json(FINGERPRINT))
+        or manifest.get("xbe_sha256") != fingerprint["xbe_sha256"]
     ):
         raise BuildError(
             "Latest generation does not match the game, fingerprint, function seeds, manual source, "
@@ -613,11 +662,14 @@ def build(config="Release", parallel=4, extra_targets=(), compiler_profile="defa
     build_dir, ltcg, avx2 = compiler_profile_settings(compiler_profile)
     if compiler_profile != "default" and config != "Release":
         raise BuildError("Experimental compiler profiles require a Release build")
+    fingerprint_path, fingerprint = select_fingerprint()
+    generator = visual_studio_generator(build_dir)
     build_dir.mkdir(parents=True, exist_ok=True)
     configure = [
         "cmake", "-S", ROOT, "-B", build_dir,
-        "-G", "Visual Studio 17 2022", "-A", "x64",
+        "-G", generator, "-A", "x64",
         f"-DXBOXRECOMP_DIR={toolkit}", f"-DBRUTEFORCE_GEN_DIR={gen_dir}",
+        f"-DBRUTEFORCE_FINGERPRINT_FILE={Path(fingerprint_path).resolve().as_posix()}",
         f"-DBRUTEFORCE_VULKAN_HEADERS_DIR={vulkan_headers}",
         f"-DBRUTEFORCE_DXC={dxc}",
         f"-DBRUTEFORCE_COMPILE_JOBS={parallel}",
@@ -640,11 +692,12 @@ def build(config="Release", parallel=4, extra_targets=(), compiler_profile="defa
         {
             "run_id": run_dir.name,
             "config": config,
-            "xbe_sha256": load_json(FINGERPRINT)["xbe_sha256"],
+            "xbe_sha256": fingerprint["xbe_sha256"],
             "toolkit_tree": TOOLKIT_TREE,
             "compiler_profile": compiler_profile,
             "ltcg": ltcg,
             "avx2": avx2,
+            "generator": generator,
         },
     )
     print(f"Built: {executable}", flush=True)
@@ -744,8 +797,7 @@ def prepare_game_run(config="Release", graphics=False, experimental_tutorial=Fal
         save_root = Path(isolated_saves).resolve()
         if not save_root.is_dir() or next(save_root.iterdir(), None) is not None:
             raise BuildError("--isolated-saves requires an existing empty directory")
-    fingerprint = load_json(FINGERPRINT)
-    verify_xbe(GAME_DIR / "default.xbe", fingerprint)
+    _, fingerprint = select_fingerprint()
     run_dir, _ = latest_generation()
     build_dir, ltcg, avx2 = compiler_profile_settings(compiler_profile)
     if compiler_profile != "default" and config != "Release":
@@ -853,7 +905,7 @@ def run_game(config="Release", graphics=False, experimental_tutorial=False,
 # "progress <0..1> <text>" lines, never prompts, and ends a failure with one
 # line the player can act on.
 HEARTBEAT_SECONDS = 300
-VISUAL_STUDIO_VERSIONS = "[17.5,18.0)"
+VISUAL_STUDIO_VERSIONS = "[17.5,19.0)"
 # A program that was already open keeps the PATH from before the install.
 BUILD_TOOLS_HINT = (
     "Install them, close and reopen the program you started this from, then set the game up again. "
@@ -890,28 +942,161 @@ def heartbeat(fraction, text, interval=HEARTBEAT_SECONDS):
         thread.join()
 
 
-def visual_studio_installed():
+def visual_studio_installations():
+    """Visual Studio installations with the C++ tools, newest first, as dicts."""
     program_files = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
     vswhere = Path(program_files) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     if not vswhere.is_file():
-        return False
+        return []
     result = subprocess.run(
         [str(vswhere), "-products", "*", "-version", VISUAL_STUDIO_VERSIONS,
          "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-         "-property", "installationPath"],
-        capture_output=True, text=True, stdin=subprocess.DEVNULL, check=False,
+         "-sort", "-format", "json", "-utf8"],
+        capture_output=True, text=True, encoding="utf-8", stdin=subprocess.DEVNULL, check=False,
     )
-    return result.returncode == 0 and bool(result.stdout.strip())
+    if result.returncode != 0:
+        return []
+    try:
+        installations = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError:
+        return []
+    return [item for item in installations if isinstance(item, dict)]
 
 
-def check_build_tools(hint=BUILD_TOOLS_HINT, python_packages=True):
+def visual_studio_installed():
+    return bool(visual_studio_installations())
+
+
+# CMake's Visual Studio generator for each supported major version.
+VISUAL_STUDIO_GENERATORS = {
+    17: "Visual Studio 17 2022",
+    18: "Visual Studio 18 2026",
+}
+
+
+def cmake_generators(cmake=None):
+    """The generator names this CMake knows, or None when it cannot be asked.
+
+    The CMake on PATH is asked, as the build stages start it, when none is given.
+    """
+    try:
+        result = subprocess.run(
+            [str(cmake or find_program("cmake")), "-E", "capabilities"], capture_output=True, text=True,
+            encoding="utf-8", stdin=subprocess.DEVNULL, check=False,
+        )
+        if result.returncode != 0:
+            return None
+        return {item["name"] for item in json.loads(result.stdout)["generators"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def cached_generator(build_dir):
+    """The generator a build tree was configured with, or None."""
+    cache = Path(build_dir) / "CMakeCache.txt"
+    if cache.is_file():
+        for line in cache.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("CMAKE_GENERATOR:INTERNAL="):
+                return line.split("=", 1)[1]
+    return None
+
+
+def visual_studio_generator(build_dir=None):
+    """Choose a generator that both CMake and an installed Visual Studio support.
+
+    An existing build tree keeps its generator. A new one follows the default
+    tree, so compiler profiles share a compiler, else the newest Visual
+    Studio. When the CMake on PATH supports no candidate, a suitable CMake
+    bundled with Visual Studio is put first on PATH.
+    """
+    installed = []
+    for installation in visual_studio_installations():
+        major = str(installation.get("installationVersion", "")).split(".", 1)[0]
+        name = VISUAL_STUDIO_GENERATORS.get(int(major)) if major.isdigit() else None
+        if name and name not in installed:
+            installed.append(name)
+    cached = cached_generator(build_dir) if build_dir is not None else None
+    if cached is not None:
+        if installed and cached not in installed:
+            raise BuildError(
+                f"{build_dir} was configured with {cached}, which is not installed; "
+                f"delete CMakeCache.txt and the CMakeFiles folder there, then build again"
+            )
+        candidates = [cached]
+    else:
+        candidates = installed or [VISUAL_STUDIO_GENERATORS[17]]
+        default = cached_generator(BUILD_DIR)
+        candidates.sort(key=lambda name: name != default)
+    known = cmake_generators()
+    if known is None:
+        return candidates[0]
+    for name in candidates:
+        if name in known:
+            return name
+    for folder in bundled_cmake_dirs():
+        known = cmake_generators(folder / "cmake.exe") or ()
+        for name in candidates:
+            if name in known:
+                prepend_to_path(folder)
+                return name
+    raise BuildError(
+        f"The installed CMake does not support {candidates[0]}; "
+        "Visual Studio 2026 needs CMake 4.2 or later"
+    )
+
+
+def check_same_generator(profiles):
+    """Refuse to compare compiler profiles built by different Visual Studios."""
+    generators = {}
+    for profile in profiles:
+        build_dir = compiler_profile_settings(profile)[0]
+        metadata = build_dir / "latest.json"
+        recorded = load_json(metadata).get("generator") if metadata.is_file() else None
+        # Builds made before the generator was recorded still have their cache.
+        generators[profile] = recorded or cached_generator(build_dir)
+    if len(set(generators.values())) != 1 or None in generators.values():
+        found = ", ".join(f"{name}: {value or 'unknown'}" for name, value in generators.items())
+        raise BuildError(
+            f"Compiler profiles must be built with the same Visual Studio version ({found}); "
+            "delete CMakeCache.txt and the CMakeFiles folder in the build folder to change, "
+            "then build that profile again"
+        )
+    return generators[profiles[0]]
+
+
+def bundled_cmake_dirs():
+    """Folders of the CMake copies bundled with Visual Studio, newest first."""
+    folders = []
+    for installation in visual_studio_installations():
+        path = installation.get("installationPath")
+        if not path:
+            continue
+        bundled = (Path(path) / "Common7" / "IDE" / "CommonExtensions" / "Microsoft" /
+                   "CMake" / "CMake" / "bin")
+        if (bundled / "cmake.exe").is_file():
+            folders.append(bundled)
+    return folders
+
+
+def prepend_to_path(folder):
+    os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
+
+
+def ensure_cmake_on_path():
+    """Add the CMake bundled with Visual Studio to PATH when none is installed."""
+    if shutil.which("cmake") is None:
+        for folder in bundled_cmake_dirs()[:1]:
+            prepend_to_path(folder)
+
+
+def check_build_tools(hint=BUILD_TOOLS_HINT, python_packages=True, compiler_profile="default"):
     missing = []
     if shutil.which("git") is None:
         missing.append("Git on PATH")
     if shutil.which("cmake") is None:
-        missing.append("CMake 3.20 or later on PATH")
+        missing.append("CMake 3.20 or later on PATH (4.2 or later for Visual Studio 2026)")
     if not visual_studio_installed():
-        missing.append("Visual Studio 2022 Build Tools 17.5 or later with the C++ workload")
+        missing.append("Visual Studio 2022 (17.5 or later) or 2026 Build Tools with the C++ workload")
     if python_packages:
         try:
             check_python_dependencies()
@@ -921,6 +1106,8 @@ def check_build_tools(hint=BUILD_TOOLS_HINT, python_packages=True):
             )
     if missing:
         raise BuildError(f"Missing: {'; '.join(missing)}. {hint}")
+    # Report an unusable generator now, not after the long recompilation.
+    visual_studio_generator(compiler_profile_settings(compiler_profile)[0])
 
 
 def retire_stale_dependency(path, verify):
@@ -963,7 +1150,7 @@ def prepare(disc=None, config="Release", parallel=4):
     else:
         report_progress(0.15, "Checking the game files kept from your disc")
         try:
-            verify_xbe(GAME_DIR / "default.xbe", load_json(FINGERPRINT))
+            select_fingerprint()
         except BuildError as exc:
             raise BuildError(f"{exc}. Pick your disc image again.") from exc
     try:
@@ -1032,6 +1219,7 @@ def main(argv=None):
         help="use one existing empty directory for both partition and user data",
     )
     args = parser.parse_args(argv)
+    ensure_cmake_on_path()
     try:
         if args.command == "setup":
             setup_toolkit()
@@ -1042,7 +1230,9 @@ def main(argv=None):
             generate()
         elif args.command == "build":
             # Compiling existing generated code does not use the Python packages.
-            check_build_tools(COMMAND_TOOLS_HINT, python_packages=False)
+            check_build_tools(
+                COMMAND_TOOLS_HINT, python_packages=False, compiler_profile=args.compiler_profile
+            )
             build(args.config, args.parallel, args.extra_target, args.compiler_profile)
         elif args.command == "prepare":
             prepare(args.disc, args.config, args.parallel)
@@ -1052,7 +1242,7 @@ def main(argv=None):
                 args.isolated_saves, args.no_audio, args.compiler_profile,
             )
         else:
-            check_build_tools(COMMAND_TOOLS_HINT)
+            check_build_tools(COMMAND_TOOLS_HINT, compiler_profile=args.compiler_profile)
             setup_toolkit()
             setup_dependencies()
             extract_disc(args.disc)

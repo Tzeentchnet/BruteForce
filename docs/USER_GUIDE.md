@@ -10,13 +10,20 @@ the shortest supported build-and-run path, start with the
   for the extracted disc, generated C, and build. Explicit Vulkan testing
   requires a Vulkan 1.3-capable driver; the default D3D11 path does not.
 - Python 3.10 or later with Tkinter for the launcher, Git, CMake 3.20 or later, and Visual Studio 2022
-  17.5 or later Build Tools with the C++ workload and Windows SDK. Git and
-  CMake must be on `PATH`; open a new terminal after installing them. The MSVC
+  17.5 or later (or Visual Studio 2026) Build Tools with the C++ workload and Windows SDK.
+  Visual Studio 2026 needs CMake 4.2 or later; when the CMake on PATH is older,
+  the build uses an installed Visual Studio 2022 or a suitable CMake bundled
+  with Visual Studio. An existing build folder keeps its Visual Studio version.
+  If that version is no longer installed, delete `CMakeCache.txt` and
+  `CMakeFiles` from the folder and build again. Git must be on `PATH`; open a
+  new terminal after installing Git or CMake. The MSVC
   build enables its experimental C11 atomics support for the guest memory
   fence.
 - A local XDVDFS/XISO image of the supported game. The build downloads only
   public tooling; it does not upload the disc, extracted files, or generated
-  code.
+  code. To switch between the North American and European releases, first move
+  or delete `game\disc`; extraction stops before copying when it holds the
+  other release's executable.
 
 The repository pins xboxrecomp v0.18.0. Its framework stack has synthetic
 coverage, and the North American retail game has been regenerated and reached
@@ -916,6 +923,9 @@ vertex programs on the CPU. `RECOMP_GPU_VSH_VERIFY=<n>` compares every nth
 GPU-program batch with the CPU interpreter; fully culled batches are logged
 as skipped because they have no GPU vertex output. Missing or failed readback
 and interpreter failures also report skips, capped at 16 messages.
+`RECOMP_GPU_VSH_GS_CLIP=0` leaves clipping of GPU-program triangles to the
+hardware, which paints ground passing under the camera in the fog colour on
+some frames; it is only a comparison switch.
 `RECOMP_GPU_SHADER_DIAG=1` logs at most 32 vertex-program queue, compilation,
 ready/failure or prolonged-pending events; unset or `0` leaves it off and
 other values reject D3D11 initialization. It does not force synchronous
@@ -1643,7 +1653,9 @@ python tools\build.py build --config Release --parallel 4 --compiler-profile avx
 sources. `avx2` enables `/arch:AVX2` for those sources and therefore requires a
 compatible host CPU. Profiles are Release-only, mutually exclusive, and kept
 under `build\compiler-ltcg` and `build\compiler-avx2`; the normal executable
-remains under `build\Release`. A successful build establishes neither
+remains under `build\Release`. A new profile folder uses the same Visual Studio
+version as the default build, and `--compiler-comparison` refuses profiles built
+with different versions. A successful build establishes neither
 correctness nor speed.
 
 When the higher-priority Phase 5 gates are complete and an operator can

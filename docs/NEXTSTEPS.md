@@ -821,10 +821,11 @@ These are synthetic results, not a title comparison.
 - RecompLauncher support has shipped since release `v0.1.0`; the latest
   release is `v0.1.6` (tagged 2026-12-26), on xboxrecomp v0.19.0. The release
   history is in [COMPLETED](COMPLETED.md#d-pipeline-and-compatibility).
-  Remaining: install
-  the latest release through RecompLauncher's developer tools ("Add a build") and
-  confirm setup, the settings page and Play, then submit the project to the
-  catalog and point the README badge at its game page. Add Redump sizes and CRC32s to the manifest's
+  The game is in RecompLauncher's catalog, and the README leads with that
+  path (2026-12-26). Remaining: install the latest release through the
+  catalog and confirm setup, the settings page and Play. The catalog page
+  says only the North American release is supported; update it once a release
+  supports the European one. Add Redump sizes and CRC32s to the manifest's
   `dumps` only after verifying them against Redump. Larger gaps against the
   Recomp Standards: accept an extracted game folder besides disc images, and
   start through a native executable so the launcher's ReShade looks can be

@@ -1,7 +1,8 @@
 # Status
 
 What works, what is experimental, and what remains open. The
-[README](../README.md) has the quick start.
+[README](../README.md) covers setup with RecompLauncher, and the
+[user guide](USER_GUIDE.md#manual-setup) covers manual setup.
 
 This is an experimental Windows release for the North American retail game.
 The European (PAL) retail executable is also accepted: its code layout and
@@ -190,7 +191,9 @@ North American executable.
   was installed without being on PATH; `v0.1.2` fixes this. A later player's
   log shows a RecompLauncher-installed game started with Play and running into
   the tutorial's world scenes; its release version is not recorded in the
-  log. The project is not in RecompLauncher's catalog.
+  log. RecompLauncher's catalog
+  [lists the game](https://recomplauncher.com/game/bruteforce), at `v0.1.5`
+  when checked on 2026-12-26.
 - Setup with Python 3.15 fails in every release up to `v0.1.5`: disc
   extraction stops with an `is_reserved` error. `v0.1.6` fixes this, and
   RecompLauncher's setup command has completed on Python 3.15.3 with the fix.

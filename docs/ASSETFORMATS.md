@@ -680,7 +680,7 @@ user's disc run locally only, and nothing decoded from it is committed.
 ## Reproduce the observations
 
 From the repository root, after the
-[build workflow](./USER_GUIDE.md#requirements-and-build-workflow) has
+[build workflow](./USER_GUIDE.md#manual-setup) has
 extracted an owned disc to `game\disc`. The tool reads the bundles in place
 and writes only under the untracked `build\assets` directory.
 

@@ -909,11 +909,11 @@ VISUAL_STUDIO_VERSIONS = "[17.5,19.0)"
 # A program that was already open keeps the PATH from before the install.
 BUILD_TOOLS_HINT = (
     "Install them, close and reopen the program you started this from, then set the game up again. "
-    "The README's Quick start lists them."
+    "The README lists them under What you need."
 )
 COMMAND_TOOLS_HINT = (
     "Install them, then run this command again from a new terminal. "
-    "The README's Quick start lists them."
+    "The README lists them under What you need."
 )
 
 

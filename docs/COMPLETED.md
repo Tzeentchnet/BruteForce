@@ -875,9 +875,25 @@ long-session acceptance remain open.
   in both launchers (settings version 7), the FSR 1 upscaling choice (patch
   0059), the DPI-aware window (patch 0060), the I/O worker fix (patch 0061),
   and, with the experimental stencil alias, the missing-character and
-  frame-rate fixes. The open crash and black-screen reports made against
-  `v0.1.5` are not known to be fixed by it. `recomplauncher.json` validates
+  frame-rate fixes. It was first tagged without the mission 1 crash and
+  untouched-disc fixes below, and moved to include them the same day, before
+  the release was published. The open freeze and black-screen reports made
+  against `v0.1.5` are not known to be fixed by it. `recomplauncher.json` validates
   against its published schema.
+- The crash when the first mission's reinforcements arrive (issues #7 and
+  #11) came from a virtual-call thunk at `0x0001D8F0` that discovery missed.
+  It and one other missed method, `0x0002E490`, are seeded in release `v0.1.6`
+  (2026-12-26). Checked by comparing generated code and one
+  30-second headless boot; the scene itself has not been played with the fix
+  ([FINDINGS](FINDINGS.md#2026-12-26-crash-when-mission-1s-reinforcements-arrive)).
+- Setup accepts an untouched North American disc image since release `v0.1.6`
+  (2026-12-26). The recorded fingerprint is of an executable whose
+  media check an ISO tool had patched, so an untouched one was rejected.
+  `extract` now converts the disc's executables, reports the region, version
+  and hash of an unsupported one, and has RecompLauncher ask for the image
+  again.
+  Covered by `tests\test_build.py` and extractions from two full-size images
+  ([FINDINGS](FINDINGS.md#2026-12-26-two-forms-of-the-retail-executable)).
 - Settings version 6 (release `v0.1.5`) moves a saved 480p, the old default,
   to 4K once, unless the 480p-only depth or stencil aliases are on. The
   launcher writes the upgraded file back, because RecompLauncher edits the

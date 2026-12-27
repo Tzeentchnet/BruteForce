@@ -146,23 +146,24 @@ def test_copy_or_verify_rejects_paths_outside_the_root(tmp_path):
         build.copy_or_verify(io.BytesIO(b"x"), 0, 1, tmp_path / "outside", root)
 
 
-def synthetic_xiso(path):
+def synthetic_xiso(path, executable=b"synthetic executable", demo=b"demo", asset=b"synthetic asset"):
     sector = 2048
-    image = bytearray(36 * sector)
+    image = bytearray(37 * sector)
     descriptor = 32 * sector
     image[descriptor:descriptor + 20] = b"MICROSOFT*XBOX*MEDIA"
     struct.pack_into("<II", image, descriptor + 20, 33, sector)
     offset = 33 * sector
     for name, file_sector, payload in (
-        (b"default.xbe", 34, b"synthetic executable"),
-        (b"data.bin", 35, b"synthetic asset"),
+        (b"default.xbe", 34, executable),
+        (b"data.bin", 35, asset),
+        (b"Demo.XBE", 36, demo),
     ):
         struct.pack_into("<HHIIBB", image, offset, 0, 0, file_sector, len(payload), 0, len(name))
         image[offset + 14:offset + 14 + len(name)] = name
         image[file_sector * sector:file_sector * sector + len(payload)] = payload
         offset += (14 + len(name) + 3) & ~3
     path.write_bytes(image)
-    return b"synthetic executable"
+    return executable
 
 
 @pytest.mark.skipif(
@@ -205,9 +206,98 @@ def test_extract_rejects_an_unsupported_xbe_before_writing(tmp_path, monkeypatch
     monkeypatch.setattr(build, "FINGERPRINT", fingerprint)
     monkeypatch.setattr(build, "verify_toolkit", lambda: ROOT / ".deps" / "xboxrecomp")
     target = tmp_path / "disc"
-    with pytest.raises(build.BuildError, match="unsupported executable"):
+    with pytest.raises(build.DiscError, match="unsupported executable"):
         build.extract_disc(image, target)
     assert not target.exists()
+
+
+@pytest.mark.skipif(
+    not (ROOT / ".deps" / "xboxrecomp" / "tools" / "xiso").is_dir(),
+    reason="run tools/toolkit.py to install the XISO reader",
+)
+def test_extract_accepts_an_untouched_disc_and_writes_the_supported_xbe(tmp_path, monkeypatch, capsys):
+    untouched = b"start " + build.MEDIA_CHECK + b" end"
+    supported = b"start " + build.MEDIA_CHECK_PATCHED + b" end"
+    fingerprint = tmp_path / "fingerprint.json"
+    fingerprint.write_text(
+        json.dumps({"xbe_size": len(supported), "xbe_sha256": hashlib.sha256(supported).hexdigest()}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(build, "FINGERPRINT", fingerprint)
+    monkeypatch.setattr(build, "verify_toolkit", lambda: ROOT / ".deps" / "xboxrecomp")
+    target = tmp_path / "disc"
+    # Tools patch every executable on the disc, and nothing else. Either kind of
+    # image can be used first, or again over the other's files.
+    for name, executable, converted in (
+        ("untouched.iso", untouched, True), ("rebuilt.iso", supported, False),
+        ("untouched.iso", untouched, True),
+    ):
+        synthetic_xiso(tmp_path / name, executable, demo=executable + b"!", asset=build.MEDIA_CHECK)
+        build.extract_disc(tmp_path / name, target)
+        assert (target / "default.xbe").read_bytes() == supported
+        assert (target / "Demo.XBE").read_bytes() == supported + b"!"
+        assert (target / "data.bin").read_bytes() == build.MEDIA_CHECK
+        assert ("Converting the media check" in capsys.readouterr().out) is converted
+
+    synthetic_xiso(tmp_path / "modified.iso", untouched.replace(b"end", b"END"))
+    with pytest.raises(build.DiscError, match="unsupported executable"):
+        build.extract_disc(tmp_path / "modified.iso", tmp_path / "other")
+    assert not (tmp_path / "other").exists()
+
+
+def test_supported_executable_allows_only_the_media_check_to_differ():
+    untouched = b"a" + build.MEDIA_CHECK + b"b"
+    patched = b"a" + build.MEDIA_CHECK_PATCHED + b"b"
+    for expected in (untouched, patched):
+        fingerprint = {"xbe_sha256": hashlib.sha256(expected).hexdigest()}
+        assert build.supported_executable(untouched, fingerprint) == expected
+        assert build.supported_executable(patched, fingerprint) == expected
+        assert build.supported_executable(untouched + b"c", fingerprint) is None
+
+
+def test_unsupported_executables_are_described_for_the_player():
+    data = bytearray(0x300)
+    data[:4] = b"XBEH"
+    struct.pack_into("<I", data, 0x104, 0x10000)
+    struct.pack_into("<I", data, 0x118, 0x10180)
+    struct.pack_into("<I", data, 0x180 + 0xA0, 0x4)
+    struct.pack_into("<I", data, 0x180 + 0xAC, 7)
+    digest = hashlib.sha256(data).hexdigest()
+    assert build.describe_executable(bytes(data)) == (
+        f"region Europe and rest of world, version 7, SHA-256 {digest}"
+    )
+    for other in (b"", b"not an executable" * 40):
+        assert build.describe_executable(other) == f"SHA-256 {hashlib.sha256(other).hexdigest()}"
+
+
+@pytest.mark.parametrize(
+    ("launcher", "error", "expected"),
+    [
+        ("1", build.DiscError("wrong disc"), True),
+        ("1", build.BuildError("disk full"), False),
+        (None, build.DiscError("wrong disc"), False),
+    ],
+)
+def test_prepare_asks_recomplauncher_for_another_disc_only_when_the_disc_is_wrong(
+    monkeypatch, capsys, launcher, error, expected
+):
+    calls = []
+    stub_prepare_stages(monkeypatch, calls)
+    monkeypatch.setattr(build, "retire_stale_dependency", lambda path, verify: None)
+    if launcher is None:
+        monkeypatch.delenv("RECOMPLAUNCHER", raising=False)
+    else:
+        monkeypatch.setenv("RECOMPLAUNCHER", launcher)
+
+    def extract(disc):
+        raise error
+
+    monkeypatch.setattr(build, "extract_disc", extract)
+    assert build.main(["prepare", "--disc", "F:/disc.iso"]) == 1
+    output = capsys.readouterr()
+    assert ("wrong-input game wrong disc" in output.out.splitlines()) is expected
+    assert output.err.strip().endswith(str(error))
+    assert "generate" not in calls
 
 
 def configure_generation(tmp_path, monkeypatch, failed=0):

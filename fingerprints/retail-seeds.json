@@ -13,5 +13,15 @@
     "start": "0x002F04E3",
     "observed": false,
     "note": "Adjacent floating-point dispatch target reached by direct jumps; it pops both inputs before returning one."
+  },
+  {
+    "start": "0x0001D8F0",
+    "observed": true,
+    "note": "Virtual-call thunk whose address is stored at 0x00015EAC. Players' logs show the first campaign mission calling it when reinforcements arrive. It follows a call that does not return and int3/nop padding, so discovery took it as the end of 0x0001D8D0."
+  },
+  {
+    "start": "0x0002E490",
+    "observed": false,
+    "note": "Method in the table at 0x003A4820. It begins with a function prologue in a gap that discovery left unclaimed; no run has been seen calling it."
   }
 ]

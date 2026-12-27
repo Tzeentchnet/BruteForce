@@ -6,12 +6,14 @@ from collections import deque
 from contextlib import contextmanager
 import hashlib
 import importlib.metadata
+import io
 import json
 import ntpath
 import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -39,10 +41,19 @@ CHUNK_SIZE = 1024 * 1024
 TITLE_ID = "4d53001e"
 # Earlier releases left saves in the framework's shared default folder.
 PREVIOUS_SAVE_FOLDER = "xboxrecomp"
+# extract-xiso and the tools built on it change this check in every .xbe when
+# they create or rewrite an image, so that it boots from other media.
+MEDIA_CHECK = bytes.fromhex("e8cafdffff85c07d")
+MEDIA_CHECK_PATCHED = bytes.fromhex("e8cafdffff85c0eb")
+XBE_REGIONS = {0x1: "North America", 0x2: "Japan", 0x4: "Europe and rest of world"}
 
 
 class BuildError(Exception):
     pass
+
+
+class DiscError(BuildError):
+    """The disc image itself is unusable, so another one has to be picked."""
 
 
 def load_json(path):
@@ -82,6 +93,38 @@ def verify_xbe(path, fingerprint):
     if actual != fingerprint["xbe_sha256"]:
         raise BuildError(f"Unsupported executable SHA-256: {actual} ({path})")
     return actual
+
+
+def supported_executable(data, fingerprint):
+    """Return the supported form of a disc's executable, or None.
+
+    An untouched disc and an image rebuilt by an ISO tool differ only in the
+    media check. The result always has the fingerprint's exact hash.
+    """
+    for candidate in (
+        data,
+        data.replace(MEDIA_CHECK, MEDIA_CHECK_PATCHED),
+        data.replace(MEDIA_CHECK_PATCHED, MEDIA_CHECK),
+    ):
+        if hashlib.sha256(candidate).hexdigest() == fingerprint["xbe_sha256"]:
+            return candidate
+    return None
+
+
+def describe_executable(data):
+    """Name an unsupported executable's region and version for the player."""
+    digest = hashlib.sha256(data).hexdigest()
+    try:
+        base, = struct.unpack_from("<I", data, 0x104)
+        certificate = struct.unpack_from("<I", data, 0x118)[0] - base
+        if data[:4] != b"XBEH" or certificate < 0:
+            raise ValueError("not an Xbox executable")
+        region, = struct.unpack_from("<I", data, certificate + 0xA0)
+        version, = struct.unpack_from("<I", data, certificate + 0xAC)
+    except (struct.error, ValueError):
+        return f"SHA-256 {digest}"
+    names = [name for flag, name in XBE_REGIONS.items() if region & flag]
+    return f"region {' and '.join(names) or hex(region)}, version {version}, SHA-256 {digest}"
 
 
 def is_reserved_name(name):
@@ -164,7 +207,7 @@ def extract_disc(image, destination=GAME_DIR):
     image = Path(image).resolve()
     destination = Path(destination)
     if not image.is_file():
-        raise BuildError(f"Disc image not found: {image}")
+        raise DiscError(f"Disc image not found: {image}")
 
     sys.path.insert(0, str(toolkit))
     from tools.xiso.xdvdfs import SECTOR, Xiso, XisoError
@@ -173,18 +216,31 @@ def extract_disc(image, destination=GAME_DIR):
         with Xiso(str(image)) as disc:
             executable = disc.find("default.xbe")
             if executable is None or executable.is_dir:
-                raise BuildError("Disc image has no root default.xbe")
-            if executable.size != fingerprint["xbe_size"]:
-                raise BuildError("Disc image contains an unsupported executable size")
-            if hashlib.sha256(disc.read(executable)).hexdigest() != fingerprint["xbe_sha256"]:
-                raise BuildError("Disc image contains an unsupported executable")
+                raise DiscError("Disc image has no root default.xbe")
+            original = disc.read(executable)
+            supported = supported_executable(original, fingerprint)
+            if supported is None:
+                raise DiscError(
+                    f"Disc image contains an unsupported executable ({describe_executable(original)}). "
+                    "Only the North American retail release, version 6, is supported"
+                )
+            if supported != original:
+                print("Converting the media check in the disc's executables to the supported form", flush=True)
             entries = validate_disc_paths(list(disc.walk()))
             destination.mkdir(parents=True, exist_ok=True)
             with image.open("rb") as source:
                 for index, (parts, entry) in enumerate(entries, 1):
+                    stream, offset = source, disc.base + entry.sector * SECTOR
+                    if parts[-1].casefold().endswith(".xbe"):
+                        # The same files result from either kind of image.
+                        main = len(parts) == 1 and parts[0].casefold() == "default.xbe"
+                        data = supported if main else disc.read(entry).replace(
+                            MEDIA_CHECK, MEDIA_CHECK_PATCHED
+                        )
+                        stream, offset = io.BytesIO(data), 0
                     copy_or_verify(
-                        source,
-                        disc.base + entry.sector * SECTOR,
+                        stream,
+                        offset,
                         entry.size,
                         destination.joinpath(*parts),
                         destination,
@@ -192,7 +248,7 @@ def extract_disc(image, destination=GAME_DIR):
                     if index % 50 == 0 or index == len(entries):
                         print(f"Extracted or verified {index}/{len(entries)} files", flush=True)
     except XisoError as exc:
-        raise BuildError(f"Cannot read Xbox disc image: {exc}") from exc
+        raise DiscError(f"Cannot read Xbox disc image: {exc}") from exc
     verify_xbe(destination / "default.xbe", fingerprint)
 
 
@@ -896,8 +952,14 @@ def prepare(disc=None, config="Release", parallel=4):
         setup_toolkit()
         setup_dependencies()
     if disc:
-        with heartbeat(0.15, "Checking and extracting your disc"):
-            extract_disc(disc)
+        try:
+            with heartbeat(0.15, "Checking and extracting your disc"):
+                extract_disc(disc)
+        except DiscError as exc:
+            if os.environ.get("RECOMPLAUNCHER") == "1":
+                # RecompLauncher then asks for the disc image again.
+                print(f"wrong-input game {exc}", flush=True)
+            raise
     else:
         report_progress(0.15, "Checking the game files kept from your disc")
         try:

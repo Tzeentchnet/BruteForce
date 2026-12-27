@@ -10,6 +10,74 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-26 crash when mission 1's reinforcements arrive
+
+**Players' logs plus static reading; the fix has not been played.** Three
+logs attached to issues #7 and #11 (releases up to `v0.1.5`) end with
+`[ICALL] No recompiled function for guest address 0x0001D8F0` and exit code
+`0xC0000409`. The players report it in the first campaign mission as
+reinforcements arrive.
+
+- `0x0001D8F0` is a virtual-call thunk, `mov eax,[ecx]; jmp [eax+0x6DC]`. Its
+  only reference is `mov eax,0x1D8F0` at `0x00015EAC`, which stores it in an
+  object for a later indirect call.
+- It follows `call 0x002FE573`, which throws and does not return, then
+  `int3` and three `nop`. Discovery had made `0x0001D8D0` an alias entry and
+  followed its code through that padding to `0x0001D900`, so the thunk had no
+  dispatch entry. The pass that accepts address-taken thunks skips any target
+  that an alias already claims.
+- `0x0002E490` was missed for a different reason. It begins with a prologue
+  and its address is in the method table at `0x003A4820`, but it follows a
+  switch's byte table and two `nop`, not a `ret`. No run has been seen calling
+  it. Discovery had instead taken `0x0002E64D`, inside it, as an entry, from
+  a matching number in a data table at `0x0038995C`.
+
+Both are now in [retail-seeds.json](../fingerprints/retail-seeds.json). In a
+trial generation with both seeds (not kept), compared with
+`20261215-202859-dc0ced82`, the two functions are added, the false
+`0x0002E64D` is gone, and only the bodies of `0x0001D8CA` and `0x0001D8D0`
+change (they now end in the thunk instead of a copy of it). The thunk's code
+matches its neighbour `0x0001D900` apart from the table offset. A sweep of
+the executable for other stored code addresses without an entry found no
+further function that needs a seed; it cannot rule out addresses computed at
+run time. A Release build of that generation ran one 30-second headless,
+audio-off boot until its watchdog stopped it, with no missing-function
+message. That boot does not reach the mission.
+
+The second log in issue #11 is a different problem: a freeze at a tutorial
+prompt. Flips stop at 33,376 and the pushbuffer count stays at 208,854, while
+vblank interrupts and about 2,400 kernel calls per second continue.
+Visibility was synchronous. The log shows no failed file read or ended thread
+near the stop, so the cause is unknown.
+
+## 2026-12-26 two forms of the retail executable
+
+**Static check of the local executable, plus one extraction run.** The
+supported `default.xbe` is not the file on an untouched disc. Of its 30
+stored section digests, only `.text` does not match its data. Changing the
+byte at file offset `0x2E8257` from `0xEB` back to `0x7D` makes all 30 match
+and gives SHA-256
+`b6ea5d4dd6500ae86c3f5e3e4618bc9b1e3facddcb483170dfee7a787087c721`.
+[extract-xiso](https://github.com/XboxDev/extract-xiso) makes exactly this
+change (`E8 CA FD FF FF 85 C0 7D` to `... EB`, its media check patch) in
+every `.xbe` when it creates or rewrites an image, by default. The local disc
+fits that: six of its seven executables contain the patched sequence once and
+have exactly one bad section digest, which restoring the byte corrects.
+`Mech\Mech.xbe` does not contain the sequence and has no bad digest.
+
+Releases up to `v0.1.5` therefore reject an untouched North American image as
+unsupported, which can explain issues #3 and #6. The
+European executable has the same size, so those reports could also be a
+European disc; the old message did not say. The digests show that the restored
+file is the signed original, but its hash has not been compared with a
+player's untouched image.
+
+`build.py` now accepts either form and writes every `.xbe` in the patched
+one, so addresses, seeds and existing installs are unchanged. Checked with the
+local image and a copy of it with the byte restored in all six executables:
+each extracted all 685 files over the other's without a difference, in both
+orders.
+
 ## 2026-12-15 review of an independent Brute Force loader
 
 **Source review plus static generated-code reading; no retail run.** The
@@ -2961,7 +3029,9 @@ promoted into a performance claim.
 - The supported `default.xbe` has title ID `0x4D53001E`, entry point
   `0x002F5D1F`, size 4,366,336 bytes, and SHA-256
   `25b1389b9593f280f1ab0382a776a050977ccb1e4b90611c59e2938286292e16`.
-  This identifies that executable, not the whole disc or its assets.
+  This identifies that executable, not the whole disc or its assets. It is
+  the [patched form](#2026-12-26-two-forms-of-the-retail-executable) of the
+  retail file.
 - The XBE parser reports XDK 5233 and named `DSOUND`, `XONLINE`, `XNET`,
   `D3D`, `XPP`, and `BINK` sections. These names show linked code sections,
   not that their host-side equivalents already work.

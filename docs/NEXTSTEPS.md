@@ -681,6 +681,24 @@ Stereo remains the acceptance target.
 
 ## D. Remaining pipeline and compatibility work
 
+From the 2026-12-26 review of the open issues:
+
+- **Reinforcement crash (#7, #11).** The missing function is seeded
+  ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)). Remaining: play
+  the first mission past the reinforcements, locally or through a player.
+- **Untouched disc images (#6).** Both executable forms are accepted.
+  Remaining: confirm the untouched SHA-256 with a player's own image.
+- **Tutorial freeze (#11).** Flips stop while interrupts and kernel calls
+  continue ([FINDINGS](FINDINGS.md#2026-12-26-crash-when-mission-1s-reinforcements-arrive)).
+  Next: a diagnostic that logs each guest thread's state when flips stop for
+  several seconds, then a new log from the player.
+- **Black screen with asynchronous visibility (#8).** Synchronous fixed it
+  for the player. Next: ask for a log and the GPU model.
+- **Depth-of-field blur (#9).** Compare with a console capture before
+  changing it; the player asks for a way to turn it off.
+- **Character waist-deep in a hillside (#10).** Needs the level and place, to
+  tell a port defect from the original game's behaviour.
+
 Checks from the 2026-12-15 review of an independent loader for the same
 executable ([FINDINGS](FINDINGS.md#other-findings-from-the-review)); each
 is their observation until checked here:

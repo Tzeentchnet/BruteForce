@@ -798,8 +798,8 @@ long-session acceptance remain open.
   2026-11-28. There is no `v0.1.1` release: that tag was pushed by mistake on
   the commit before the fix, and its release was left as an unpublished draft. The same change listed `recomplauncher.json` under `launchers`
   in the recomp.fyi `.recomp.json`.
-- A player reported two setup failures, both addressed on 2026-12-26 (not yet
-  in a release).
+- A player reported two setup failures, both addressed on 2026-12-26 and
+  shipped in release `v0.1.6`.
   - With Python 3.15.3, disc extraction stopped with `AttributeError:
     'PureWindowsPath' object has no attribute 'is_reserved'`. Python 3.15
     removed that method, and the disc file-name check used it. The check now
@@ -870,6 +870,14 @@ long-session acceptance remain open.
   again. The release updates the `.recomp.json` notes and tags.
   Both JSON files validate against their published schemas (recomp.fyi v1
   and recomplauncher.com).
+- Release `v0.1.6` (tagged 2026-12-26) stays on xboxrecomp v0.19.0. It
+  carries the Python 3.15 and setup-log fixes, the experimental Vulkan choice
+  in both launchers (settings version 7), the FSR 1 upscaling choice (patch
+  0059), the DPI-aware window (patch 0060), the I/O worker fix (patch 0061),
+  and, with the experimental stencil alias, the missing-character and
+  frame-rate fixes. The open crash and black-screen reports made against
+  `v0.1.5` are not known to be fixed by it. `recomplauncher.json` validates
+  against its published schema.
 - Settings version 6 (release `v0.1.5`) moves a saved 480p, the old default,
   to 4K once, unless the 480p-only depth or stencil aliases are on. The
   launcher writes the upgraded file back, because RecompLauncher edits the

@@ -171,7 +171,9 @@ This is an experimental Windows release for the North American retail game:
   README; releases are source zips because the game is built on the player's
   PC. Settings, saves, caches and logs share one
   [data folder](USER_GUIDE.md#data-folder). Releases carry the manifest; the
-  current one is `v0.1.5` (2026-12-12), which adds the language setting,
+  current one is `v0.1.6` (tagged 2026-12-26), which fixes setup on Python
+  3.15 and adds the experimental Vulkan renderer choice, FSR 1 upscaling and
+  a DPI-aware window. `v0.1.5` (2026-12-12) added the language setting,
   key and controller remapping with game-action names, mouse aim, the D3D11
   glow and CPU briefing fixes, and the 4K and mipmap defaults, on
   xboxrecomp v0.19.0. `v0.1.4` was never published, and its draft is deleted;
@@ -183,8 +185,7 @@ This is an experimental Windows release for the North American retail game:
   the tutorial's world scenes; its release version is not recorded in the
   log. The project is not in RecompLauncher's catalog.
 - Setup with Python 3.15 fails in every release up to `v0.1.5`: disc
-  extraction stops with an `is_reserved` error. This is fixed in the source
-  tree (2026-12-26) but not yet released; until then, use Python 3.10 to 3.14.
+  extraction stops with an `is_reserved` error. `v0.1.6` fixes this, and
   RecompLauncher's setup command has completed on Python 3.15.3 with the fix.
   The same change names missing build tools before a build starts, starts CMake
   from a batch shim, and records why a build stage failed in its log

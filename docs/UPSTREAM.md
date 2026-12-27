@@ -4052,6 +4052,25 @@ it does not defer a frame until the title releases `VOICE_LOCK`.
   function-discovery improvement can recover analogous code without
   misclassifying mixed code/data. A synthetic reproducer and negative cases
   are needed before proposing an upstream change.
+  - *More evidence (2026-12-26):* two more entries needed title seeds, each
+    with a specific gap. `0x0001D8F0` is an address-taken virtual-call thunk
+    after a non-returning call, `int3` and `nop`. `_pass_imm_ref_targets`
+    skips targets in `claimed`, and `claimed` includes
+    everything an alias entry reaches, here through the padding into the
+    thunk. Players' runs crashed on the missing entry. `0x0002E490` is a
+    method named by a pointer table, with a prologue, after a switch's byte
+    table and `nop` padding; the padding sweep from
+    [#239](https://github.com/sp00nznet/xboxrecomp/pull/239) starts only at a
+    `ret`.
+  - *Possible change:* stop an alias's claim at `int3` or padding that
+    follows a call when a 16-byte-aligned, address-taken target begins right
+    after it, and start the padding sweep after switch data too.
+  - *Overlap (title search of all PRs, 2026-12-26):* #239 and
+    [#234](https://github.com/sp00nznet/xboxrecomp/pull/234) touch the same
+    passes;
+    [#207](https://github.com/sp00nznet/xboxrecomp/pull/207) covers direct
+    targets only. None covers these two cases.
+  - *Status:* local seeds only; no framework patch or fixture written.
 - **Correct the unimplemented-instruction report.** Merged
   [#299](https://github.com/sp00nznet/xboxrecomp/pull/299) now describes the
   generated `RECOMP_UNIMPL(text, va)` runtime calls accurately.

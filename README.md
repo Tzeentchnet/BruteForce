@@ -20,12 +20,13 @@ release for the original Xbox**.
 | Title ID | `4D53001E` |
 | Region | North America |
 | Executable version | 6, certificate dated 2003-05-09 |
-| `default.xbe` | 4,366,336 bytes, SHA-256 `25b1389b9593f280f1ab0382a776a050977ccb1e4b90611c59e2938286292e16` |
+| `default.xbe` | 4,366,336 bytes, SHA-256 `b6ea5d4dd6500ae86c3f5e3e4618bc9b1e3facddcb483170dfee7a787087c721` on an untouched disc, or `25b1389b9593f280f1ab0382a776a050977ccb1e4b90611c59e2938286292e16` in an image rebuilt by a tool that patches the media check |
 | Disc image | XDVDFS/XISO, or a full disc dump (Redump layout) |
 
-The build checks `default.xbe` against this fingerprint, recorded in
-[`fingerprints/retail.json`](fingerprints/retail.json), and rejects any other
-executable. European (PAL) and Japanese releases, other revisions, demo discs
+The build accepts both forms, which differ in one byte, and writes the second,
+recorded in [`fingerprints/retail.json`](fingerprints/retail.json). It rejects
+any other executable and shows the region, version and SHA-256 it found.
+European (PAL) and Japanese releases, other revisions, demo discs
 and modified executables are not supported.
 
 > [!NOTE]

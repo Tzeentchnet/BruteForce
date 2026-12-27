@@ -59,7 +59,10 @@ SDK is required. It refuses to overwrite a different or modified framework
 checkout or accept mismatched Vulkan dependencies; preserve and move an older
 checkout before rerunning setup for the current patch set. `extract`
 verifies the executable before extraction and compares existing files byte-for-byte instead
-of overwriting them. `generate` analyzes all executable sections, recovers
+of overwriting them. Both an untouched disc image and one rebuilt by an ISO
+tool that patches the media check in its executables are accepted; `extract`
+always writes the patched form and says so when it converts them. For any
+other `default.xbe` it stops with the region, version and SHA-256 it found. `generate` analyzes all executable sections, recovers
 ABIs, includes the observed function entries in `fingerprints\retail-seeds.json`,
 and writes each run to a fresh directory. It records logs and a manifest under
 `analysis\runs`; generated code is kept under `generated`. `build` uses the
@@ -453,7 +456,10 @@ Both launcher steps run `Brute Force.cmd` with arguments. Without arguments,
   dependencies, extracts or verifies the disc, regenerates only when the
   latest generation no longer matches, and builds Release. It prints
   `progress <fraction> <text>` lines, repeating one every five minutes during
-  long stages, and ends a failure with one line naming what to fix. Without
+  long stages, and ends a failure with one line naming what to fix. When
+  `RECOMPLAUNCHER=1` and the disc image is missing, unreadable or the wrong
+  version, it also prints `wrong-input game <reason>`, which makes the
+  launcher ask for the image again. Without
   `--game` it reuses the verified files in `game\disc`, so a later release can
   be rebuilt without the disc. The same step is available as
   `python tools\build.py prepare [--disc <image>]`. When `RECOMPLAUNCHER=1`,

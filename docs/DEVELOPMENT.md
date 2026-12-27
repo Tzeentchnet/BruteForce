@@ -33,6 +33,14 @@ python -m pytest -q tests\test_build.py tests\test_launcher.py `
   -k "prepare or build_tools or visual_studio or stale or heartbeat or headless or recomplauncher or requested_log or data_folder or settings_follow"
 ```
 
+The disc check (untouched and patched executables, the description of an
+unsupported one, and the launcher's request for another image) has its own
+selection:
+
+```powershell
+python -m pytest -q tests\test_build.py -k "extract or executable or another_disc"
+```
+
 The launcher's Vulkan choice (option mapping, per-renderer availability and
 reasons, the `hardware_renderer` migration and the startup-failure report)
 has its own selection:

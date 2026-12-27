@@ -190,6 +190,16 @@ This is an experimental Windows release for the North American retail game:
   The same change names missing build tools before a build starts, starts CMake
   from a batch shim, and records why a build stage failed in its log
   ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)).
+- `v0.1.6` also fixes two reported problems. The crash when reinforcements arrive in the first mission
+  (issues #7 and #11) came from a missing function, which the build now
+  includes; nobody has played that scene with the fix yet. Setup also
+  rejected untouched North American disc images as unsupported and accepted
+  only images rebuilt by an ISO tool; it now accepts both, which may resolve
+  issue #6 ([FINDINGS](FINDINGS.md#2026-12-26-crash-when-mission-1s-reinforcements-arrive)).
+- Reported and still open: a freeze at a tutorial prompt (#11), a black
+  screen that Synchronous visibility avoids (#8), heavy depth-of-field blur
+  (#9), and a character standing waist-deep in a hillside (#10). None has a
+  known cause.
 - The pinned framework is now xboxrecomp v0.19.0 (rebased 2026-12-11). Its
   clean patch replay, framework tests, synthetic fixtures and regeneration
   pass. Discovery matches the v0.18 generation exactly. Bounded one-core,

@@ -119,6 +119,14 @@ code, saves, screenshots, captures, profiles, or runtime logs. The repository
 documents fingerprints and structural observations without including game
 content.
 
+## Thanks to our contributors
+
+Thank you to everyone who has improved the project with a pull request:
+
+- [@SolberLight](https://github.com/SolberLight): support for the European
+  (PAL) release and Visual Studio 2026, and the fix for ground drawn in the
+  fog colour ([#13](https://github.com/Tzeentchnet/BruteForce/pull/13)).
+
 ## Acknowledgements
 
 This project owes a great deal to the

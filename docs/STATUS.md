@@ -182,6 +182,13 @@ This is an experimental Windows release for the North American retail game:
   log shows a RecompLauncher-installed game started with Play and running into
   the tutorial's world scenes; its release version is not recorded in the
   log. The project is not in RecompLauncher's catalog.
+- Setup with Python 3.15 fails in every release up to `v0.1.5`: disc
+  extraction stops with an `is_reserved` error. This is fixed in the source
+  tree (2026-12-26) but not yet released; until then, use Python 3.10 to 3.14.
+  RecompLauncher's setup command has completed on Python 3.15.3 with the fix.
+  The same change names missing build tools before a build starts, starts CMake
+  from a batch shim, and records why a build stage failed in its log
+  ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)).
 - The pinned framework is now xboxrecomp v0.19.0 (rebased 2026-12-11). Its
   clean patch replay, framework tests, synthetic fixtures and regeneration
   pass. Discovery matches the v0.18 generation exactly. Bounded one-core,

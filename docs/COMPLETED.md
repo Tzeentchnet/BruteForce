@@ -798,6 +798,39 @@ long-session acceptance remain open.
   2026-11-28. There is no `v0.1.1` release: that tag was pushed by mistake on
   the commit before the fix, and its release was left as an unpublished draft. The same change listed `recomplauncher.json` under `launchers`
   in the recomp.fyi `.recomp.json`.
+- A player reported two setup failures, both addressed on 2026-12-26 (not yet
+  in a release).
+  - With Python 3.15.3, disc extraction stopped with `AttributeError:
+    'PureWindowsPath' object has no attribute 'is_reserved'`. Python 3.15
+    removed that method, and the disc file-name check used it. The check now
+    uses `ntpath.isreserved()`, added in Python 3.13, and falls back to the old
+    method on earlier versions. Reproduced on Python 3.15.3, where four
+    `test_build.py` tests failed and now pass.
+  - With another Python, no executable was built. The player's configure log
+    held only its header, and gave no reason. It does show that their disc
+    image had passed its check and that code generation had succeeded. Two
+    cases reproduce that log exactly, because the error went only to the
+    console: CMake missing from PATH when running `build.py all` or
+    `build.py build`, and CMake on PATH as a batch shim (`cmake.bat`), which
+    `prepare` accepted but could not start. Which one the player had is not
+    known. `all` and `build` now check for the build tools first, as `prepare`
+    already did; stages start such shims, preferring an `.exe` when there is
+    one; and a failed stage writes its exit code, or why it could not start,
+    to its log. The missing-tool message now also says to reopen the launcher,
+    which keeps the PATH it was started with.
+  - RecompLauncher's setup command was run on a release-style copy of the
+    source, with the retail disc image, Python 3.15.3, and CMake reachable only
+    through a batch shim. It downloaded the pinned dependencies, extracted 685
+    files, generated 94 files byte-identical to generation
+    `20261215-202859-dc0ced82` (made with 3.12.10), built Release, and left
+    both files that `recomplauncher.json` lists as done, in 295 seconds.
+    RecompLauncher itself was not used, and the built game was not started.
+    CMake chose an installed Python 3.13 for its helper scripts; run separately
+    on 3.15.3, the dependency check passed and the two header generators wrote
+    identical files.
+    The launcher window opens on 3.15.3 (Tk 9.0.5) with its controls table
+    working. `test_controls_tab_moves_keys_and_saves_them` still fails there,
+    because its hidden window is not laid out the same way under Tk 9.
 - Settings, saves, caches and the headless play log were moved into one
   [data folder](USER_GUIDE.md#data-folder) on 2026-11-26:
   `%LOCALAPPDATA%\BruteForce`, `BRUTEFORCE_DATA`, or RecompLauncher's

@@ -10,7 +10,8 @@ the shortest supported build-and-run path, start with the
   for the extracted disc, generated C, and build. Explicit Vulkan testing
   requires a Vulkan 1.3-capable driver; the default D3D11 path does not.
 - Python 3.10 or later with Tkinter for the launcher, Git, CMake 3.20 or later, and Visual Studio 2022
-  17.5 or later Build Tools with the C++ workload and Windows SDK. The MSVC
+  17.5 or later Build Tools with the C++ workload and Windows SDK. Git and
+  CMake must be on `PATH`; open a new terminal after installing them. The MSVC
   build enables its experimental C11 atomics support for the guest memory
   fence.
 - A local XDVDFS/XISO image of the supported game. The build downloads only
@@ -40,6 +41,13 @@ python tools\build.py generate
 python tools\build.py build --config Release --parallel 4
 python tools\build.py run --config Release --experimental-tutorial
 ```
+
+`all` and `build` first check for Git, CMake and Visual Studio, and `all` also
+for the Python packages. If something is missing, they stop before doing any
+work and name it. If a build stage fails, its log ends with an `Exit code`
+line, or with a `Could not start` line when its program could not be started.
+A log with neither line and no output means the stage was still running or was
+interrupted.
 
 To build the game and selected native fixtures in one build, repeat
 `--extra-target`, for example `--extra-target bruteforce_d3d11_test
@@ -434,8 +442,8 @@ Visual Studio 2022 Build Tools before setting the game up.
 on PATH, then the `py` launcher, so a python.org install works without "Add
 python.exe to PATH". The Microsoft Store's `python.exe` alias is skipped. If
 neither is found, setup fails with exit code 9009. Close and reopen
-RecompLauncher after installing Python so that it sees the new install, then
-set the game up again.
+RecompLauncher after installing Python, Git or CMake so that it sees the new
+install, then set the game up again.
 
 Both launcher steps run `Brute Force.cmd` with arguments. Without arguments,
 `Brute Force.cmd` still opens the launcher window described above.

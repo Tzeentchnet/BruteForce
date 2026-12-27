@@ -47,7 +47,8 @@ framework details.
 You need 64-bit Windows 10 or 11, a Direct3D 11-capable GPU, Python 3.10 or
 later with Tkinter, Git, CMake 3.20 or later, Visual Studio 2022 Build Tools
 17.5 or later with the C++ workload and Windows SDK, and an XDVDFS/XISO image
-made from the supported retail disc. Explicit Vulkan testing additionally
+made from the supported retail disc. Git and CMake must be on `PATH`; open a
+new terminal after installing them. Explicit Vulkan testing additionally
 requires a Vulkan 1.3-capable driver. The build downloads pinned Vulkan
 headers and DXC; no Vulkan SDK installation is required. See the
 [user guide](docs/USER_GUIDE.md#requirements-and-build-workflow) for the full
@@ -73,8 +74,9 @@ regenerated.
 
 Releases include a [`recomplauncher.json`](recomplauncher.json) for
 [RecompLauncher](https://recomplauncher.com). Install the same build tools
-first; the launcher then asks for your disc image, builds the game on your PC
-in the background, and offers the launcher settings on the game's page. See
+first, and close and reopen RecompLauncher if it was running; the launcher
+then asks for your disc image, builds the game on your PC in the background,
+and offers the launcher settings on the game's page. See
 the [user guide](docs/USER_GUIDE.md#recomplauncher).
 
 Launcher settings, keyboard controls, rebuilding, diagnostics, benchmarking,

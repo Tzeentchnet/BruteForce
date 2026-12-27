@@ -237,7 +237,7 @@ vertices or indices.
 ## Reproduce the archive inventory
 
 After extracting an owned disc with the project's
-[build workflow](./USER_GUIDE.md#requirements-and-build-workflow), run this
+[build workflow](./USER_GUIDE.md#manual-setup), run this
 from the project root.
 It reads archive metadata without extracting or writing members:
 
@@ -256,9 +256,10 @@ for name in ("common.tgz", "e01.tgz", "m01_a.tgz", "splash_screen.tgz"):
 '@ | python -
 ```
 
-Use the local runtime diagnostic described in the README to reproduce the
-`D:` and `Z:` observations. Its logs and any read-byte traces can contain
-game-derived data and should stay local.
+Use the local runtime diagnostic described in the
+[user guide](./USER_GUIDE.md#build-and-run) to reproduce the `D:` and `Z:`
+observations. Its logs and any read-byte traces can contain game-derived data
+and should stay local.
 
 ## Future Blender importer
 

@@ -1,16 +1,50 @@
 # Brute Force user guide
 
-Detailed launcher, runtime, diagnostic, and benchmarking instructions. For
-the shortest supported build-and-run path, start with the
+Manual setup, and detailed launcher, runtime, diagnostic, and benchmarking
+instructions. To set the game up with RecompLauncher, start with the
 [project README](../README.md).
 
-## Requirements and build workflow
+## Supported game versions
+
+Two retail executables are supported: the **North American (USA)** release,
+which the project was developed and tested on, and the **European (PAL)**
+release, whose executable has the same code layout.
+
+| | North America | Europe |
+| --- | --- | --- |
+| Title | Brute Force (USA), En/Fr/De/Es/It disc | Brute Force (Europe) (En,Fr,De,Es,It) |
+| Title ID | `4D53001E` | `4D53001E` |
+| Executable version | 6, certificate dated 2003-05-09 | 7, certificate dated 2003-05-08 |
+| `default.xbe` size | 4,366,336 bytes | 4,366,336 bytes |
+| `default.xbe` SHA-256 | `b6ea5d4dd6500ae86c3f5e3e4618bc9b1e3facddcb483170dfee7a787087c721` on an untouched disc, or `25b1389b9593f280f1ab0382a776a050977ccb1e4b90611c59e2938286292e16` in an image rebuilt by a tool that patches the media check | `2575d4ab2b229f81d11a159e020345c31c728d9cab83c9be9a185785b76b26e6` |
+| Fingerprint | [`fingerprints/retail.json`](../fingerprints/retail.json) | [`fingerprints/retail-pal.json`](../fingerprints/retail-pal.json) |
+| Disc image | XDVDFS/XISO, or a full disc dump (Redump layout) | same |
+
+Extraction checks `default.xbe` against these fingerprints. An untouched disc
+and an image rebuilt by an ISO tool differ in one byte of `default.xbe`; both
+are accepted, and `game\disc` gets the form in the fingerprint file. Any
+other executable is rejected, with the region, version and SHA-256 found.
+
+The European executable is accepted because every title-specific hook site was
+checked against it ([findings](FINDINGS.md#european-pal-executable)). The
+emulated console is still an NTSC, 60 Hz, North American one. Japanese
+releases, other revisions, demo discs and modified executables are not
+supported.
+
+## Manual setup
+
+This builds and runs the game without RecompLauncher, from a clone of the
+repository or an extracted release.
+
+### Requirements
 
 - 64-bit Windows 10 or 11, a Direct3D 11-capable GPU, and sufficient disk space
   for the extracted disc, generated C, and build. Explicit Vulkan testing
   requires a Vulkan 1.3-capable driver; the default D3D11 path does not.
-- Python 3.10 or later with Tkinter for the launcher, Git, CMake 3.20 or later, and Visual Studio 2022
-  17.5 or later (or Visual Studio 2026) Build Tools with the C++ workload and Windows SDK.
+- Python 3.10 or later with Tkinter for the launcher, Git, CMake 3.20 or
+  later, and Visual Studio 2022 17.5 or later (or Visual Studio 2026) Build
+  Tools with the C++ workload and Windows SDK. When CMake is not on `PATH`,
+  the build uses the copy bundled with Visual Studio.
   Visual Studio 2026 needs CMake 4.2 or later; when the CMake on PATH is older,
   the build uses an installed Visual Studio 2022 or a suitable CMake bundled
   with Visual Studio. An existing build folder keeps its Visual Studio version.
@@ -25,19 +59,27 @@ the shortest supported build-and-run path, start with the
   or delete `game\disc`; extraction stops before copying when it holds the
   other release's executable.
 
-The repository pins xboxrecomp v0.18.0. Its framework stack has synthetic
+The repository pins xboxrecomp v0.19.0. Its framework stack has synthetic
 coverage, and the North American retail game has been regenerated and reached
 the Basic Controls state in bounded one-core, audio-on CPU and D3D11 smokes.
-Those two legacy-readiness runs are bring-up evidence only; they do not
-establish full-game correctness, listening quality, or performance.
+Those runs are bring-up evidence only; they do not establish full-game
+correctness, listening quality, or performance.
 
-From the project directory:
+### Build and run
+
+Open PowerShell in the repository root:
 
 ```powershell
 python -m pip install -r tools\requirements.txt
 python tools\build.py all --disc "F:\path\to\your\Brute Force.xiso.iso"
 & ".\Brute Force.cmd"
 ```
+
+`all` downloads the pinned public framework and Vulkan build dependencies,
+verifies and extracts the disc, generates the recompiled sources, and builds a
+Release executable. `Brute Force.cmd` opens the [launcher](#launcher). Disc
+contents, generated sources, logs, saves, and build products stay local and
+are excluded from Git.
 
 The equivalent individual steps are:
 
@@ -68,8 +110,9 @@ checkout before rerunning setup for the current patch set. `extract`
 verifies the executable before extraction and compares existing files byte-for-byte instead
 of overwriting them. Both an untouched disc image and one rebuilt by an ISO
 tool that patches the media check in its executables are accepted; `extract`
-always writes the patched form and says so when it converts them. For any
-other `default.xbe` it stops with the region, version and SHA-256 it found. `generate` analyzes all executable sections, recovers
+always writes the form the fingerprint records and says so when it converts
+them. For any other `default.xbe` it stops with the region, version and
+SHA-256 it found. `generate` analyzes all executable sections, recovers
 ABIs, includes the observed function entries in `fingerprints\retail-seeds.json`,
 and writes each run to a fresh directory. It records logs and a manifest under
 `analysis\runs`; generated code is kept under `generated`. `build` uses the
@@ -444,9 +487,10 @@ is not plain ASCII, the partition images and cache drives are kept in
 [RecompLauncher](https://recomplauncher.com) set the game up and start it.
 Releases are source zips: they contain no game files or prebuilt executable,
 so setup builds the game on the player's PC from their own disc. The
-[build requirements](#requirements-and-build-workflow) apply unchanged:
-install Python with the packages in `tools\requirements.txt`, Git, CMake and
-Visual Studio 2022 Build Tools before setting the game up.
+[README](../README.md#set-up-with-recomplauncher) has the steps for players;
+this section describes how it works. The [build requirements](#requirements)
+apply unchanged, except that setup needs only the `capstone` package from
+`tools\requirements.txt`; `pytest` is for the tests.
 
 `Brute Force.cmd` uses the first Python 3.10 or later it can run: `python.exe`
 on PATH, then the `py` launcher, so a python.org install works without "Add
@@ -1754,7 +1798,7 @@ explicitly deferred and should not be scheduled as current work. If it is
 resumed after a new project decision, collect a separate baseline/variant pair
 for each experiment (example: PFB only). The Release build must include debug
 symbols for the complete caller-attribution gate; see the
-[symbolized-build instructions](#requirements-and-build-workflow).
+[symbolized-build instructions](#build-and-run).
 
 ```powershell
 python tools\bench.py --performance --scene movement --readiness manual `

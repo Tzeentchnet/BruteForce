@@ -15,7 +15,8 @@ the shortest supported build-and-run path, start with the
   the build uses an installed Visual Studio 2022 or a suitable CMake bundled
   with Visual Studio. An existing build folder keeps its Visual Studio version.
   If that version is no longer installed, delete `CMakeCache.txt` and
-  `CMakeFiles` from the folder and build again. The MSVC
+  `CMakeFiles` from the folder and build again. Git must be on `PATH`; open a
+  new terminal after installing Git or CMake. The MSVC
   build enables its experimental C11 atomics support for the guest memory
   fence.
 - A local XDVDFS/XISO image of the supported game. The build downloads only
@@ -48,6 +49,13 @@ python tools\build.py build --config Release --parallel 4
 python tools\build.py run --config Release --experimental-tutorial
 ```
 
+`all` and `build` first check for Git, CMake and Visual Studio, and `all` also
+for the Python packages. If something is missing, they stop before doing any
+work and name it. If a build stage fails, its log ends with an `Exit code`
+line, or with a `Could not start` line when its program could not be started.
+A log with neither line and no output means the stage was still running or was
+interrupted.
+
 To build the game and selected native fixtures in one build, repeat
 `--extra-target`, for example `--extra-target bruteforce_d3d11_test
 --extra-target bruteforce_gpu_shared_present_test`.
@@ -58,7 +66,10 @@ SDK is required. It refuses to overwrite a different or modified framework
 checkout or accept mismatched Vulkan dependencies; preserve and move an older
 checkout before rerunning setup for the current patch set. `extract`
 verifies the executable before extraction and compares existing files byte-for-byte instead
-of overwriting them. `generate` analyzes all executable sections, recovers
+of overwriting them. Both an untouched disc image and one rebuilt by an ISO
+tool that patches the media check in its executables are accepted; `extract`
+always writes the patched form and says so when it converts them. For any
+other `default.xbe` it stops with the region, version and SHA-256 it found. `generate` analyzes all executable sections, recovers
 ABIs, includes the observed function entries in `fingerprints\retail-seeds.json`,
 and writes each run to a fresh directory. It records logs and a manifest under
 `analysis\runs`; generated code is kept under `generated`. `build` uses the
@@ -276,7 +287,13 @@ are on, which need 480p. The launcher writes the upgraded file back
 (settings version 7), so this happens once and a later choice of 480p is
 kept, also when RecompLauncher edits the file. Graphical
 `build.py` runs also default to D3D11 unless `RECOMP_GPU` explicitly selects
-another path. The individual GPU paths have the limitations below.
+another path, and since 2026-12-16 they use the launcher's default graphics
+settings: render scale 4.5 (`RECOMP_GPU_SCALE`, left native when a depth or
+stencil alias is set to `1`), asynchronous visibility (`RECOMP_GPU_ZPASS`),
+HUD-safe near-zero clipping (`RECOMP_PROGRAM_NEAR_ZERO`) and mipmaps
+(`RECOMP_GPU_MIPS`), with both aliases off. A variable that is already set
+wins. `build.py run` does not read the launcher's `settings.json`, and
+`bench.py` keeps its own native defaults. The individual GPU paths have the limitations below.
 The planned Vulkan-first default and D3D12 startup fallback are design work
 only; Direct3D 11 stays the default and nothing falls back automatically.
 
@@ -435,8 +452,8 @@ Visual Studio 2022 Build Tools before setting the game up.
 on PATH, then the `py` launcher, so a python.org install works without "Add
 python.exe to PATH". The Microsoft Store's `python.exe` alias is skipped. If
 neither is found, setup fails with exit code 9009. Close and reopen
-RecompLauncher after installing Python so that it sees the new install, then
-set the game up again.
+RecompLauncher after installing Python, Git or CMake so that it sees the new
+install, then set the game up again.
 
 Both launcher steps run `Brute Force.cmd` with arguments. Without arguments,
 `Brute Force.cmd` still opens the launcher window described above.
@@ -446,7 +463,10 @@ Both launcher steps run `Brute Force.cmd` with arguments. Without arguments,
   dependencies, extracts or verifies the disc, regenerates only when the
   latest generation no longer matches, and builds Release. It prints
   `progress <fraction> <text>` lines, repeating one every five minutes during
-  long stages, and ends a failure with one line naming what to fix. Without
+  long stages, and ends a failure with one line naming what to fix. When
+  `RECOMPLAUNCHER=1` and the disc image is missing, unreadable or the wrong
+  version, it also prints `wrong-input game <reason>`, which makes the
+  launcher ask for the image again. Without
   `--game` it reuses the verified files in `game\disc`, so a later release can
   be rebuilt without the disc. The same step is available as
   `python tools\build.py prepare [--disc <image>]`. When `RECOMPLAUNCHER=1`,
@@ -1225,8 +1245,12 @@ active render scale. With this option on but packed-stencil aliasing off,
 a `0x41` texture over tracked depth is rejected rather than reading
 potentially stale guest bytes; with both options off, legacy behavior remains.
 
-`RECOMP_GPU_STENCIL_ALIAS=1` separately enables experimental packed D24S8
-sampling when a `0x41`, `0x12` or `0x1E` texture exactly aliases a tracked
+`RECOMP_GPU_STENCIL_ALIAS=1` enables experimental packed D24S8
+sampling, and with it the `LIN_D24S8` depth-texture sampling above unless
+`RECOMP_GPU_DEPTH_TEXTURE=0` is set explicitly (the launcher sends `1` for
+both when the alias is chosen). Without depth sampling, a shadow map read
+over tracked depth is rejected and the characters it lights are not drawn.
+It applies when a `0x41`, `0x12` or `0x1E` texture exactly aliases a tracked
 GPU depth surface. The GPU rebuilds, in a filterable texture, the channels
 the texture decoder would read from the guest's depth/stencil word. For
 `0x41` that is R = depth high, G = mid, B = low and A = stencil. For `0x12`
@@ -1246,6 +1270,19 @@ not sun-facing gameplay or complete original-hardware fidelity. This option
 cannot be combined with an active render scale. The retained scale-two
 synthetic experiment is not a supported mode: in a later 4.5x retail spawn
 comparison the player was absent with the alias on and visible with it off.
+At native 640x480 in M01_b (2026-12-16), the alias removed the overbright
+lighting but no characters drew and the game ran at about 7 fps; see
+[FINDINGS](FINDINGS.md#2026-12-15-campaign-saves-and-level-records). A
+texture rejected for overlapping tracked depth is logged with its format,
+address and size and the depth surface it hit (the first 32), and with either
+alias option on a `[GPU-DEPTH]` line every 10 seconds gives the number and
+time of depth-overlap checks and the rejections by format.
+
+With either alias option on, the renderer checks a depth surface's guest
+bytes before using it, to catch game CPU writes. By default it checks each
+surface once per pass of the NV2A thread, which is where such writes become
+visible. `RECOMP_GPU_DEPTH_PROBE=draw` checks on every use instead, as
+before 2026-12-16; it is much slower in play (about 7 fps in M01_b).
 
 Neither alias switch establishes a synchronized guest-write/read contract.
 Same-value writes, concurrent writes after a check, unregistered

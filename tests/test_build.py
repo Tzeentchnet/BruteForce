@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -102,6 +103,16 @@ def test_disc_paths_reject_unsafe_names(name):
         build.validate_disc_paths([("", entry(name))])
 
 
+def test_reserved_names_work_without_the_method_removed_in_python_3_15(monkeypatch):
+    monkeypatch.setattr(build, "PureWindowsPath", lambda name: object())
+    monkeypatch.setattr(
+        build.ntpath, "isreserved", lambda name: name == "NUL.txt", raising=False
+    )
+    assert build.validate_disc_paths([("", entry("default.xbe"))])
+    with pytest.raises(build.BuildError, match="Unsafe disc path"):
+        build.validate_disc_paths([("", entry("NUL.txt"))])
+
+
 def test_disc_paths_reject_case_collisions_and_file_directory_collisions():
     with pytest.raises(build.BuildError, match="collision"):
         build.validate_disc_paths([("", entry("data.bin")), ("", entry("DATA.BIN"))])
@@ -138,23 +149,24 @@ def test_copy_or_verify_rejects_paths_outside_the_root(tmp_path):
         build.copy_or_verify(io.BytesIO(b"x"), 0, 1, tmp_path / "outside", root)
 
 
-def synthetic_xiso(path):
+def synthetic_xiso(path, executable=b"synthetic executable", demo=b"demo", asset=b"synthetic asset"):
     sector = 2048
-    image = bytearray(36 * sector)
+    image = bytearray(37 * sector)
     descriptor = 32 * sector
     image[descriptor:descriptor + 20] = b"MICROSOFT*XBOX*MEDIA"
     struct.pack_into("<II", image, descriptor + 20, 33, sector)
     offset = 33 * sector
     for name, file_sector, payload in (
-        (b"default.xbe", 34, b"synthetic executable"),
-        (b"data.bin", 35, b"synthetic asset"),
+        (b"default.xbe", 34, executable),
+        (b"data.bin", 35, asset),
+        (b"Demo.XBE", 36, demo),
     ):
         struct.pack_into("<HHIIBB", image, offset, 0, 0, file_sector, len(payload), 0, len(name))
         image[offset + 14:offset + 14 + len(name)] = name
         image[file_sector * sector:file_sector * sector + len(payload)] = payload
         offset += (14 + len(name) + 3) & ~3
     path.write_bytes(image)
-    return b"synthetic executable"
+    return executable
 
 
 @pytest.mark.skipif(
@@ -197,7 +209,7 @@ def test_extract_rejects_an_unsupported_xbe_before_writing(tmp_path, monkeypatch
     monkeypatch.setattr(build, "FINGERPRINT", fingerprint)
     monkeypatch.setattr(build, "verify_toolkit", lambda: ROOT / ".deps" / "xboxrecomp")
     target = tmp_path / "disc"
-    with pytest.raises(build.BuildError, match="unsupported executable"):
+    with pytest.raises(build.DiscError, match="unsupported executable"):
         build.extract_disc(image, target)
     assert not target.exists()
 
@@ -224,6 +236,100 @@ def test_extract_rejects_another_region_before_writing(tmp_path, monkeypatch):
         build.extract_disc(image, target)
     assert [path.name for path in target.iterdir()] == ["default.xbe"]
     assert (target / "default.xbe").read_bytes() == other
+
+
+@pytest.mark.skipif(
+    not (ROOT / ".deps" / "xboxrecomp" / "tools" / "xiso").is_dir(),
+    reason="run tools/toolkit.py to install the XISO reader",
+)
+@pytest.mark.parametrize("region", ["FINGERPRINT", "FINGERPRINT_PAL"])
+@pytest.mark.parametrize("recorded", [build.MEDIA_CHECK, build.MEDIA_CHECK_PATCHED])
+def test_extract_accepts_an_untouched_disc_and_writes_the_supported_xbe(
+    tmp_path, monkeypatch, capsys, region, recorded
+):
+    # A fingerprint can record either form of the executable.
+    untouched = b"start " + build.MEDIA_CHECK + b" end"
+    rebuilt = b"start " + build.MEDIA_CHECK_PATCHED + b" end"
+    supported = b"start " + recorded + b" end"
+    fingerprint = tmp_path / "fingerprint.json"
+    fingerprint.write_text(
+        json.dumps({"xbe_size": len(supported), "xbe_sha256": hashlib.sha256(supported).hexdigest()}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(build, region, fingerprint)
+    monkeypatch.setattr(build, "verify_toolkit", lambda: ROOT / ".deps" / "xboxrecomp")
+    target = tmp_path / "disc"
+    # Tools patch every executable on the disc, and nothing else. Either kind of
+    # image can be used first, or again over the other's files.
+    for name, executable in (
+        ("untouched.iso", untouched), ("rebuilt.iso", rebuilt), ("untouched.iso", untouched),
+    ):
+        synthetic_xiso(tmp_path / name, executable, demo=executable + b"!", asset=build.MEDIA_CHECK)
+        build.extract_disc(tmp_path / name, target)
+        assert (target / "default.xbe").read_bytes() == supported
+        assert (target / "Demo.XBE").read_bytes() == supported + b"!"
+        assert (target / "data.bin").read_bytes() == build.MEDIA_CHECK
+        assert ("Converting the media check" in capsys.readouterr().out) is (executable != supported)
+
+    synthetic_xiso(tmp_path / "modified.iso", untouched.replace(b"end", b"END"))
+    with pytest.raises(build.DiscError, match="unsupported executable"):
+        build.extract_disc(tmp_path / "modified.iso", tmp_path / "other")
+    assert not (tmp_path / "other").exists()
+
+
+def test_supported_executable_allows_only_the_media_check_to_differ():
+    untouched = b"a" + build.MEDIA_CHECK + b"b"
+    patched = b"a" + build.MEDIA_CHECK_PATCHED + b"b"
+    for expected in (untouched, patched):
+        fingerprint = {"xbe_sha256": hashlib.sha256(expected).hexdigest()}
+        assert build.supported_executable(untouched, fingerprint) == expected
+        assert build.supported_executable(patched, fingerprint) == expected
+        assert build.supported_executable(untouched + b"c", fingerprint) is None
+
+
+def test_unsupported_executables_are_described_for_the_player():
+    data = bytearray(0x300)
+    data[:4] = b"XBEH"
+    struct.pack_into("<I", data, 0x104, 0x10000)
+    struct.pack_into("<I", data, 0x118, 0x10180)
+    struct.pack_into("<I", data, 0x180 + 0xA0, 0x4)
+    struct.pack_into("<I", data, 0x180 + 0xAC, 7)
+    digest = hashlib.sha256(data).hexdigest()
+    assert build.describe_executable(bytes(data)) == (
+        f"region Europe and rest of world, version 7, SHA-256 {digest}"
+    )
+    for other in (b"", b"not an executable" * 40):
+        assert build.describe_executable(other) == f"SHA-256 {hashlib.sha256(other).hexdigest()}"
+
+
+@pytest.mark.parametrize(
+    ("launcher", "error", "expected"),
+    [
+        ("1", build.DiscError("wrong disc"), True),
+        ("1", build.BuildError("disk full"), False),
+        (None, build.DiscError("wrong disc"), False),
+    ],
+)
+def test_prepare_asks_recomplauncher_for_another_disc_only_when_the_disc_is_wrong(
+    monkeypatch, capsys, launcher, error, expected
+):
+    calls = []
+    stub_prepare_stages(monkeypatch, calls)
+    monkeypatch.setattr(build, "retire_stale_dependency", lambda path, verify: None)
+    if launcher is None:
+        monkeypatch.delenv("RECOMPLAUNCHER", raising=False)
+    else:
+        monkeypatch.setenv("RECOMPLAUNCHER", launcher)
+
+    def extract(disc):
+        raise error
+
+    monkeypatch.setattr(build, "extract_disc", extract)
+    assert build.main(["prepare", "--disc", "F:/disc.iso"]) == 1
+    output = capsys.readouterr()
+    assert ("wrong-input game wrong disc" in output.out.splitlines()) is expected
+    assert output.err.strip().endswith(str(error))
+    assert "generate" not in calls
 
 
 def configure_generation(tmp_path, monkeypatch, failed=0):
@@ -775,8 +881,89 @@ def test_prepare_names_every_missing_build_tool(monkeypatch, capsys):
     monkeypatch.setattr(build, "setup_toolkit", lambda: pytest.fail("set up without tools"))
     assert build.main(["prepare", "--disc", "F:/disc.iso"]) == 1
     error = capsys.readouterr().err.strip().splitlines()[-1]
-    for name in ("Git", "CMake", "Visual Studio 2022", "requirements.txt", "set the game up again"):
+    for name in ("Git", "CMake", "Visual Studio 2022", "requirements.txt", "close and reopen",
+                 "set the game up again"):
         assert name in error
+
+
+@pytest.mark.parametrize("argv", [["build"], ["all", "--disc", "F:/disc.iso"]])
+def test_build_commands_name_missing_build_tools_before_starting(monkeypatch, capsys, argv):
+    monkeypatch.setattr(build.shutil, "which", lambda name: None if name == "cmake" else name)
+    monkeypatch.setattr(build, "bundled_cmake_dirs", lambda: [])
+    monkeypatch.setattr(build, "visual_studio_installed", lambda: True)
+    monkeypatch.setattr(build, "check_python_dependencies", lambda: None)
+    for stage in ("setup_toolkit", "setup_dependencies", "extract_disc", "generate", "build"):
+        monkeypatch.setattr(build, stage, lambda *args: pytest.fail("started without CMake"))
+    assert build.main(argv) == 1
+    error = capsys.readouterr().err.strip()
+    assert error.startswith(
+        "Error: Missing: CMake 3.20 or later on PATH (4.2 or later for Visual Studio 2026). "
+    )
+    assert "run this command again" in error
+
+
+def test_only_commands_that_generate_code_need_the_python_packages(monkeypatch, capsys):
+    monkeypatch.setattr(build.shutil, "which", lambda name: name)
+    monkeypatch.setattr(build, "visual_studio_installed", lambda: True)
+
+    def no_capstone():
+        raise build.BuildError("Install the packages in tools\\requirements.txt first")
+
+    monkeypatch.setattr(build, "check_python_dependencies", no_capstone)
+    monkeypatch.setattr(build, "setup_toolkit", lambda: pytest.fail("set up without packages"))
+    builds = []
+    monkeypatch.setattr(build, "build", lambda *args: builds.append(args))
+    assert build.main(["build"]) == 0
+    assert builds == [("Release", 4, [], "default")]
+    assert build.main(["all", "--disc", "F:/disc.iso"]) == 1
+    assert "requirements.txt" in capsys.readouterr().err
+    assert len(builds) == 1
+
+
+def test_a_stage_that_cannot_start_says_so_in_its_log(tmp_path):
+    log = tmp_path / "configure.log"
+    program = str(tmp_path / "no-such-cmake.exe")
+    with pytest.raises(build.BuildError, match="configure could not start") as error:
+        build.run_logged("configure", [program, "-S", "."], tmp_path, log)
+    assert str(log) in str(error.value)
+    header, _, body = log.read_text(encoding="utf-8").partition("\n\n")
+    assert header.startswith("Command: ")
+    assert body.startswith(f"Could not start {program}: ")
+
+
+@pytest.mark.parametrize(
+    ("status", "logged"), [(3, "3"), (0xC0000135, "3221225781 (0xC0000135)")]
+)
+def test_a_stage_that_fails_silently_logs_its_exit_code(
+    tmp_path, monkeypatch, capsys, status, logged
+):
+    monkeypatch.setattr(
+        build.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=status)
+    )
+    log = tmp_path / "configure.log"
+    with pytest.raises(build.BuildError) as error:
+        build.run_logged("configure", ["cmake"], tmp_path, log)
+    assert str(error.value) == f"configure failed with exit {logged}; see {log}"
+    assert log.read_text(encoding="utf-8").endswith(f"\n\nExit code: {logged}\n")
+    assert "Exit code" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch shims")
+def test_a_stage_starts_a_batch_shim_that_the_tool_check_accepts(tmp_path, monkeypatch):
+    shims = tmp_path / "package manager" / "shims"
+    shims.mkdir(parents=True)
+    (shims / "cmake.bat").write_bytes(b"@echo off\r\necho shim %*\r\n")
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), str(system)]))
+    log = tmp_path / "configure.log"
+    build.run_logged("configure", ["cmake", "-S", "a b", "-DX=C:/y"], tmp_path, log)
+    assert 'shim -S "a b" -DX=C:/y' in log.read_text(encoding="utf-8")
+
+    executables = tmp_path / "bin"
+    executables.mkdir()
+    (executables / "cmake.exe").write_bytes(b"")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), str(executables)]))
+    assert Path(build.find_program("cmake")) == executables / "cmake.exe"
 
 
 def test_build_tools_check_accepts_a_complete_toolchain(monkeypatch):
@@ -904,6 +1091,34 @@ def test_cmake_generators_reads_capabilities(monkeypatch):
     assert build.cmake_generators() == {VS2022}
     assert build.cmake_generators() is None
     assert build.cmake_generators() is None
+
+
+def test_generator_check_starts_a_cmake_shim_by_its_full_path(monkeypatch):
+    shim = "C:/tools/cmake.bat"
+    monkeypatch.setattr(build.shutil, "which", lambda name: shim if name == "cmake" else None)
+    started = []
+
+    def run(command, **kwargs):
+        started.append(command[0])
+        answer = json.dumps({"generators": [{"name": VS2022}]})
+        return build.subprocess.CompletedProcess(command, 0, stdout=answer)
+
+    monkeypatch.setattr(build.subprocess, "run", run)
+    assert build.cmake_generators() == {VS2022}
+    assert build.cmake_generators("C:/VS/cmake.exe") == {VS2022}
+    assert started == [shim, "C:/VS/cmake.exe"]
+
+
+def test_build_checks_the_generator_of_the_chosen_profile(monkeypatch):
+    monkeypatch.setattr(build.shutil, "which", lambda name: name)
+    monkeypatch.setattr(build, "visual_studio_installed", lambda: True)
+    monkeypatch.setattr(build, "check_python_dependencies", lambda: None)
+    checked = []
+    monkeypatch.setattr(build, "visual_studio_generator", checked.append)
+    monkeypatch.setattr(build, "build", lambda *args: None)
+    for profile in ("default", "avx2"):
+        assert build.main(["build", "--compiler-profile", profile]) == 0
+    assert checked == [build.BUILD_DIR, build.BUILD_DIR / "compiler-avx2"]
 
 
 def test_select_fingerprint_accepts_each_supported_executable(tmp_path, monkeypatch):
@@ -1121,3 +1336,21 @@ def test_vulkan_present_shaders_use_hlsl_2018_and_the_fsr1_headers():
                        "present_easu_ps", "present_rcas_ps"}
     base = {entry for _, entry, _ in compile_vulkan_shaders.SHADERS}
     assert not entries & base
+
+
+def test_graphics_defaults_follow_the_launcher_settings():
+    env = build.graphics_defaults({"UNRELATED": "keep"})
+    assert {key: env[key] for key in env if key.startswith("RECOMP_")} == {
+        "RECOMP_GPU_SCALE": "4.5", "RECOMP_GPU_ZPASS": "async",
+        "RECOMP_GPU_MIPS": "1", "RECOMP_PROGRAM_NEAR_ZERO": "hud",
+    }
+    assert env["UNRELATED"] == "keep"
+    assert build.graphics_defaults({"RECOMP_GPU_ZPASS": "sync"})["RECOMP_GPU_ZPASS"] == "sync"
+    for alias in ("RECOMP_GPU_DEPTH_TEXTURE", "RECOMP_GPU_STENCIL_ALIAS"):
+        assert "RECOMP_GPU_SCALE" not in build.graphics_defaults({alias: "1"})
+    assert "RECOMP_PROGRAM_NEAR_ZERO" not in build.graphics_defaults({"RECOMP_CLIP_NEAR_Z": "0"})
+    assert build.graphics_defaults({"RECOMP_GPU": "vulkan"}) == {"RECOMP_GPU": "vulkan"}
+    import launcher
+    launcher_env = launcher.game_environment({}, {})
+    for key, value in build.graphics_defaults({}).items():
+        assert launcher_env[key] == value, key

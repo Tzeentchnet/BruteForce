@@ -16,6 +16,14 @@ option recording have a focused selection:
 python -m pytest -q tests\test_build.py tests\test_bench_performance.py
 ```
 
+The disc file-name check, the missing-tool check in `all` and `build`, and how
+a build stage is started and its failure logged have a focused selection. The
+batch shim test needs Windows:
+
+```powershell
+python -m pytest -q tests\test_build.py -k "disc_paths or reserved_names or build_tools or python_packages or a_stage"
+```
+
 The RecompLauncher setup and play modes, the batch file's argument path, the
 data folder, and the agreement between `recomplauncher.json` settings and the
 launcher's choices have a focused selection. The batch tests need Windows:
@@ -23,6 +31,14 @@ launcher's choices have a focused selection. The batch tests need Windows:
 ```powershell
 python -m pytest -q tests\test_build.py tests\test_launcher.py `
   -k "prepare or build_tools or visual_studio or stale or heartbeat or headless or recomplauncher or requested_log or data_folder or settings_follow"
+```
+
+The disc check (untouched and patched executables, the description of an
+unsupported one, and the launcher's request for another image) has its own
+selection:
+
+```powershell
+python -m pytest -q tests\test_build.py -k "extract or executable or another_disc"
 ```
 
 The launcher's Vulkan choice (option mapping, per-renderer availability and
@@ -560,6 +576,14 @@ python -m pytest -q tests
 For hardware-device coverage as well as WARP, set
 `BRUTEFORCE_TEST_D3D11_HARDWARE=1` before the pytest command.
 The host fixture does not contain game code and cannot run the game.
+
+The depth-ownership fixture (`test_packed_depth_guest_writes_and_ownership`)
+runs once per depth-probe mode: `pass`, the default, where a pass of the
+NV2A thread follows each guest write, and `draw`
+(`RECOMP_GPU_DEPTH_PROBE=draw`). It also checks that the stencil alias alone
+samples a `0x2E` shadow map over clean tracked depth, and
+`test_stencil_alias_without_depth_texture_rejects_shadow_maps` checks that
+an explicit `RECOMP_GPU_DEPTH_TEXTURE=0` keeps rejecting it.
 
 For the render-artifact audit, depth-ownership, clipping and benchmark
 regressions using an already prepared **isolated** framework checkout:

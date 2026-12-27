@@ -70,7 +70,13 @@ North American executable.
 - Tutorial gameplay is running, but full-game correctness is not established.
   Seeded campaign saves (`tools\campaign_save.py seed`) reached the e01
   mission and m01's second zone (`M01_b`) in one retail run each
-  (2026-12-16); other levels and zones are untried.
+  (2026-12-16); other levels and zones are untried. Two M01_b defects are
+  open ([FINDINGS](FINDINGS.md#2026-12-15-campaign-saves-and-level-records)).
+  At native D3D11 scale the lighting is overbright from some angles; the
+  launcher settings (4.5x, asynchronous visibility, mipmaps, HUD-safe
+  near-zero clipping) avoid it, but which setting does is not established.
+  With every setting tried, the vignette after Brutus is freed shows no
+  characters and its heat-vision effect shows nothing.
 - Networking is not supported.
 - Asset-format research for a future Blender importer has decoded the
   resource bundles, name hash, and complete binary-XML descriptor and schema
@@ -172,7 +178,9 @@ North American executable.
   README; releases are source zips because the game is built on the player's
   PC. Settings, saves, caches and logs share one
   [data folder](USER_GUIDE.md#data-folder). Releases carry the manifest; the
-  current one is `v0.1.5` (2026-12-12), which adds the language setting,
+  current one is `v0.1.6` (tagged 2026-12-26), which fixes setup on Python
+  3.15 and adds the experimental Vulkan renderer choice, FSR 1 upscaling and
+  a DPI-aware window. `v0.1.5` (2026-12-12) added the language setting,
   key and controller remapping with game-action names, mouse aim, the D3D11
   glow and CPU briefing fixes, and the 4K and mipmap defaults, on
   xboxrecomp v0.19.0. `v0.1.4` was never published, and its draft is deleted;
@@ -183,6 +191,22 @@ North American executable.
   log shows a RecompLauncher-installed game started with Play and running into
   the tutorial's world scenes; its release version is not recorded in the
   log. The project is not in RecompLauncher's catalog.
+- Setup with Python 3.15 fails in every release up to `v0.1.5`: disc
+  extraction stops with an `is_reserved` error. `v0.1.6` fixes this, and
+  RecompLauncher's setup command has completed on Python 3.15.3 with the fix.
+  The same change names missing build tools before a build starts, starts CMake
+  from a batch shim, and records why a build stage failed in its log
+  ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)).
+- `v0.1.6` also fixes two reported problems. The crash when reinforcements arrive in the first mission
+  (issues #7 and #11) came from a missing function, which the build now
+  includes; nobody has played that scene with the fix yet. Setup also
+  rejected untouched North American disc images as unsupported and accepted
+  only images rebuilt by an ISO tool; it now accepts both, which may resolve
+  issue #6 ([FINDINGS](FINDINGS.md#2026-12-26-crash-when-mission-1s-reinforcements-arrive)).
+- Reported and still open: a freeze at a tutorial prompt (#11), a black
+  screen that Synchronous visibility avoids (#8), heavy depth-of-field blur
+  (#9), and a character standing waist-deep in a hillside (#10). None has a
+  known cause.
 - The pinned framework is now xboxrecomp v0.19.0 (rebased 2026-12-11). Its
   clean patch replay, framework tests, synthetic fixtures and regeneration
   pass. Discovery matches the v0.18 generation exactly. Bounded one-core,

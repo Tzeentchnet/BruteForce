@@ -6,11 +6,14 @@ from collections import deque
 from contextlib import contextmanager
 import hashlib
 import importlib.metadata
+import io
 import json
+import ntpath
 import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import threading
@@ -42,10 +45,19 @@ CHUNK_SIZE = 1024 * 1024
 TITLE_ID = "4d53001e"
 # Earlier releases left saves in the framework's shared default folder.
 PREVIOUS_SAVE_FOLDER = "xboxrecomp"
+# extract-xiso and the tools built on it change this check in every .xbe when
+# they create or rewrite an image, so that it boots from other media.
+MEDIA_CHECK = bytes.fromhex("e8cafdffff85c07d")
+MEDIA_CHECK_PATCHED = bytes.fromhex("e8cafdffff85c0eb")
+XBE_REGIONS = {0x1: "North America", 0x2: "Japan", 0x4: "Europe and rest of world"}
 
 
 class BuildError(Exception):
     pass
+
+
+class DiscError(BuildError):
+    """The disc image itself is unusable, so another one has to be picked."""
 
 
 def load_json(path):
@@ -113,6 +125,46 @@ def select_fingerprint(path=None):
     raise BuildError("No executable fingerprints are installed")
 
 
+def supported_executable(data, fingerprint):
+    """Return the supported form of a disc's executable, or None.
+
+    An untouched disc and an image rebuilt by an ISO tool differ only in the
+    media check. The result always has the fingerprint's exact hash.
+    """
+    for candidate in (
+        data,
+        data.replace(MEDIA_CHECK, MEDIA_CHECK_PATCHED),
+        data.replace(MEDIA_CHECK_PATCHED, MEDIA_CHECK),
+    ):
+        if hashlib.sha256(candidate).hexdigest() == fingerprint["xbe_sha256"]:
+            return candidate
+    return None
+
+
+def describe_executable(data):
+    """Name an unsupported executable's region and version for the player."""
+    digest = hashlib.sha256(data).hexdigest()
+    try:
+        base, = struct.unpack_from("<I", data, 0x104)
+        certificate = struct.unpack_from("<I", data, 0x118)[0] - base
+        if data[:4] != b"XBEH" or certificate < 0:
+            raise ValueError("not an Xbox executable")
+        region, = struct.unpack_from("<I", data, certificate + 0xA0)
+        version, = struct.unpack_from("<I", data, certificate + 0xAC)
+    except (struct.error, ValueError):
+        return f"SHA-256 {digest}"
+    names = [name for flag, name in XBE_REGIONS.items() if region & flag]
+    return f"region {' and '.join(names) or hex(region)}, version {version}, SHA-256 {digest}"
+
+
+def is_reserved_name(name):
+    """Tell whether Windows reserves this file name, such as NUL.txt."""
+    # Python 3.13 added ntpath.isreserved(); 3.15 removed PurePath.is_reserved().
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(name)
+    return PureWindowsPath(name).is_reserved()
+
+
 def validate_disc_paths(entries):
     files = set()
     directories = set()
@@ -125,7 +177,7 @@ def validate_disc_paths(entries):
                 or part in (".", "..")
                 or part.endswith((" ", "."))
                 or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in part)
-                or PureWindowsPath(part).is_reserved()
+                or is_reserved_name(part)
             ):
                 raise BuildError(f"Unsafe disc path component: {part!r}")
         normalized = tuple(part.casefold() for part in parts)
@@ -185,7 +237,7 @@ def extract_disc(image, destination=GAME_DIR):
     image = Path(image).resolve()
     destination = Path(destination)
     if not image.is_file():
-        raise BuildError(f"Disc image not found: {image}")
+        raise DiscError(f"Disc image not found: {image}")
 
     sys.path.insert(0, str(toolkit))
     from tools.xiso.xdvdfs import SECTOR, Xiso, XisoError
@@ -194,28 +246,43 @@ def extract_disc(image, destination=GAME_DIR):
         with Xiso(str(image)) as disc:
             executable = disc.find("default.xbe")
             if executable is None or executable.is_dir:
-                raise BuildError("Disc image has no root default.xbe")
-            sized = [item for item in fingerprints if item["xbe_size"] == executable.size]
-            if not sized:
-                raise BuildError("Disc image contains an unsupported executable size")
-            digest = hashlib.sha256(disc.read(executable)).hexdigest()
-            matching = [item for item in sized if item["xbe_sha256"] == digest]
-            if not matching:
-                raise BuildError("Disc image contains an unsupported executable")
-            fingerprint = matching[0]
+                raise DiscError("Disc image has no root default.xbe")
+            original = disc.read(executable)
+            for fingerprint in fingerprints:
+                supported = supported_executable(original, fingerprint)
+                if supported is not None:
+                    break
+            else:
+                raise DiscError(
+                    f"Disc image contains an unsupported executable ({describe_executable(original)}). "
+                    "Only the North American (version 6) and European (version 7) retail releases are supported"
+                )
             existing = destination / "default.xbe"
-            if existing.is_file() and sha256_file(existing) != digest:
+            if existing.is_file() and sha256_file(existing) != fingerprint["xbe_sha256"]:
                 raise BuildError(
                     f"{destination} already holds a different default.xbe, such as another "
                     "region's; move or delete that folder before extracting this disc"
                 )
+            if supported != original:
+                print("Converting the media check in the disc's executables to the supported form", flush=True)
+            # The other executables follow the form of the supported default.xbe.
+            conversion = (
+                (MEDIA_CHECK_PATCHED, MEDIA_CHECK) if MEDIA_CHECK in supported
+                else (MEDIA_CHECK, MEDIA_CHECK_PATCHED)
+            )
             entries = validate_disc_paths(list(disc.walk()))
             destination.mkdir(parents=True, exist_ok=True)
             with image.open("rb") as source:
                 for index, (parts, entry) in enumerate(entries, 1):
+                    stream, offset = source, disc.base + entry.sector * SECTOR
+                    if parts[-1].casefold().endswith(".xbe"):
+                        # The same files result from either kind of image.
+                        main = len(parts) == 1 and parts[0].casefold() == "default.xbe"
+                        data = supported if main else disc.read(entry).replace(*conversion)
+                        stream, offset = io.BytesIO(data), 0
                     copy_or_verify(
-                        source,
-                        disc.base + entry.sector * SECTOR,
+                        stream,
+                        offset,
                         entry.size,
                         destination.joinpath(*parts),
                         destination,
@@ -223,7 +290,7 @@ def extract_disc(image, destination=GAME_DIR):
                     if index % 50 == 0 or index == len(entries):
                         print(f"Extracted or verified {index}/{len(entries)} files", flush=True)
     except XisoError as exc:
-        raise BuildError(f"Cannot read Xbox disc image: {exc}") from exc
+        raise DiscError(f"Cannot read Xbox disc image: {exc}") from exc
     verify_xbe(destination / "default.xbe", fingerprint)
 
 
@@ -238,31 +305,52 @@ def check_python_dependencies():
         )
 
 
+def find_program(name):
+    """Resolve a program as check_build_tools sees it, preferring a real executable.
+
+    Windows starts a bare name only as .exe, but a package manager's shim on PATH
+    can be a .bat or .cmd file, which has to be started by its full path.
+    """
+    return shutil.which(f"{name}.exe") or shutil.which(name) or name
+
+
 def run_logged(name, command, cwd, log):
     print(f"[{name}] started; log: {log}", flush=True)
+    command = [str(arg) for arg in command]
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUNBUFFERED"] = "1"
     started = time.monotonic()
     with Path(log).open("w", encoding="utf-8") as stream:
-        stream.write(f"Command: {subprocess.list2cmdline([str(arg) for arg in command])}\n")
+        stream.write(f"Command: {subprocess.list2cmdline(command)}\n")
         stream.write(f"Working directory: {cwd}\n\n")
         stream.flush()
-        result = subprocess.run(
-            [str(arg) for arg in command],
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=stream,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [find_program(command[0]), *command[1:]],
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                check=False,
+            )
+        except OSError as exc:
+            # Without this the log ends after its header and does not say why.
+            stream.write(f"Could not start {command[0]}: {exc}\n")
+            raise BuildError(f"{name} could not start {command[0]}: {exc}; see {log}") from exc
     elapsed = round(time.monotonic() - started, 1)
     if result.returncode:
         with Path(log).open("r", encoding="utf-8", errors="replace") as stream:
             tail = deque(stream, maxlen=20)
+        # Windows reports a crash as an NTSTATUS value, which is known by its hex form.
+        code = str(result.returncode)
+        if not 0 <= result.returncode <= 255:
+            code += f" (0x{result.returncode & 0xFFFFFFFF:08X})"
+        with Path(log).open("a", encoding="utf-8") as stream:
+            stream.write(f"\nExit code: {code}\n")
         sys.stderr.writelines(tail)
-        raise BuildError(f"{name} failed with exit {result.returncode}; see {log}")
+        raise BuildError(f"{name} failed with exit {code}; see {log}")
     print(f"[{name}] completed in {elapsed}s", flush=True)
     return elapsed
 
@@ -780,12 +868,35 @@ def prepare_game_run(config="Release", graphics=False, experimental_tutorial=Fal
     return [str(executable), str(GAME_DIR)], boot_dir, env
 
 
+def graphics_defaults(env):
+    """The launcher's default graphics settings for a D3D11 `run`.
+
+    Render scale 4.5, asynchronous visibility tests, HUD-safe near-zero
+    clipping and mipmaps, with the depth and stencil aliases off. A variable
+    already set wins. The scale is left native when an alias is on, since the
+    two cannot be combined. bench.py does not use this: its comparisons keep
+    their own native defaults.
+    """
+    env = dict(env)
+    if env.get("RECOMP_GPU", "d3d11") != "d3d11":
+        return env
+    aliases = "1" in (env.get("RECOMP_GPU_DEPTH_TEXTURE"), env.get("RECOMP_GPU_STENCIL_ALIAS"))
+    if not aliases:
+        env.setdefault("RECOMP_GPU_SCALE", "4.5")
+    env.setdefault("RECOMP_GPU_ZPASS", "async")
+    env.setdefault("RECOMP_GPU_MIPS", "1")
+    if not env.get("RECOMP_CLIP_NEAR_Z", "").startswith("0"):
+        env.setdefault("RECOMP_PROGRAM_NEAR_ZERO", "hud")
+    return env
+
+
 def run_game(config="Release", graphics=False, experimental_tutorial=False,
              experimental_audio=False, isolated_saves=None, no_audio=False,
              compiler_profile="default"):
+    base_env = graphics_defaults(os.environ) if graphics or experimental_tutorial else None
     command, boot_dir, env = prepare_game_run(
         config, graphics, experimental_tutorial, experimental_audio, isolated_saves,
-        no_audio=no_audio, compiler_profile=compiler_profile,
+        base_env=base_env, no_audio=no_audio, compiler_profile=compiler_profile,
     )
     return subprocess.run(command, cwd=boot_dir, env=env, check=False).returncode
 
@@ -795,7 +906,15 @@ def run_game(config="Release", graphics=False, experimental_tutorial=False,
 # line the player can act on.
 HEARTBEAT_SECONDS = 300
 VISUAL_STUDIO_VERSIONS = "[17.5,19.0)"
-BUILD_TOOLS_HINT = "Install them, then set the game up again. The README's Quick start lists them."
+# A program that was already open keeps the PATH from before the install.
+BUILD_TOOLS_HINT = (
+    "Install them, close and reopen the program you started this from, then set the game up again. "
+    "The README's Quick start lists them."
+)
+COMMAND_TOOLS_HINT = (
+    "Install them, then run this command again from a new terminal. "
+    "The README's Quick start lists them."
+)
 
 
 def report_progress(fraction, text):
@@ -855,11 +974,14 @@ VISUAL_STUDIO_GENERATORS = {
 }
 
 
-def cmake_generators(cmake="cmake"):
-    """The generator names this CMake knows, or None when it cannot be asked."""
+def cmake_generators(cmake=None):
+    """The generator names this CMake knows, or None when it cannot be asked.
+
+    The CMake on PATH is asked, as the build stages start it, when none is given.
+    """
     try:
         result = subprocess.run(
-            [str(cmake), "-E", "capabilities"], capture_output=True, text=True,
+            [str(cmake or find_program("cmake")), "-E", "capabilities"], capture_output=True, text=True,
             encoding="utf-8", stdin=subprocess.DEVNULL, check=False,
         )
         if result.returncode != 0:
@@ -967,24 +1089,25 @@ def ensure_cmake_on_path():
             prepend_to_path(folder)
 
 
-def check_build_tools():
+def check_build_tools(hint=BUILD_TOOLS_HINT, python_packages=True, compiler_profile="default"):
     missing = []
     if shutil.which("git") is None:
-        missing.append("Git")
+        missing.append("Git on PATH")
     if shutil.which("cmake") is None:
-        missing.append("CMake 3.20 or later (4.2 or later for Visual Studio 2026)")
+        missing.append("CMake 3.20 or later on PATH (4.2 or later for Visual Studio 2026)")
     if not visual_studio_installed():
         missing.append("Visual Studio 2022 (17.5 or later) or 2026 Build Tools with the C++ workload")
-    try:
-        check_python_dependencies()
-    except BuildError:
-        missing.append(
-            f"the Python packages (python -m pip install -r \"{ROOT / 'tools' / 'requirements.txt'}\")"
-        )
+    if python_packages:
+        try:
+            check_python_dependencies()
+        except BuildError:
+            missing.append(
+                f"the Python packages (python -m pip install -r \"{ROOT / 'tools' / 'requirements.txt'}\")"
+            )
     if missing:
-        raise BuildError(f"Missing: {'; '.join(missing)}. {BUILD_TOOLS_HINT}")
+        raise BuildError(f"Missing: {'; '.join(missing)}. {hint}")
     # Report an unusable generator now, not after the long recompilation.
-    visual_studio_generator(BUILD_DIR)
+    visual_studio_generator(compiler_profile_settings(compiler_profile)[0])
 
 
 def retire_stale_dependency(path, verify):
@@ -1016,8 +1139,14 @@ def prepare(disc=None, config="Release", parallel=4):
         setup_toolkit()
         setup_dependencies()
     if disc:
-        with heartbeat(0.15, "Checking and extracting your disc"):
-            extract_disc(disc)
+        try:
+            with heartbeat(0.15, "Checking and extracting your disc"):
+                extract_disc(disc)
+        except DiscError as exc:
+            if os.environ.get("RECOMPLAUNCHER") == "1":
+                # RecompLauncher then asks for the disc image again.
+                print(f"wrong-input game {exc}", flush=True)
+            raise
     else:
         report_progress(0.15, "Checking the game files kept from your disc")
         try:
@@ -1100,6 +1229,10 @@ def main(argv=None):
         elif args.command == "generate":
             generate()
         elif args.command == "build":
+            # Compiling existing generated code does not use the Python packages.
+            check_build_tools(
+                COMMAND_TOOLS_HINT, python_packages=False, compiler_profile=args.compiler_profile
+            )
             build(args.config, args.parallel, args.extra_target, args.compiler_profile)
         elif args.command == "prepare":
             prepare(args.disc, args.config, args.parallel)
@@ -1109,6 +1242,7 @@ def main(argv=None):
                 args.isolated_saves, args.no_audio, args.compiler_profile,
             )
         else:
+            check_build_tools(COMMAND_TOOLS_HINT, compiler_profile=args.compiler_profile)
             setup_toolkit()
             setup_dependencies()
             extract_disc(args.disc)

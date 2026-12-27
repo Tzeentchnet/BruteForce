@@ -21,12 +21,15 @@ release, whose executable has the same code layout.
 | Title ID | `4D53001E` | `4D53001E` |
 | Executable version | 6, certificate dated 2003-05-09 | 7, certificate dated 2003-05-08 |
 | `default.xbe` size | 4,366,336 bytes | 4,366,336 bytes |
-| `default.xbe` SHA-256 | `25b1389b9593f280f1ab0382a776a050977ccb1e4b90611c59e2938286292e16` | `2575d4ab2b229f81d11a159e020345c31c728d9cab83c9be9a185785b76b26e6` |
+| `default.xbe` SHA-256 | `b6ea5d4dd6500ae86c3f5e3e4618bc9b1e3facddcb483170dfee7a787087c721` on an untouched disc, or `25b1389b9593f280f1ab0382a776a050977ccb1e4b90611c59e2938286292e16` in an image rebuilt by a tool that patches the media check | `2575d4ab2b229f81d11a159e020345c31c728d9cab83c9be9a185785b76b26e6` |
 | Fingerprint | [`fingerprints/retail.json`](fingerprints/retail.json) | [`fingerprints/retail-pal.json`](fingerprints/retail-pal.json) |
 | Disc image | XDVDFS/XISO, or a full disc dump (Redump layout) | same |
 
-The build checks `default.xbe` against these fingerprints and rejects any
-other executable. The European executable is accepted because every
+The build checks `default.xbe` against these fingerprints. An untouched disc
+and an image rebuilt by an ISO tool differ in one byte of `default.xbe`; both
+are accepted, and the build writes the form in the fingerprint file. It
+rejects any other executable and shows the region, version and SHA-256 it
+found. The European executable is accepted because every
 title-specific hook site was checked against it
 ([findings](docs/FINDINGS.md#european-pal-executable)). The emulated console
 is still an NTSC, 60 Hz, North American one. Japanese releases, other
@@ -54,7 +57,8 @@ later with Tkinter, Git, CMake 3.20 or later, Visual Studio 2022 Build Tools
 later) with the C++ workload and Windows SDK, and an XDVDFS/XISO image made
 from a supported retail disc. When CMake is not on PATH, or is too old for the
 installed Visual Studio, the build uses the copy bundled with Visual Studio if
-it is suitable. Explicit Vulkan testing additionally requires a Vulkan
+it is suitable. Git must be on `PATH`; open a new terminal after installing Git
+or CMake. Explicit Vulkan testing additionally requires a Vulkan
 1.3-capable driver. The build downloads pinned Vulkan headers and DXC; no
 Vulkan SDK installation is required. See the
 [user guide](docs/USER_GUIDE.md#requirements-and-build-workflow) for the full
@@ -80,8 +84,9 @@ regenerated.
 
 Releases include a [`recomplauncher.json`](recomplauncher.json) for
 [RecompLauncher](https://recomplauncher.com). Install the same build tools
-first; the launcher then asks for your disc image, builds the game on your PC
-in the background, and offers the launcher settings on the game's page. See
+first, and close and reopen RecompLauncher if it was running; the launcher
+then asks for your disc image, builds the game on your PC in the background,
+and offers the launcher settings on the game's page. See
 the [user guide](docs/USER_GUIDE.md#recomplauncher).
 
 Launcher settings, keyboard controls, rebuilding, diagnostics, benchmarking,
@@ -138,7 +143,8 @@ before pressing Play.
   console.
 
 Outside the launcher, set the matching environment variable before running
-`python tools\build.py run --config Release --experimental-tutorial`. For
+`python tools\build.py run --config Release --experimental-tutorial`; the run
+starts from the launcher's default graphics settings. For
 example, `$env:RECOMP_LANGUAGE = "es"` selects Spanish (`en`, `de`, `fr`, `es`
 or `it`). `$env:RECOMP_VIDEO_WIDESCREEN = "1"` only tells the game that the
 console is set to widescreen. It does not change the picture, and it has not

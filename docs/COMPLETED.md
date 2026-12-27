@@ -798,6 +798,39 @@ long-session acceptance remain open.
   2026-11-28. There is no `v0.1.1` release: that tag was pushed by mistake on
   the commit before the fix, and its release was left as an unpublished draft. The same change listed `recomplauncher.json` under `launchers`
   in the recomp.fyi `.recomp.json`.
+- A player reported two setup failures, both addressed on 2026-12-26 and
+  shipped in release `v0.1.6`.
+  - With Python 3.15.3, disc extraction stopped with `AttributeError:
+    'PureWindowsPath' object has no attribute 'is_reserved'`. Python 3.15
+    removed that method, and the disc file-name check used it. The check now
+    uses `ntpath.isreserved()`, added in Python 3.13, and falls back to the old
+    method on earlier versions. Reproduced on Python 3.15.3, where four
+    `test_build.py` tests failed and now pass.
+  - With another Python, no executable was built. The player's configure log
+    held only its header, and gave no reason. It does show that their disc
+    image had passed its check and that code generation had succeeded. Two
+    cases reproduce that log exactly, because the error went only to the
+    console: CMake missing from PATH when running `build.py all` or
+    `build.py build`, and CMake on PATH as a batch shim (`cmake.bat`), which
+    `prepare` accepted but could not start. Which one the player had is not
+    known. `all` and `build` now check for the build tools first, as `prepare`
+    already did; stages start such shims, preferring an `.exe` when there is
+    one; and a failed stage writes its exit code, or why it could not start,
+    to its log. The missing-tool message now also says to reopen the launcher,
+    which keeps the PATH it was started with.
+  - RecompLauncher's setup command was run on a release-style copy of the
+    source, with the retail disc image, Python 3.15.3, and CMake reachable only
+    through a batch shim. It downloaded the pinned dependencies, extracted 685
+    files, generated 94 files byte-identical to generation
+    `20261215-202859-dc0ced82` (made with 3.12.10), built Release, and left
+    both files that `recomplauncher.json` lists as done, in 295 seconds.
+    RecompLauncher itself was not used, and the built game was not started.
+    CMake chose an installed Python 3.13 for its helper scripts; run separately
+    on 3.15.3, the dependency check passed and the two header generators wrote
+    identical files.
+    The launcher window opens on 3.15.3 (Tk 9.0.5) with its controls table
+    working. `test_controls_tab_moves_keys_and_saves_them` still fails there,
+    because its hidden window is not laid out the same way under Tk 9.
 - Settings, saves, caches and the headless play log were moved into one
   [data folder](USER_GUIDE.md#data-folder) on 2026-11-26:
   `%LOCALAPPDATA%\BruteForce`, `BRUTEFORCE_DATA`, or RecompLauncher's
@@ -837,6 +870,30 @@ long-session acceptance remain open.
   again. The release updates the `.recomp.json` notes and tags.
   Both JSON files validate against their published schemas (recomp.fyi v1
   and recomplauncher.com).
+- Release `v0.1.6` (tagged 2026-12-26) stays on xboxrecomp v0.19.0. It
+  carries the Python 3.15 and setup-log fixes, the experimental Vulkan choice
+  in both launchers (settings version 7), the FSR 1 upscaling choice (patch
+  0059), the DPI-aware window (patch 0060), the I/O worker fix (patch 0061),
+  and, with the experimental stencil alias, the missing-character and
+  frame-rate fixes. It was first tagged without the mission 1 crash and
+  untouched-disc fixes below, and moved to include them the same day, before
+  the release was published. The open freeze and black-screen reports made
+  against `v0.1.5` are not known to be fixed by it. `recomplauncher.json` validates
+  against its published schema.
+- The crash when the first mission's reinforcements arrive (issues #7 and
+  #11) came from a virtual-call thunk at `0x0001D8F0` that discovery missed.
+  It and one other missed method, `0x0002E490`, are seeded in release `v0.1.6`
+  (2026-12-26). Checked by comparing generated code and one
+  30-second headless boot; the scene itself has not been played with the fix
+  ([FINDINGS](FINDINGS.md#2026-12-26-crash-when-mission-1s-reinforcements-arrive)).
+- Setup accepts an untouched North American disc image since release `v0.1.6`
+  (2026-12-26). The recorded fingerprint is of an executable whose
+  media check an ISO tool had patched, so an untouched one was rejected.
+  `extract` now converts the disc's executables, reports the region, version
+  and hash of an unsupported one, and has RecompLauncher ask for the image
+  again.
+  Covered by `tests\test_build.py` and extractions from two full-size images
+  ([FINDINGS](FINDINGS.md#2026-12-26-two-forms-of-the-retail-executable)).
 - Settings version 6 (release `v0.1.5`) moves a saved 480p, the old default,
   to 4K once, unless the 480p-only depth or stencil aliases are on. The
   launcher writes the upgraded file back, because RecompLauncher edits the

@@ -200,6 +200,9 @@ def test_launcher_maps_every_setting_and_preserves_unrelated_environment():
     guest = launcher.game_environment({"resolution": "1"}, {})
     assert (guest["RECOMP_GPU_SCALE"], guest["RECOMP_GPU_DIRECT_PRESENT"]) == ("1", "0")
     assert defaults["RECOMP_GPU_STENCIL_ALIAS"] == "0"
+    alias = launcher.game_environment({"resolution": "1", "stencil_alias": "1"}, {})
+    assert (alias["RECOMP_GPU_STENCIL_ALIAS"], alias["RECOMP_GPU_DEPTH_TEXTURE"]) == ("1", "1")
+    assert defaults["RECOMP_GPU_DEPTH_TEXTURE"] == "0"
     assert defaults["RECOMP_GPU_ZPASS"] == "async"
     assert defaults["RECOMP_PROGRAM_NEAR_ZERO"] == "hud"
     assert (defaults["RECOMP_GPU_MIPS"], defaults["RECOMP_GPU_ANISO"]) == ("1", "0")

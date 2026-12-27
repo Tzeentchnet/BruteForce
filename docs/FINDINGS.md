@@ -10,6 +10,76 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-26 crash when mission 1's reinforcements arrive
+
+**Players' logs plus static reading; the fix has not been played.** Three
+logs attached to issues #7 and #11 (releases up to `v0.1.5`) end with
+`[ICALL] No recompiled function for guest address 0x0001D8F0` and exit code
+`0xC0000409`. The players report it in the first campaign mission as
+reinforcements arrive.
+
+- `0x0001D8F0` is a virtual-call thunk, `mov eax,[ecx]; jmp [eax+0x6DC]`. Its
+  only reference is `mov eax,0x1D8F0` at `0x00015EAC`, which stores it in an
+  object for a later indirect call.
+- It follows `call 0x002FE573`, which throws and does not return, then
+  `int3` and three `nop`. Discovery had made `0x0001D8D0` an alias entry and
+  followed its code through that padding to `0x0001D900`, so the thunk had no
+  dispatch entry. The pass that accepts address-taken thunks skips any target
+  that an alias already claims.
+- `0x0002E490` was missed for a different reason. It begins with a prologue
+  and its address is in the method table at `0x003A4820`, but it follows a
+  switch's byte table and two `nop`, not a `ret`. No run has been seen calling
+  it. Discovery had instead taken `0x0002E64D`, inside it, as an entry, from
+  a matching number in a data table at `0x0038995C`.
+
+Both are now in [retail-seeds.json](../fingerprints/retail-seeds.json). In a
+trial generation with both seeds (not kept), compared with
+`20261215-202859-dc0ced82`, the two functions are added, the false
+`0x0002E64D` is gone, and only the bodies of `0x0001D8CA` and `0x0001D8D0`
+change (they now end in the thunk instead of a copy of it). The thunk's code
+matches its neighbour `0x0001D900` apart from the table offset. A sweep of
+the executable for other stored code addresses without an entry found no
+further function that needs a seed; it cannot rule out addresses computed at
+run time. A Release build of that generation ran one 30-second headless,
+audio-off boot until its watchdog stopped it, with no missing-function
+message. That boot does not reach the mission.
+
+The second log in issue #11 is a different problem: a freeze at a tutorial
+prompt. Flips stop at 33,376 and the pushbuffer count stays at 208,854, while
+vblank interrupts and about 2,400 kernel calls per second continue.
+Visibility was synchronous. The log shows no failed file read or ended thread
+near the stop, so the cause is unknown.
+
+## 2026-12-26 two forms of the retail executable
+
+**Static check of the local executable, plus one extraction run.** The
+supported `default.xbe` is not the file on an untouched disc. Of its 30
+stored section digests, only `.text` does not match its data. Changing the
+byte at file offset `0x2E8257` from `0xEB` back to `0x7D` makes all 30 match
+and gives SHA-256
+`b6ea5d4dd6500ae86c3f5e3e4618bc9b1e3facddcb483170dfee7a787087c721`.
+[extract-xiso](https://github.com/XboxDev/extract-xiso) makes exactly this
+change (`E8 CA FD FF FF 85 C0 7D` to `... EB`, its media check patch) in
+every `.xbe` when it creates or rewrites an image, by default. The local disc
+fits that: six of its seven executables contain the patched sequence once and
+have exactly one bad section digest, which restoring the byte corrects.
+`Mech\Mech.xbe` does not contain the sequence and has no bad digest.
+
+Releases up to `v0.1.5` therefore reject an untouched North American image as
+unsupported, which can explain issues #3 and #6. The
+European executable has the same size, so those reports could also be a
+European disc; the old message did not say. The digests show that the restored
+file is the signed original, and the README of an independent project,
+[BruteForceDecomp](https://github.com/firebirdjsb/BruteForceDecomp), gives the
+same SHA-256 for its North American executable (checked 2026-12-26). No
+player's untouched image has been tried.
+
+`build.py` now accepts either form and writes every `.xbe` in the form its
+fingerprint records, which is the patched one here, so addresses, seeds and existing installs are unchanged. Checked with the
+local image and a copy of it with the byte restored in all six executables:
+each extracted all 685 files over the other's without a difference, in both
+orders.
+
 ## European (PAL) executable
 
 **Static comparison, 2026-12-17.** The European retail disc
@@ -80,6 +150,14 @@ The runtime still reports an NTSC-M, 60 Hz, North American console. The
 European game is therefore expected to take the same video and movie paths
 as the North American game. Game region and video-standard handling for a
 50 Hz console are not modelled or tested.
+
+**Not yet checked on this executable (2026-12-26).** The seeds `0x1D8F0` and
+`0x2E490` were added after this comparison
+([crash finding](#2026-12-26-crash-when-mission-1s-reinforcements-arrive)), so
+the European executable needs regenerating and those two addresses need the
+same check. It is also not recorded whether the SHA-256 above is of an
+untouched or a [patched](#2026-12-26-two-forms-of-the-retail-executable)
+`default.xbe`; `build.py` accepts both either way.
 
 ## 2026-12-18 ground drawn in the fog colour with GPU vertex programs
 
@@ -455,7 +533,189 @@ starts the saved zone when it belongs to the chosen level. Whether plain
 *Observed, cause unknown:* lighting was overbright from some view angles, like the tutorial defects seen earlier. The
 log confirms only D3D11; the other render options in effect were not
 recorded, so this is not yet attributed to a renderer option or to the
-level.
+level. `build.py run` does not read the launcher's `settings.json`: that run
+was native 640x480 D3D11 with the runtime defaults, packed stencil alias off.
+Since 2026-12-16 graphical `build.py run` starts from the launcher's default
+graphics settings instead (USER_GUIDE).
+
+**M01_b with the packed stencil alias: lighting fixed, characters and frame
+rate lost (observed, one retail run, 2026-12-16).** Same generation, command
+and freshly seeded M01_b slot, with only `RECOMP_GPU_STENCIL_ALIAS=1` added
+(the log confirms "experimental packed D24S8 texture aliases enabled").
+`M01_b.tgz` loaded as before. The operator reported that the overbright
+lighting was gone, but no characters appeared and the game ran at about
+7 fps. The 10-second D3D11 summaries agree: 70–76 flips per window in M01_b,
+against about 530 with the alias off (one run each, not A/B/A; flips, not
+distinct frames). Each M01_b window has 70–76 packed conversions (one per
+flip) and 4,358–8,343 depth rejections (0 with the alias off).
+
+Every other depth-rejection site prints on first use, and only the
+`get_texture` overlap message appeared. So the rejections come from
+textures that overlap a tracked GPU depth surface in a format the alias does
+not rebuild (anything but `0x41`, `0x12`, `0x1E`) or not exactly. Such a draw
+is dropped (`required_depth_alias`), which fits whole characters vanishing.
+With the alias off, the same textures read guest memory and draw. The first
+rejection came after `M01_b.tgz` opened. The stale-depth check
+(`depth_known_stale`) runs on every check, so a depth surface whose memory
+was later reused for character textures would have to keep its allocation
+identity to be matched; why it is matched is *not established*. The same
+symptom appeared earlier at 4.5x in the tutorial: the player was absent with
+the alias on and visible with it off ([USER_GUIDE](USER_GUIDE.md)).
+
+*Diagnostic added:* the overlap rejection now logs its first 32 cases with
+the texture's format, address, size, pitch, levels and stage and the
+overlapped depth surface. A `[GPU-DEPTH]` line in each 10-second window
+reports the number and time of overlap checks and the rejections by format.
+The depth/stencil D3D11 fixtures pass on WARP and hardware (63 tests).
+
+**Rejected texture: the M01_b shadow map (observed, alias-on diagnostic run,
+2026-12-16).** Same setup as above with the diagnostic build. All 32 logged
+rejections are one texture: format `0x2E` (`LIN_D24S8`) at `0x81754080`,
+512x512, pitch 2048, one level, sampled on stages 1 and 2. It exactly
+matches a tracked 512x512 depth surface (format 2, linear), so it is a
+shadow map. The packed alias only rebuilds `0x41`, `0x12` and `0x1E`;
+`0x2E` needs `RECOMP_GPU_DEPTH_TEXTURE=1`. With the alias alone, every draw
+that samples the shadow map is dropped. The tutorial's xemu comparison above
+had linear D24S8 depth sampling on as well as the alias. The overlap checks
+took at most 51 ms per 10-second window, so they are not the slowdown; the
+frame rate was again about 7–11 flips/s (operator: still 7 fps).
+
+**Slowdown: a full guest-depth probe on every draw (observed, profiled run,
+2026-12-16).** Same setup with both `RECOMP_GPU_STENCIL_ALIAS=1` and
+`RECOMP_GPU_DEPTH_TEXTURE=1`, and `BRUTEFORCE_PROFILE` gated to 30 s in
+M01_b (60.7–90.7 s, 8,792 ticks, caller attribution on). No texture was
+rejected; about 4,500 depth samples per window (about 48 per flip) were
+served, so the shadow-map draws went through. The rate stayed at 78–94
+flips per 10 s.
+
+- The renderer thread (`nv2a_ack_thread`) was 99.0% busy: 44.4%
+  `NtQueryVirtualMemory` from `readable_guest_range`, 30.4%
+  `ZwReadVirtualMemory` from `gpu_guest_copy`, 9.7% `memmove` from
+  `probe_depth_guest`.
+- The guest main thread was 82.4% busy, 67.1% of it in the PFB flush poll
+  `sub_00372180_gen`, waiting for the renderer. Its 10.6%
+  `NtQueryVirtualMemory` from `guest_word` is the known cost of caller
+  attribution.
+
+`begin()` runs for every clear and draw (`d3d_clear`, `d3d_draw`, the
+extended draw path). With either depth-view option on, it calls
+`sync_depth_guest()` on the bound depth surface, and `probe_depth_guest()`
+walks the whole surface with `VirtualQuery`, copies it from guest memory and
+compares it with the shadow copy: about 1.2 MB for the 640x480 depth, per
+draw. That cost is the same with the alias alone, which explains the first
+alias run. The probe guards against guest CPU writes to a depth surface the
+GPU owns, so removing it is not a plain speed-up.
+
+The operator reported that in this run characters drew and the lighting was
+not blown out. Other defects remained: in the vignette after Brutus is freed,
+characters disappeared, and the vision-mode demonstration showed missing
+square blocks (a screenshot shows rectangular holes cut out of the thermal
+view of a character) and other faults. Their cause is not examined yet.
+
+**Depth probe once per NV2A pass (synthetic, 2026-12-16).** A clean probe of a
+depth surface now holds until the executor's next `poll()` on the device
+thread (`d3d_pass_poll`), which runs once per pass of the NV2A thread. That is
+where guest CPU writes made before a kickoff become visible. A conflicting or
+unreadable result is never cached. `RECOMP_GPU_DEPTH_PROBE=draw` restores the
+probe on every use. The visibility-report code's own internal `d3d_poll`
+calls do not advance the epoch, nor do `poll()` calls from another thread:
+in the host fixture the framework's NV2A thread runs beside the fixture's
+draws, and counting its passes hid the change at first. The ownership
+fixture now runs a pass after each guest write, page-protection change and
+free, as a kickoff would. It adds a check that a write within one pass is
+only seen at the next pass, and runs in both modes. The full D3D11 suite
+passes on WARP and hardware (431 tests). The game rate with it is not
+measured yet.
+
+*Why the alias cost so much (code review and profile, 2026-12-16).* Either
+depth option turns on depth-ownership tracking (`depth_views_enabled()`);
+the slow path is not alias-specific. Commit `5edfc09` (2026-11-11) added the
+check of a bound depth surface's guest bytes to `begin()`, described then as
+conservative snapshot detection, with no game frame rate recorded. Each check
+walks the span with `VirtualQuery`, copies it through `ZwReadVirtualMemory`
+and compares it: about 1.2 MB for 640x480, at roughly 600 clears and draws
+per flip. That is about 700 MB per flip, and at 8 flips/s about 6 GB/s on
+one thread, consistent with the 85% of the renderer thread the profile puts
+in those three calls.
+
+*Is the per-pass probe sound (framework review, 2026-12-16).* In segmented
+mode `nv2a_segments_service` walks exactly one queued kickoff per pass of
+`nv2a_ack_thread`, and `nv2a_pb_exec_poll` runs at the top of the pass
+before the walk; non-segmented mode reads `PUT` once per pass. Draws only
+happen during the walk, so a depth surface's first use in a pass follows any
+guest write made before that kickoff. The device thread is the NV2A thread
+(the device is created by its first draw). What is no longer caught is a
+guest write in the middle of a segment that the same segment then uses
+without a kickoff, which races on hardware as well. The PFB flush handshake,
+semaphores and flip holds are unchanged.
+
+*Design gap closed (synthetic, 2026-12-16):* with the alias on and
+`RECOMP_GPU_DEPTH_TEXTURE` off, a `0x2E` texture over tracked depth was
+rejected by design and its draws dropped, which removed characters; with
+both off the same draws read stale guest bytes but show. The alias now turns
+on `0x2E` depth sampling unless `RECOMP_GPU_DEPTH_TEXTURE=0` is set
+explicitly, which logs that such draws are skipped. The launcher sends
+`RECOMP_GPU_DEPTH_TEXTURE=1` whenever the alias is chosen. The ownership
+fixture samples the shadow map with the alias alone and rejects it with the
+explicit `0`; the D3D11 suite (433 tests) and launcher tests (65) pass.
+
+**M01_b with the launcher settings, aliases off: lighting normal (observed,
+one retail run, 2026-12-16).** Same generation and seeded M01_b slot,
+started through `launcher.py --play` with the data folder's settings: D3D11,
+render scale 4.5 (2880x2160), GPU vertex programs and texture decode,
+shader cache, asynchronous visibility, mipmaps, HUD-safe near-zero clipping,
+shared presentation (forced by the scale), depth texture and stencil alias
+off. The operator saw normal lighting at about 54 fps; the summaries give
+about 540 flips per 10 s, the same as the native alias-off runs. In the
+vignette after Brutus is freed no characters appeared and his heat vision
+showed nothing, as in the runs with the aliases on.
+
+The overbright run differed in several settings at once: native scale,
+synchronous visibility, no HUD-safe near-zero clipping (`build.py run` does
+not set `RECOMP_PROGRAM_NEAR_ZERO`), no mipmaps and no shared presentation.
+Which of them removes the overbright lighting is *not established*. The
+HUD-safe mode (patch 0029) was written for an earlier 1440p UI and bloom
+report, and the visibility tests can feed how bright a light source looks,
+so both are candidates. The vignette failure appears with every setting
+tried, so it is not an alias effect.
+
+*Narrowing the overbright candidates (review of earlier evidence,
+2026-12-16; no new run).* The three M01_b runs fit one mechanism already
+established in the tutorial, but which setting removes the overbright
+lighting is still not observed in M01_b:
+
+| Run | Scale | Stencil alias | Near-zero clipping | Lighting |
+| --- | --- | --- | --- | --- |
+| `build.py run`, before e95ebba | native | off | legacy | overbright |
+| same, alias added | native | on | legacy | normal |
+| `launcher.py --play` | 4.5 | off | HUD-safe | normal |
+
+- The title's bright pass samples the depth/stencil surface as `0x41` and
+  gates scene brightness by its alpha, the stencil byte. With the alias
+  off, D3D11 reads stale guest bytes there. A synthetic fixture showed
+  stale stencil saturating the composite, and in the tutorial the alias
+  alone brought a Basic Controls frame from 43% to 3.7% of pixels differing
+  from xemu ([Packed depth/stencil aliases](#packed-depthstencil-aliases-and-shared-presentation),
+  and the matched Basic Controls comparison). That accounts for the second
+  row.
+- HUD-safe clipping (patch 0029) clips zero-depth additive draws, which in
+  its fixtures removes the additive glow composite entirely. If M01_b's glow
+  composite is such a draw, the third row is normal because the glow is
+  missing, not because the bright pass is right
+  ([HUD and glow](#user-reported-hud-and-glow-correlation)).
+- No evidence ties scale, asynchronous visibility or mipmaps to brightness
+  in this title.
+
+*Hypothesis:* stale stencil in the bright pass causes the overbright
+lighting, and HUD-safe clipping hides it by dropping the glow. To test:
+native scale with aliases off and HUD-safe on (expect normal lighting if
+HUD-safe hides it); then 4.5x with HUD-safe off (expect overbright if
+scale is irrelevant). Since e95ebba, `build.py run` applies HUD-safe
+clipping by default, so a run that should match the first row needs
+`RECOMP_PROGRAM_NEAR_ZERO=0` (the legacy `c[59].z` plane) set explicitly.
+The renderer output of the three runs was not kept (only the kernel logs
+are under the generation's `boots`), so the vignette defect cannot be
+examined offline.
 
 **Start zone (static, generation `20261215-202859-dc0ced82`, `default.xbe`
 of the USA disc, 2026-12-16; no game run).** A loaded campaign starts in the
@@ -2898,7 +3158,9 @@ promoted into a performance claim.
 - The supported `default.xbe` has title ID `0x4D53001E`, entry point
   `0x002F5D1F`, size 4,366,336 bytes, and SHA-256
   `25b1389b9593f280f1ab0382a776a050977ccb1e4b90611c59e2938286292e16`.
-  This identifies that executable, not the whole disc or its assets.
+  This identifies that executable, not the whole disc or its assets. It is
+  the [patched form](#2026-12-26-two-forms-of-the-retail-executable) of the
+  retail file.
 - The XBE parser reports XDK 5233 and named `DSOUND`, `XONLINE`, `XNET`,
   `D3D`, `XPP`, and `BINK` sections. These names show linked code sections,
   not that their host-side equivalents already work.

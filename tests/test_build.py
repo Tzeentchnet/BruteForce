@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import struct
 import sys
@@ -97,6 +98,16 @@ def test_disc_paths_accept_safe_names():
 def test_disc_paths_reject_unsafe_names(name):
     with pytest.raises(build.BuildError, match="Unsafe disc path"):
         build.validate_disc_paths([("", entry(name))])
+
+
+def test_reserved_names_work_without_the_method_removed_in_python_3_15(monkeypatch):
+    monkeypatch.setattr(build, "PureWindowsPath", lambda name: object())
+    monkeypatch.setattr(
+        build.ntpath, "isreserved", lambda name: name == "NUL.txt", raising=False
+    )
+    assert build.validate_disc_paths([("", entry("default.xbe"))])
+    with pytest.raises(build.BuildError, match="Unsafe disc path"):
+        build.validate_disc_paths([("", entry("NUL.txt"))])
 
 
 def test_disc_paths_reject_case_collisions_and_file_directory_collisions():
@@ -748,8 +759,86 @@ def test_prepare_names_every_missing_build_tool(monkeypatch, capsys):
     monkeypatch.setattr(build, "setup_toolkit", lambda: pytest.fail("set up without tools"))
     assert build.main(["prepare", "--disc", "F:/disc.iso"]) == 1
     error = capsys.readouterr().err.strip().splitlines()[-1]
-    for name in ("Git", "CMake", "Visual Studio 2022", "requirements.txt", "set the game up again"):
+    for name in ("Git", "CMake", "Visual Studio 2022", "requirements.txt", "close and reopen",
+                 "set the game up again"):
         assert name in error
+
+
+@pytest.mark.parametrize("argv", [["build"], ["all", "--disc", "F:/disc.iso"]])
+def test_build_commands_name_missing_build_tools_before_starting(monkeypatch, capsys, argv):
+    monkeypatch.setattr(build.shutil, "which", lambda name: None if name == "cmake" else name)
+    monkeypatch.setattr(build, "visual_studio_installed", lambda: True)
+    monkeypatch.setattr(build, "check_python_dependencies", lambda: None)
+    for stage in ("setup_toolkit", "setup_dependencies", "extract_disc", "generate", "build"):
+        monkeypatch.setattr(build, stage, lambda *args: pytest.fail("started without CMake"))
+    assert build.main(argv) == 1
+    error = capsys.readouterr().err.strip()
+    assert error.startswith("Error: Missing: CMake 3.20 or later on PATH. ")
+    assert "run this command again" in error
+
+
+def test_only_commands_that_generate_code_need_the_python_packages(monkeypatch, capsys):
+    monkeypatch.setattr(build.shutil, "which", lambda name: name)
+    monkeypatch.setattr(build, "visual_studio_installed", lambda: True)
+
+    def no_capstone():
+        raise build.BuildError("Install the packages in tools\\requirements.txt first")
+
+    monkeypatch.setattr(build, "check_python_dependencies", no_capstone)
+    monkeypatch.setattr(build, "setup_toolkit", lambda: pytest.fail("set up without packages"))
+    builds = []
+    monkeypatch.setattr(build, "build", lambda *args: builds.append(args))
+    assert build.main(["build"]) == 0
+    assert builds == [("Release", 4, [], "default")]
+    assert build.main(["all", "--disc", "F:/disc.iso"]) == 1
+    assert "requirements.txt" in capsys.readouterr().err
+    assert len(builds) == 1
+
+
+def test_a_stage_that_cannot_start_says_so_in_its_log(tmp_path):
+    log = tmp_path / "configure.log"
+    program = str(tmp_path / "no-such-cmake.exe")
+    with pytest.raises(build.BuildError, match="configure could not start") as error:
+        build.run_logged("configure", [program, "-S", "."], tmp_path, log)
+    assert str(log) in str(error.value)
+    header, _, body = log.read_text(encoding="utf-8").partition("\n\n")
+    assert header.startswith("Command: ")
+    assert body.startswith(f"Could not start {program}: ")
+
+
+@pytest.mark.parametrize(
+    ("status", "logged"), [(3, "3"), (0xC0000135, "3221225781 (0xC0000135)")]
+)
+def test_a_stage_that_fails_silently_logs_its_exit_code(
+    tmp_path, monkeypatch, capsys, status, logged
+):
+    monkeypatch.setattr(
+        build.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=status)
+    )
+    log = tmp_path / "configure.log"
+    with pytest.raises(build.BuildError) as error:
+        build.run_logged("configure", ["cmake"], tmp_path, log)
+    assert str(error.value) == f"configure failed with exit {logged}; see {log}"
+    assert log.read_text(encoding="utf-8").endswith(f"\n\nExit code: {logged}\n")
+    assert "Exit code" not in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch shims")
+def test_a_stage_starts_a_batch_shim_that_the_tool_check_accepts(tmp_path, monkeypatch):
+    shims = tmp_path / "package manager" / "shims"
+    shims.mkdir(parents=True)
+    (shims / "cmake.bat").write_bytes(b"@echo off\r\necho shim %*\r\n")
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), str(system)]))
+    log = tmp_path / "configure.log"
+    build.run_logged("configure", ["cmake", "-S", "a b", "-DX=C:/y"], tmp_path, log)
+    assert 'shim -S "a b" -DX=C:/y' in log.read_text(encoding="utf-8")
+
+    executables = tmp_path / "bin"
+    executables.mkdir()
+    (executables / "cmake.exe").write_bytes(b"")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shims), str(executables)]))
+    assert Path(build.find_program("cmake")) == executables / "cmake.exe"
 
 
 def test_build_tools_check_accepts_a_complete_toolchain(monkeypatch):

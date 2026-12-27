@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import hashlib
 import importlib.metadata
 import json
+import ntpath
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -83,6 +84,14 @@ def verify_xbe(path, fingerprint):
     return actual
 
 
+def is_reserved_name(name):
+    """Tell whether Windows reserves this file name, such as NUL.txt."""
+    # Python 3.13 added ntpath.isreserved(); 3.15 removed PurePath.is_reserved().
+    if hasattr(ntpath, "isreserved"):
+        return ntpath.isreserved(name)
+    return PureWindowsPath(name).is_reserved()
+
+
 def validate_disc_paths(entries):
     files = set()
     directories = set()
@@ -95,7 +104,7 @@ def validate_disc_paths(entries):
                 or part in (".", "..")
                 or part.endswith((" ", "."))
                 or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in part)
-                or PureWindowsPath(part).is_reserved()
+                or is_reserved_name(part)
             ):
                 raise BuildError(f"Unsafe disc path component: {part!r}")
         normalized = tuple(part.casefold() for part in parts)
@@ -198,31 +207,52 @@ def check_python_dependencies():
         )
 
 
+def find_program(name):
+    """Resolve a program as check_build_tools sees it, preferring a real executable.
+
+    Windows starts a bare name only as .exe, but a package manager's shim on PATH
+    can be a .bat or .cmd file, which has to be started by its full path.
+    """
+    return shutil.which(f"{name}.exe") or shutil.which(name) or name
+
+
 def run_logged(name, command, cwd, log):
     print(f"[{name}] started; log: {log}", flush=True)
+    command = [str(arg) for arg in command]
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUNBUFFERED"] = "1"
     started = time.monotonic()
     with Path(log).open("w", encoding="utf-8") as stream:
-        stream.write(f"Command: {subprocess.list2cmdline([str(arg) for arg in command])}\n")
+        stream.write(f"Command: {subprocess.list2cmdline(command)}\n")
         stream.write(f"Working directory: {cwd}\n\n")
         stream.flush()
-        result = subprocess.run(
-            [str(arg) for arg in command],
-            cwd=cwd,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=stream,
-            stderr=subprocess.STDOUT,
-            check=False,
-        )
+        try:
+            result = subprocess.run(
+                [find_program(command[0]), *command[1:]],
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=stream,
+                stderr=subprocess.STDOUT,
+                check=False,
+            )
+        except OSError as exc:
+            # Without this the log ends after its header and does not say why.
+            stream.write(f"Could not start {command[0]}: {exc}\n")
+            raise BuildError(f"{name} could not start {command[0]}: {exc}; see {log}") from exc
     elapsed = round(time.monotonic() - started, 1)
     if result.returncode:
         with Path(log).open("r", encoding="utf-8", errors="replace") as stream:
             tail = deque(stream, maxlen=20)
+        # Windows reports a crash as an NTSTATUS value, which is known by its hex form.
+        code = str(result.returncode)
+        if not 0 <= result.returncode <= 255:
+            code += f" (0x{result.returncode & 0xFFFFFFFF:08X})"
+        with Path(log).open("a", encoding="utf-8") as stream:
+            stream.write(f"\nExit code: {code}\n")
         sys.stderr.writelines(tail)
-        raise BuildError(f"{name} failed with exit {result.returncode}; see {log}")
+        raise BuildError(f"{name} failed with exit {code}; see {log}")
     print(f"[{name}] completed in {elapsed}s", flush=True)
     return elapsed
 
@@ -768,7 +798,15 @@ def run_game(config="Release", graphics=False, experimental_tutorial=False,
 # line the player can act on.
 HEARTBEAT_SECONDS = 300
 VISUAL_STUDIO_VERSIONS = "[17.5,18.0)"
-BUILD_TOOLS_HINT = "Install them, then set the game up again. The README's Quick start lists them."
+# A program that was already open keeps the PATH from before the install.
+BUILD_TOOLS_HINT = (
+    "Install them, close and reopen the program you started this from, then set the game up again. "
+    "The README's Quick start lists them."
+)
+COMMAND_TOOLS_HINT = (
+    "Install them, then run this command again from a new terminal. "
+    "The README's Quick start lists them."
+)
 
 
 def report_progress(fraction, text):
@@ -810,22 +848,23 @@ def visual_studio_installed():
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
-def check_build_tools():
+def check_build_tools(hint=BUILD_TOOLS_HINT, python_packages=True):
     missing = []
     if shutil.which("git") is None:
-        missing.append("Git")
+        missing.append("Git on PATH")
     if shutil.which("cmake") is None:
-        missing.append("CMake 3.20 or later")
+        missing.append("CMake 3.20 or later on PATH")
     if not visual_studio_installed():
         missing.append("Visual Studio 2022 Build Tools 17.5 or later with the C++ workload")
-    try:
-        check_python_dependencies()
-    except BuildError:
-        missing.append(
-            f"the Python packages (python -m pip install -r \"{ROOT / 'tools' / 'requirements.txt'}\")"
-        )
+    if python_packages:
+        try:
+            check_python_dependencies()
+        except BuildError:
+            missing.append(
+                f"the Python packages (python -m pip install -r \"{ROOT / 'tools' / 'requirements.txt'}\")"
+            )
     if missing:
-        raise BuildError(f"Missing: {'; '.join(missing)}. {BUILD_TOOLS_HINT}")
+        raise BuildError(f"Missing: {'; '.join(missing)}. {hint}")
 
 
 def retire_stale_dependency(path, verify):
@@ -940,6 +979,8 @@ def main(argv=None):
         elif args.command == "generate":
             generate()
         elif args.command == "build":
+            # Compiling existing generated code does not use the Python packages.
+            check_build_tools(COMMAND_TOOLS_HINT, python_packages=False)
             build(args.config, args.parallel, args.extra_target, args.compiler_profile)
         elif args.command == "prepare":
             prepare(args.disc, args.config, args.parallel)
@@ -949,6 +990,7 @@ def main(argv=None):
                 args.isolated_saves, args.no_audio, args.compiler_profile,
             )
         else:
+            check_build_tools(COMMAND_TOOLS_HINT)
             setup_toolkit()
             setup_dependencies()
             extract_disc(args.disc)

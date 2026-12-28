@@ -179,9 +179,10 @@ North American executable.
   README; releases are source zips because the game is built on the player's
   PC. Settings, saves, caches and logs share one
   [data folder](USER_GUIDE.md#data-folder). Releases carry the manifest; the
-  current one is `v0.1.6` (tagged 2026-12-26), which fixes setup on Python
-  3.15 and adds the experimental Vulkan renderer choice, FSR 1 upscaling and
-  a DPI-aware window. `v0.1.5` (2026-12-12) added the language setting,
+  current one is `v0.1.7` (tagged 2026-12-27), which fixes the Python check
+  described below. `v0.1.6` (2026-12-26) fixed setup on Python 3.15 and added
+  the experimental Vulkan renderer choice, FSR 1 upscaling and a DPI-aware
+  window. `v0.1.5` (2026-12-12) added the language setting,
   key and controller remapping with game-action names, mouse aim, the D3D11
   glow and CPU briefing fixes, and the 4K and mipmap defaults, on
   xboxrecomp v0.19.0. `v0.1.4` was never published, and its draft is deleted;
@@ -201,9 +202,9 @@ North American executable.
   from a batch shim, and records why a build stage failed in its log
   ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)).
 - Releases `v0.1.2` to `v0.1.6` can report Python as missing when it is
-  installed under a folder with accented letters, such as an accented Windows user name.
-  This is fixed in the source but not yet in a release, and the message now
-  also names a Python that is too old
+  installed under a folder with accented letters, such as an accented Windows
+  user name. `v0.1.7` fixes this, and its message also names a Python that is
+  too old
   ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)).
 - `v0.1.6` also fixes two reported problems. The crash when reinforcements arrive in the first mission
   (issues #7 and #11) came from a missing function, which the build now

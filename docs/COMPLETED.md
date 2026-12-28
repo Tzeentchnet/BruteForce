@@ -800,8 +800,8 @@ long-session acceptance remain open.
   in the recomp.fyi `.recomp.json`.
 - `Brute Force.cmd` could report Python as missing when it was installed.
   Found on 2026-12-27 while reviewing a player's log that held only that
-  message; whether that player was affected is not known. Fixed the same day,
-  after release `v0.1.6`.
+  message; whether that player was affected is not known. Fixed the same day
+  and shipped in release `v0.1.7`.
   - Every release from `v0.1.2` to `v0.1.6` read the interpreter's path from
     Python's output. Python writes it in the ANSI code page and cmd reads it in
     the console's, so a path with accented letters, such as a per-user install
@@ -899,6 +899,10 @@ long-session acceptance remain open.
   the release was published. The open freeze and black-screen reports made
   against `v0.1.5` are not known to be fixed by it. `recomplauncher.json` validates
   against its published schema.
+- Release `v0.1.7` (tagged 2026-12-27) carries only the `Brute Force.cmd`
+  Python check fix above. The game's source, seeds, toolkit pin and
+  `recomplauncher.json` are the same as in `v0.1.6`, so an existing build stays
+  valid.
 - The crash when the first mission's reinforcements arrive (issues #7 and
   #11) came from a virtual-call thunk at `0x0001D8F0` that discovery missed.
   It and one other missed method, `0x0002E490`, are seeded in release `v0.1.6`

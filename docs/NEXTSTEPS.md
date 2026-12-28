@@ -819,7 +819,7 @@ separate synchronization, presenter, pushbuffer and toolkit suite passed 61.
 These are synthetic results, not a title comparison.
 
 - RecompLauncher support has shipped since release `v0.1.0`; the latest
-  release is `v0.1.6` (tagged 2026-12-26), on xboxrecomp v0.19.0. The release
+  release is `v0.1.7` (tagged 2026-12-27), on xboxrecomp v0.19.0. The release
   history is in [COMPLETED](COMPLETED.md#d-pipeline-and-compatibility).
   The game is in RecompLauncher's catalog, and the README leads with that
   path (2026-12-26). Remaining: install the latest release through the

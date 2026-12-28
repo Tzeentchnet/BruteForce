@@ -495,9 +495,12 @@ apply unchanged, except that setup needs only the `capstone` package from
 `Brute Force.cmd` uses the first Python 3.10 or later it can run: `python.exe`
 on PATH, then the `py` launcher, so a python.org install works without "Add
 python.exe to PATH". The Microsoft Store's `python.exe` alias is skipped. If
-neither is found, setup fails with exit code 9009. Close and reopen
-RecompLauncher after installing Python, Git or CMake so that it sees the new
-install, then set the game up again.
+neither is found, setup fails with exit code 9009; when the only Python found
+is older than 3.10, the message gives its version. Releases `v0.1.2` to
+`v0.1.6` also report Python as missing when it is installed under a folder with
+accented letters, such as a Windows user folder; there, install Python for all
+users. Close and reopen RecompLauncher after installing Python, Git or CMake so
+that it sees the new install, then set the game up again.
 
 Both launcher steps run `Brute Force.cmd` with arguments. Without arguments,
 `Brute Force.cmd` still opens the launcher window described above.

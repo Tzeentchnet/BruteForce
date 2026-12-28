@@ -798,6 +798,25 @@ long-session acceptance remain open.
   2026-11-28. There is no `v0.1.1` release: that tag was pushed by mistake on
   the commit before the fix, and its release was left as an unpublished draft. The same change listed `recomplauncher.json` under `launchers`
   in the recomp.fyi `.recomp.json`.
+- `Brute Force.cmd` could report Python as missing when it was installed.
+  Found on 2026-12-27 while reviewing a player's log that held only that
+  message; whether that player was affected is not known. Fixed the same day,
+  after release `v0.1.6`.
+  - Every release from `v0.1.2` to `v0.1.6` read the interpreter's path from
+    Python's output. Python writes it in the ANSI code page and cmd reads it in
+    the console's, so a path with accented letters, such as a per-user install
+    under an accented Windows user name, did not match any file. Reproduced
+    with Python 3.13 under a folder named `José`: console code pages 437, 850
+    and 65001 exited 9009, and 1252 worked. The batch file now runs Python by
+    its command and reads only plain ASCII from it. Python itself starts the
+    `pythonw.exe` beside it for the launcher window.
+  - A Python older than 3.10 gave the same message without saying so. The
+    message now adds, for example, `(found only 3.9.13)`.
+  - Synthetic batch tests cover both, with and without arguments, a Python
+    without `pythonw.exe`, and an old Python on PATH beside a newer one behind
+    `py`. The accented and old-version tests failed on the previous script.
+    By hand, the real launcher window opened with only the Store alias and
+    `py` on PATH. RecompLauncher itself was not used.
 - A player reported two setup failures, both addressed on 2026-12-26 and
   shipped in release `v0.1.6`.
   - With Python 3.15.3, disc extraction stopped with `AttributeError:

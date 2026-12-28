@@ -200,6 +200,11 @@ North American executable.
   The same change names missing build tools before a build starts, starts CMake
   from a batch shim, and records why a build stage failed in its log
   ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)).
+- Releases `v0.1.2` to `v0.1.6` can report Python as missing when it is
+  installed under a folder with accented letters, such as an accented Windows user name.
+  This is fixed in the source but not yet in a release, and the message now
+  also names a Python that is too old
+  ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)).
 - `v0.1.6` also fixes two reported problems. The crash when reinforcements arrive in the first mission
   (issues #7 and #11) came from a missing function, which the build now
   includes; nobody has played that scene with the fix yet. Setup also

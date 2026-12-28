@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import tkinter as tk
+import venv
 
 import pytest
 
@@ -632,7 +633,113 @@ def test_batch_without_python_names_the_requirement_and_returns_9009(tmp_path):
     )
     assert result.returncode == 9009, f"{result.stdout}\n{result.stderr}"
     assert "Python 3.10 or later" in result.stdout
+    assert "found only" not in result.stdout
     assert "RAN" not in result.stdout
+
+
+def _python_install(folder, version=None):
+    """A runnable Python in its own folder, optionally claiming an older version."""
+    venv.create(folder, with_pip=False)
+    if version is not None:
+        (folder / "Lib" / "site-packages" / "sitecustomize.py").write_text(
+            "import sys\n"
+            f"sys.version_info = {tuple(int(part) for part in version.split('.'))}\n"
+            f"sys.version = '{version} (synthetic)'\n",
+            encoding="utf-8",
+        )
+    return folder / "Scripts"
+
+
+def _batch_env(*folders):
+    """An environment whose PATH holds only these folders and System32."""
+    env = os.environ.copy()
+    # Python's default output encoding, as on a player's PC.
+    for name in ("PYTHONIOENCODING", "PYTHONUTF8"):
+        env.pop(name, None)
+    # Not C:\Windows, where an all-users install puts py.exe.
+    system = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    env["PATH"] = os.pathsep.join([*map(str, folders), str(system)])
+    return env
+
+
+def _run_batch_in_us_code_page(tmp_path, root, env, *args):
+    wrapper = tmp_path / "run.cmd"
+    wrapper.write_bytes(b"@chcp 437 >nul\r\n@call \"%BRUTEFORCE_BATCH_UNDER_TEST%\" %*\r\n")
+    env = {**env, "BRUTEFORCE_BATCH_UNDER_TEST": str(root / "Brute Force.cmd")}
+    return subprocess.run(
+        [str(wrapper), *args], cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
+        capture_output=True, text=True, errors="replace", timeout=30,
+        # Its own console, so that this one keeps its code page.
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
+def test_batch_finds_python_under_an_accented_user_folder(tmp_path):
+    root = _headless_batch_root(tmp_path)
+    scripts = _python_install(tmp_path / "Jos\u00e9" / "Python")
+    result = _run_batch_in_us_code_page(tmp_path, root, _batch_env(scripts), "--prepare")
+    assert result.returncode == 7, f"{result.stdout}\n{result.stderr}"
+    assert "RAN" in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
+@pytest.mark.parametrize("windowless", [True, False])
+def test_batch_opens_the_window_with_python_under_an_accented_user_folder(tmp_path, windowless):
+    root = _headless_batch_root(tmp_path)
+    (root / "tools" / "launcher.py").write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "marker = Path(os.environ['BRUTEFORCE_BATCH_TEST_MARKER'])\n"
+        "partial = marker.with_suffix('.tmp')\n"
+        "partial.write_text(json.dumps({'cwd': os.getcwd(), 'argv': sys.argv[1:],"
+        " 'python': sys.executable}), encoding='utf-8')\n"
+        "partial.rename(marker)\n",
+        encoding="utf-8",
+    )
+    scripts = _python_install(tmp_path / "Jos\u00e9" / "Python")
+    if not windowless:
+        # Some installs have no pythonw.exe; the launcher then keeps the console.
+        (scripts / "pythonw.exe").unlink()
+    marker = tmp_path / "window.json"
+    env = _batch_env(scripts)
+    env["BRUTEFORCE_BATCH_TEST_MARKER"] = str(marker)
+    result = _run_batch_in_us_code_page(tmp_path, root, env)
+    assert result.returncode == 0, f"{result.stdout}\n{result.stderr}"
+    deadline = time.monotonic() + 10
+    while not marker.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert marker.exists(), f"The launcher did not start: {result.stdout}\n{result.stderr}"
+    started = json.loads(marker.read_text(encoding="utf-8"))
+    assert Path(started["cwd"]).resolve() == root.resolve()
+    assert started["argv"] == []
+    expected = scripts / ("pythonw.exe" if windowless else "python.exe")
+    assert Path(started["python"]) == expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
+@pytest.mark.parametrize("args", [("--prepare",), ()])
+def test_batch_names_a_python_that_is_too_old(tmp_path, args):
+    root = _headless_batch_root(tmp_path)
+    scripts = _python_install(tmp_path / "Python39", "3.9.13")
+    result = _run_batch_in_us_code_page(tmp_path, root, _batch_env(scripts), *args)
+    assert result.returncode == 9009, f"{result.stdout}\n{result.stderr}"
+    assert "Missing: Python 3.10 or later (found only 3.9.13). Install it from" in result.stdout
+    assert "RAN" not in result.stdout
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows batch launcher")
+def test_batch_passes_over_an_old_python_for_the_py_launcher(tmp_path):
+    py = shutil.which("py.exe")
+    if py is None:
+        pytest.skip("the py launcher is unavailable")
+    root = _headless_batch_root(tmp_path)
+    scripts = _python_install(tmp_path / "Python39", "3.9.13")
+    env = _batch_env(scripts, Path(py).parent)
+    result = _run_batch_in_us_code_page(tmp_path, root, env, "--prepare")
+    assert result.returncode == 7, f"{result.stdout}\n{result.stderr}"
+    assert "RAN" in result.stdout
+    assert "Missing" not in result.stdout
 
 
 def test_headless_prepare_forwards_to_the_build_setup(monkeypatch):

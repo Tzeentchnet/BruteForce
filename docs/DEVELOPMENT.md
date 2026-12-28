@@ -24,13 +24,14 @@ batch shim test needs Windows:
 python -m pytest -q tests\test_build.py -k "disc_paths or reserved_names or build_tools or python_packages or a_stage"
 ```
 
-The RecompLauncher setup and play modes, the batch file's argument path, the
-data folder, and the agreement between `recomplauncher.json` settings and the
-launcher's choices have a focused selection. The batch tests need Windows:
+The RecompLauncher setup and play modes, the batch file's argument path and
+Python check, the data folder, and the agreement between `recomplauncher.json`
+settings and the launcher's choices have a focused selection. The batch tests
+need Windows:
 
 ```powershell
 python -m pytest -q tests\test_build.py tests\test_launcher.py `
-  -k "prepare or build_tools or visual_studio or stale or heartbeat or headless or recomplauncher or requested_log or data_folder or settings_follow"
+  -k "prepare or build_tools or visual_studio or stale or heartbeat or headless or batch or recomplauncher or requested_log or data_folder or settings_follow"
 ```
 
 The disc check (untouched and patched executables, the description of an

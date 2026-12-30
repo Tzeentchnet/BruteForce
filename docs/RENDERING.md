@@ -18,9 +18,10 @@ gates. The framework version and ordered patches are pinned by
 
 The recompiled title still submits Xbox NV2A graphics commands. The
 xboxrecomp runtime walks and executes those commands, using either its
-software rasterizer or a registered rendering backend. The experimental
-Direct3D 11 backend translates the relevant state and draws into host GPU
-resources; it does not replace the game engine with a native PC renderer.
+software rasterizer or a registered rendering backend. The Direct3D 11
+backend, the launchers' default, translates the relevant state and draws
+into host GPU resources; it does not replace the game engine with a native
+PC renderer. An experimental Vulkan backend does the same work.
 
 ```text
   Statically recompiled guest game
@@ -40,8 +41,9 @@ resources; it does not replace the game engine with a native PC renderer.
 ```
 
 The normal framebuffer handoff produces a CPU-side snapshot, optionally
-composes video, and sends it to the window presenter. The default-off Vulkan
-provider can consume an exact-frame completed image, but CPU-required routes
+composes video, and sends it to the window presenter. The Vulkan provider
+(`RECOMP_VULKAN_PRESENT=1`, off by default but set by both launchers for
+Vulkan) can consume an exact-frame completed image, but CPU-required routes
 still use that snapshot. The shared GPU path is an optional scale-1
 presentation optimization and the required high-resolution handoff for
 scaled D3D11 modes; it is not a replacement for guest readback.
@@ -52,14 +54,16 @@ correct image.
 The accepted 2026-11-20 direction is to make Vulkan the fresh graphical
 default, with Direct3D 12 as an automatic startup fallback. An explicit
 Vulkan 1.3 backend now implements the base contract, CPU-transformed extended
-batches, four texture stages, register combiners, cube maps and precise
-visibility through mandatory guest readback and the existing CPU presenter.
+batches, four texture stages, register combiners, cube maps, precise
+visibility, render scaling and mandatory guest readback. Since 2026-12-14
+both launchers offer it as an experimental renderer.
 Eligible untransformed vertex-program batches also run in a static SPIR-V
 interpreter from gathered float inputs, with a compute readback verifier.
-The default-off mip switch also exposes supplied 2D/cube chains. Its captured
-Basic Controls frame is near the matched D3D11 output, and reviewed movement
-guest-surface captures now retain the same tutorial scene and camera route.
-CPU/PVIDEO writes made before GPU ownership are preserved. The default-off
+The mip switch, which the launchers turn on, also exposes supplied 2D/cube
+chains. Its captured Basic Controls frame is near the matched D3D11 output,
+and reviewed movement guest-surface captures now retain the same tutorial
+scene and camera route.
+CPU/PVIDEO writes made before GPU ownership are preserved. The
 native presenter now reaches operator-confirmed visible Basic Controls
 through a validation-enabled FIFO swap chain. The opening Bink movies were
 not observed in that audio-off run or its audio-off retry. A later bounded
@@ -99,18 +103,25 @@ and [packed-alias investigation](./FINDINGS.md#packed-depthstencil-aliases-and-s
 | Method runs (upstream #365; local patch 0046 retired) | [patch 0008](../patches/xboxrecomp/0008-experimental-pgraph-and-staged-walker.patch), [patch 0025](../patches/xboxrecomp/0025-gpu-audit.patch) |
 | Default-off zero-delay guest-poll backoff | [patch 0047](../patches/xboxrecomp/0047-zero-delay-sleep.patch), [main.c](../src/main.c), [build.py](../tools/build.py) |
 | Default-off null-handle skip in wait-any waits | [patch 0061](../patches/xboxrecomp/0061-wait-any-skip-null.patch), [main.c](../src/main.c), [build.py](../tools/build.py) |
+| Event-driven PFB flush wait | [patch 0036](../patches/xboxrecomp/0036-event-driven-pfb-flush-wait.patch) |
+| Near-plane modes, including HUD-safe | [patch 0011](../patches/xboxrecomp/0011-experimental-program-near-plane.patch), [patch 0029](../patches/xboxrecomp/0029-hud-safe-near-plane.patch) |
+| CPU clear rectangle | [patch 0053](../patches/xboxrecomp/0053-cpu-clear-rect.patch) |
 | Host-owned framebuffer presentation provider | [patch 0048](../patches/xboxrecomp/0048-present-provider.patch) |
+| Vulkan presentation provider: surface, swap chain, source queue and final filters | [vulkan_present.c](../src/gpu/vulkan_present.c), [vulkan_present.hlsl](../src/gpu/vulkan_present.hlsl) |
 | Extended backend interface and vertex-program batches | [patch 0016](../patches/xboxrecomp/0016-extended-render-backend.patch), [patch 0017](../patches/xboxrecomp/0017-gpu-vertex-programs.patch) |
 | D3D11 device, surfaces, state, draws, queries and readback | [d3d11_backend.c](../src/gpu/d3d11_backend.c) |
 | Vulkan loader, device, surfaces, base/extended/VSH draws, combiners, queries and readback | [vulkan_backend.c](../src/gpu/vulkan_backend.c), [vulkan_base.hlsl](../src/gpu/vulkan_base.hlsl) |
 | Transactional renderer startup and checked surface layout | [renderer_startup.c](../src/gpu/renderer_startup.c), [surface_layout.c](../src/gpu/surface_layout.c) |
 | Renderer-neutral render-scale authority | [render_scale.c](../src/gpu/render_scale.c), [render_scale.h](../src/gpu/render_scale.h) |
 | D3D11 seed/readback/final resolves | [render_scale_d3d11.c](../src/gpu/render_scale_d3d11.c), [render_scale_d3d11.h](../src/gpu/render_scale_d3d11.h) |
-| Vulkan fixed-scale surfaces and seed/readback resolves | [vulkan_backend.c](../src/gpu/vulkan_backend.c), [vulkan_base.hlsl](../src/gpu/vulkan_base.hlsl) |
-| Texture layout, decode and sampling | [texture_layout.c](../src/gpu/texture_layout.c), [texture_filter.c](../src/gpu/texture_filter.c), [texture_decode.c](../src/gpu/texture_decode.c), [texture_sampler.c](../src/gpu/texture_sampler.c), [d3d11_backend.c](../src/gpu/d3d11_backend.c), [vulkan_backend.c](../src/gpu/vulkan_backend.c) |
-| Generated vertex and combiner shaders | [vsh_hlsl.c](../src/gpu/vsh_hlsl.c), [rc_hlsl.c](../src/gpu/rc_hlsl.c), [shader_cache.c](../src/gpu/shader_cache.c) |
+| Vulkan scaled surfaces and seed/readback resolves | [vulkan_backend.c](../src/gpu/vulkan_backend.c), [vulkan_base.hlsl](../src/gpu/vulkan_base.hlsl) |
+| Build-time SPIR-V | [compile_vulkan_shaders.py](../tools/compile_vulkan_shaders.py) |
+| FSR 1 source, its embedding and the D3D11 filter diagnostics | [fidelityfx_fsr](../src/fidelityfx_fsr/NOTICE.md), [embed_fsr1.py](../tools/embed_fsr1.py), [upscale_diag_d3d11.c](../src/gpu/upscale_diag_d3d11.c) |
+| Texture layout, decode and sampling | [texture_layout.c](../src/gpu/texture_layout.c), [texture_filter.c](../src/gpu/texture_filter.c), [texture_decode.c](../src/gpu/texture_decode.c), [texture_sampler.c](../src/gpu/texture_sampler.c), [guest_snapshot.c](../src/gpu/guest_snapshot.c), [d3d11_backend.c](../src/gpu/d3d11_backend.c), [vulkan_backend.c](../src/gpu/vulkan_backend.c) |
+| Generated vertex and combiner shaders | [vsh_hlsl.c](../src/gpu/vsh_hlsl.c), [rc_hlsl.c](../src/gpu/rc_hlsl.c), [combiner_state.c](../src/gpu/combiner_state.c), [shader_cache.c](../src/gpu/shader_cache.c) |
 | Null renderer and surface-read probe | [null_backend.c](../src/gpu/null_backend.c) |
 | Frame handoff and optional shared presentation | [upstream snapshot synchronization](https://github.com/sp00nznet/xboxrecomp/pull/300), [patch 0024](../patches/xboxrecomp/0024-gpu-shared-presentation.patch), [patch 0028](../patches/xboxrecomp/0028-scaled-gpu-presentation.patch) |
+| Framework presenter: device loss, FSR 1 stretch, DPI awareness | [patch 0038](../patches/xboxrecomp/0038-presenter-device-loss.patch), [patch 0059](../patches/xboxrecomp/0059-present-fsr1.patch), [patch 0060](../patches/xboxrecomp/0060-dpi-aware-window.patch) |
 | Measurements and capture | [bench.py](../tools/bench.py), [patch 0014](../patches/xboxrecomp/0014-frame-statistics.patch), [patch 0026](../patches/xboxrecomp/0026-flip-id-frame-captures.patch), [patch 0027](../patches/xboxrecomp/0027-presenter-source-captures.patch) |
 
 The setup-created `.deps\xboxrecomp` checkout contains the patched
@@ -154,8 +165,9 @@ framework-gathered float inputs. `vsh_raw_ok` remains unset, so raw guest
 streams still pass through `fetch_attr`; programs that write constants keep
 the exact CPU interpreter fallback.
 Its Vulkan queue, command slots, surfaces, textures, pipelines, queries and
-fences are backend-owned; the executor and presenter receive no Vulkan
-objects.
+fences are backend-owned; the executor and the framework presenter receive
+no Vulkan objects. Only the project's own Vulkan presentation provider shares
+the device and queue.
 
 The guest graphics hooks in [recomp_manual.c](../src/recomp_manual.c)
 validate and register the title's semaphore target and, when enabled, its
@@ -468,16 +480,20 @@ the physical-to-logical area ratio, so counts remain guest-screen pixels.
 Native presentation receives the physical image unchanged through the
 existing completed-image queue. The provider draws the final picture with
 the D3D11 resolve's filter choice: box, Catmull-Rom or FSR 1; see
-[Vulkan presentation filters](#vulkan-presentation-filters). The validation-enabled NVIDIA and AMD fixture runs a scale-2 child
+[Vulkan presentation filters](#vulkan-presentation-filters).
+
+The validation-enabled NVIDIA and AMD fixture runs a scale-2 child
 process covering clears, exact half-surface coverage, sub-guest-pixel
 coverage, CPU-written seeding, window clipping, normalized visibility,
 physical depth testing, full and subregion aliases, clear rectangles and the
 native presentation routes. It establishes synthetic backend semantics, not
 scaled retail parity or performance. Validation-clean retail runs at fixed
 scale 2 and in native mode with live window resizes are recorded in
-[FINDINGS](FINDINGS.md#vulkan-scaled-and-native-mode-retail-runs-2026-11-23).
-They also show that, because the executable is not DPI-aware, the
-provider's output size is in logical pixels on scaled displays.
+[FINDINGS](FINDINGS.md#vulkan-scaled-and-native-mode-retail-runs-2026-11-23);
+neither had a matched D3D11 run at the same scale. Those runs predate patch
+0060, so on the scaled display the provider's output size was in logical
+pixels. The executable is now DPI aware; the matching Vulkan check on a
+scaled display is still open (NEXTSTEPS F-V2).
 
 ### Extended combiners, GPU vertex programs, and visibility
 
@@ -524,13 +540,24 @@ interval was only 1.261 flips/s and is not A/B/A performance evidence.
 
 ### Shader and dependency policy
 
-Vulkan and D3D12 should share the existing HLSL generators rather than grow
-two independently maintained NV2A shader languages. A pinned DirectX Shader
-Compiler version will compile the same generated source to SPIR-V for Vulkan
-and DXIL for D3D12. D3D11 keeps its existing `D3DCompile` path until a
+**As built.** All Vulkan shaders are static HLSL, compiled to SPIR-V when
+the project is built. They interpret the NV2A vertex program and combiner
+state from buffers, so there is no per-program or per-combiner shader and no
+runtime compiler. D3D11 instead generates HLSL per vertex program and
+combiner state ([vsh_hlsl.c](../src/gpu/vsh_hlsl.c),
+[rc_hlsl.c](../src/gpu/rc_hlsl.c)) and compiles it with `D3DCompile`. The two
+paths therefore hold separate implementations of the same NV2A rules, kept
+in agreement by the shared fixtures and by `RECOMP_GPU_VSH_VERIFY`.
+
+**Original policy, not implemented.** The 2026-11-20 plan was for Vulkan and
+D3D12 to share the D3D11 HLSL generators, with one pinned DXC version
+compiling the same generated source to SPIR-V and DXIL. That remains the
+option if interpretation proves too slow or when D3D12 starts; it is not a
+description of the current backend. D3D11 keeps `D3DCompile` until a
 separate, measured migration is justified.
 
-Shader-cache identity must include at least the backend, DXC version, target
+If generated shaders are ever cached for Vulkan or D3D12, the cache identity
+must include at least the backend, DXC version, target
 environment/profile, compile flags, descriptor/root-signature ABI, generated
 source, and relevant renderer options. D3D11 bytecode is never reusable by
 Vulkan or D3D12. Cache incompatibility must miss or reject explicitly rather
@@ -539,12 +566,15 @@ than loading bytecode under the wrong API contract.
 The build pins Vulkan-Headers `vulkan-sdk-1.4.363.0` at commit
 `6802bb4733b63ed5efd3adb308a6c885ef180ea1` and DXC `v1.9.2609`. The DXC
 archive SHA-256 is
-`ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1`;
-the installer also verifies the header tree, required compiler files and
-archive extraction paths. Build-time DXC compiles nine base, partial-clear, extended and VSH
-HLSL entry points to Vulkan 1.3 SPIR-V. Both `build.py` and direct CMake
-configuration compare the required extracted DXC files with the verified
-archive before executing the compiler. End users need no Vulkan SDK.
+`ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1`; the
+installer also verifies the header tree, required compiler files and archive
+extraction paths. Build-time DXC compiles 17 HLSL entry points to Vulkan 1.3
+SPIR-V: 12 from `vulkan_base.hlsl` (base, partial clear, extended, vertex
+program with its geometry stage and verifier, and the scale resolves) and
+five from `vulkan_present.hlsl` (the full-screen vertex shader, box,
+Catmull-Rom, EASU and RCAS). Both `build.py` and direct CMake configuration
+compare the required extracted DXC files with the verified archive before
+executing the compiler. End users need no Vulkan SDK.
 
 The backend requires a Vulkan 1.3 loader and device, dynamic rendering,
 `shaderDemoteToHelperInvocation`, geometry shaders, shader clip distances,
@@ -592,8 +622,9 @@ first rejects new calls, waits for in-flight callbacks, then invokes the
 provider exactly once. With no provider registered, the existing GDI and
 D3D11 paths are unchanged.
 
-The default-off downstream Vulkan provider now implements that split behind
-`RECOMP_VULKAN_PRESENT=1`. The host service creates the window while the
+The downstream Vulkan provider now implements that split behind
+`RECOMP_VULKAN_PRESENT=1`. The executable leaves it off; both launchers set
+it whenever Vulkan is selected. The host service creates the window while the
 provider owns its Win32 Vulkan surface, swap chain, acquisition, resize,
 the aspect-fitted final picture and its filter, VSync mode and
 presentation. The backend and
@@ -688,8 +719,9 @@ the smallest renderer-neutral seam that maintainers approve.
 
 Making Vulkan depend on importing into the current D3D11 keyed-mutex
 presenter would turn cross-API interop into a default hardware requirement
-and is not the target architecture. The current D3D11 shared path remains intact, and omitting the default-off
-Vulkan switch leaves instance and device presentation requirements disabled.
+and is not the target architecture. The current D3D11 shared path remains
+intact, and omitting `RECOMP_VULKAN_PRESENT` leaves instance and device
+presentation requirements disabled.
 
 The API primitives may differ, but their externally visible ordering may
 not:
@@ -717,19 +749,19 @@ The migration proceeds in independently reviewable stages:
 The project has adopted the v0.18/#319 contract baseline, added selector
 lifecycle coverage, extracted checked surface/texture layouts and guest
 snapshots, pinned the dependencies, and completed stage 4's base,
-CPU-transformed pixel-pipeline and gathered-input GPU-VSH subset. Stage 5 is in progress: the
-CPU-presented retail path now reaches a near-matched Basic Controls state with
-exact 2D/cube/mip texture reuse, register combiners, compatible color aliases
-and precise visibility. Its default-inactive host presentation-provider seam
-and the downstream Vulkan WSI module are implemented and synthetic-tested.
-The WSI fixture uses real NVIDIA and AMD surfaces and swap chains with
-validation enabled. One validation-enabled retail run reached an operator-
-confirmed visible Basic Controls screen through its 640x480 FIFO swap chain;
-opening movies were not observed because both attempts disabled audio. A
-bounded audio-on no-script trace subsequently opened the movie files and
-produced changing CPU-owned frames through the native provider.
-Stages 2-3 continue as full parity reveals proven generic seams; stages 6-9
-remain open.
+CPU-transformed pixel-pipeline and gathered-input GPU-VSH subset. Stage 5 is
+in progress: the CPU-presented retail path now reaches a near-matched Basic
+Controls state with exact 2D/cube/mip texture reuse, register combiners,
+compatible color aliases and precise visibility. Its default-inactive host
+presentation-provider seam and the downstream Vulkan WSI module are
+implemented and synthetic-tested. The WSI fixture uses real NVIDIA and AMD
+surfaces and swap chains with validation enabled. One validation-enabled
+retail run reached an operator- confirmed visible Basic Controls screen
+through its 640x480 FIFO swap chain; opening movies were not observed because
+both attempts disabled audio. A bounded audio-on no-script trace subsequently
+opened the movie files and produced changing CPU-owned frames through the
+native provider. Stages 2-3 continue as full parity reveals proven generic
+seams; stages 6-9 remain open.
 
 1. **Adopt the accepted contract baseline.** Reuse the merged
    sp00nznet/xboxrecomp#319 fixture; do not duplicate it. Add project tests
@@ -792,7 +824,9 @@ remain open.
    inside draw callbacks, 13.54% to mandatory readback and 11.97% to
    asynchronous report polling, versus 0.56% to backend gathered-vertex
    copies. Draw, texture, wait, report-completion and fence-poll counters have
-   nested boundaries and are not additive.    Report polls whose oldest item is both unsubmitted and younger than the
+   nested boundaries and are not additive.
+
+   Report polls whose oldest item is both unsubmitted and younger than the
    existing 0.25 ms flush deadline are now deferred; assigned reports,
    backpressure, synchronous drains and guest-visible ordering are unchanged,
    and a forced pre-deadline/aged-report fixture passes on both available GPU
@@ -1080,7 +1114,8 @@ linear, swizzled, paletted and compressed layouts within their supported
 formats. Eligible DXT blocks are uploaded as BC textures, eligible linear
 32-bit colour data can be uploaded directly, and common formats use compute
 decoding. A CPU decode path remains available as a fallback and for
-comparison. By default the renderer exposes level 0 only, while retaining
+comparison. Without `RECOMP_GPU_MIPS=1`, which the launchers set and the
+bare executable does not, the renderer exposes level 0 only, while retaining
 the guest's declared mip padding for cube-face spacing.
 
 Render-target and enabled depth/stencil aliases are checked before the
@@ -1222,11 +1257,13 @@ usable mip range. `D3D11_FILTER_ANISOTROPIC` also filters between mips
 linearly; the shared filter state makes Vulkan's separate mip mode linear in
 that case too, so a nearest-mip title filter becomes linear on both. Vulkan
 requires the `samplerAnisotropy` device feature only when the option is
-active, and caps the ratio at the device's `maxSamplerAnisotropy`. Full effective D3D11 sampler descriptors, including LOD clamps and
-bias, key its sampler cache; Vulkan currently creates bounded transient
-samplers per draw. The CPU reference still samples level zero, so enabled
-mips and anisotropy are intentional image differences, not proof of G4
-equivalence.
+active, and caps the ratio at the device's `maxSamplerAnisotropy`. Both
+backends cache samplers. D3D11 keys them on the full effective descriptor,
+including LOD clamps and bias; Vulkan keys them on the guest filter and
+CONTROL0 words, the exposed level count and the two address modes, holds at
+most 512, and stops with a diagnostic if that is exceeded. The CPU reference
+still samples level zero, so enabled mips and anisotropy are intentional
+image differences, not proof of G4 equivalence.
 
 Deterministically unsupported non-P8 CPU decodes, when no GPU decode was
 attempted, receive bounded negative cache entries. Retryable upload failures
@@ -1348,24 +1385,23 @@ without independently verified NV2A semantics.
 stages and register-combiner configuration, including up to eight general
 combiner stages and the final combiner. It follows the current CPU
 implementation, including known gaps: bump-environment and dot-product
-stage modes read zero. Texture sampling is level zero by default; the
-experimental mip path above lets the D3D11 sampler select exposed levels.
-Colours and fog
+stage modes read zero. Texture sampling is level zero unless the mip path
+above exposes more levels to the sampler. Colours and fog
 are interpolated affinely while texture coordinates are perspective-correct.
 The backend caches shader and D3D11 state objects.
 
 The optional persistent **combiner pixel-shader** cache is separate from the
-texture cache. `RECOMP_GPU_PSCACHE=1` stores validated bytecode under the data folder's
-`cache\shader-cache` when launched through `build.py` or a launcher, and
-under `%LOCALAPPDATA%\BruteForce\shader-cache` when the executable is started
-directly, keyed by generated
-source, compiler binary and compilation inputs. It is off by default; other
-shader types are not covered. Cache errors are logged and compiled shaders
-can still run. See the [launcher and cache findings](./FINDINGS.md#launcher-and-pixel-shader-cache).
-Blood Wake v0.3.1 additionally precompiles vertex variants observed through
-its title-specific shader-creation wrapper during loading. That is a
-discovery and cache-warm-up pattern, not directly reusable addresses or
-shader lists for this title.
+texture cache. `RECOMP_GPU_PSCACHE=1` stores validated bytecode under the
+data folder's `cache\shader-cache` when launched through `build.py` or a
+launcher, and under `%LOCALAPPDATA%\BruteForce\shader-cache` when the
+executable is started directly, keyed by generated source, compiler binary
+and compilation inputs. The launchers turn it on for D3D11; the bare
+executable leaves it off. Other shader types are not covered. Cache errors
+are logged and compiled shaders can still run. See the [launcher and cache
+findings](./FINDINGS.md#launcher-and-pixel-shader-cache). Blood Wake v0.3.1
+additionally precompiles vertex variants observed through its title-specific
+shader-creation wrapper during loading. That is a discovery and cache-warm-up
+pattern, not directly reusable addresses or shader lists for this title.
 
 ### Raster state, clipping and known differences
 
@@ -1520,8 +1556,8 @@ setting-to-environment mapping.
 
 | Setting | Fresh launcher default | Notes |
 | --- | --- | --- |
-| Renderer | D3D11 hardware | The launcher and graphical `build.py` runs select D3D11 unless `RECOMP_GPU` explicitly selects `vulkan`, `cpu` or `null`. Vulkan is a non-default bring-up path with CPU-transformed extended draws; CPU remains the correctness reference, and `null` is a probe. `RECOMP_D3D11_WARP=1` selects the D3D11 software device. |
-| Internal resolution | 2160p (`RECOMP_GPU_SCALE=4.5`) | Native, 1440p, 1080p, 720p and 480p guest are available for D3D11. The CPU renderer remains at guest resolution. The executable without a launcher, and the benchmarks, keep scale 1. |
+| Renderer | D3D11 hardware | The launcher and graphical `build.py` runs select D3D11 unless `RECOMP_GPU` explicitly selects `vulkan`, `cpu` or `null`. Vulkan is an experimental choice in both launchers, which also set `RECOMP_VULKAN_PRESENT=1` for it; CPU remains the correctness reference, and `null` is a probe. `RECOMP_D3D11_WARP=1` selects the D3D11 software device. |
+| Internal resolution | 2160p (`RECOMP_GPU_SCALE=4.5`) | Native, 1440p, 1080p, 720p and 480p guest are available for D3D11 and Vulkan. The CPU renderer remains at guest resolution. The executable without a launcher, and the benchmarks, keep scale 1. |
 | Vertex programs / texture decoding | GPU / GPU where supported | CPU fallbacks remain; `RECOMP_GPU_VSH=0` and `RECOMP_GPU_TEX_DECODE=0` are comparison switches. |
 | Guest mipmaps / anisotropy | On / off | The Graphics tab's one choice sets `RECOMP_GPU_MIPS=1` (supported supplied chains on D3D11 and Vulkan) and optionally `RECOMP_GPU_ANISO=1` (eligible samplers on D3D11 and Vulkan). The executable without a launcher, and the benchmarks, keep both off. |
 | Visibility | Asynchronous | The executable without a launcher stays synchronous; `RECOMP_GPU_ZPASS=sync` is the comparison path. |
@@ -1529,7 +1565,7 @@ setting-to-environment mapping.
 | Persistent pixel-shader cache | On | The executable without a launcher leaves it off; `RECOMP_GPU_PSCACHE=0` disables it. |
 | Window clip / near plane | Off / HUD-safe | HUD-safe retains non-additive UI and clips zero-depth additive draws. Legacy/inherit and full screen-zero remain comparison modes. Face culling is off unless separately enabled. |
 | Depth alias / stencil alias / shared presentation | Off / off / on (automatic at 4K) | Scaled modes reject both alias options and enable shared presentation automatically; at 480p shared presentation is off unless chosen. |
-| Window / upscaling / VSync | Windowed / 2x smooth / on | Display size is separate from a fixed internal-resolution preset; native mode follows its 4:3 picture. Upscaling sets the presenter filter and the D3D11 resolve's upscale together; FSR 1 (sharpening 0.2) is the experimental option. |
+| Window / upscaling / VSync | Windowed / 2x smooth / on | Display size is separate from a fixed internal-resolution preset; native mode follows its 4:3 picture. Upscaling sets the presenter filter and the scaled resolve's upscale together, on both hardware renderers; FSR 1 (sharpening 0.2) is the experimental option. |
 
 ### Vulkan option support
 
@@ -1643,9 +1679,10 @@ replace matched gameplay or original-hardware validation.
   verification readback and non-finite triangle rejection,
   exact 2D/cube texture cache/rewrite tracking, four texture stages, register
   combiners, compatible color render-target aliases, precise visibility and
-  default-off supplied mip chains, and an integrated retail draw/flip/readback
-  capture through the existing CPU presenter. Its default-off native path now
-  has a real Win32 Vulkan surface and swap chain, bounded source ownership,
+  supplied mip chains behind `RECOMP_GPU_MIPS=1`, and an integrated retail
+  draw/flip/readback capture through the existing CPU presenter. Its native
+  path (`RECOMP_VULKAN_PRESENT=1`) now has a real Win32 Vulkan surface and
+  swap chain, bounded source ownership,
   fitted scaling, resize, borderless-fullscreen enter/restore, VSync, CPU
   fallback, fatal surface loss and final composed-image pixels in synthetic
   cross-vendor tests. One retail native run reached visible Basic Controls.
@@ -1654,9 +1691,9 @@ replace matched gameplay or original-hardware validation.
   both Bink files and produced changing CPU-owned native-route frames. It
   still lacks physical movie review and direct raw guest-stream vertex
   fetch. Fixed numeric and native-mode render scaling pass synthetic
-  fixtures on both vendors but have no retail run. Surface
-  layout changes after creation fail rather
-  than migrate. In one matched Basic Controls capture, 134 of
+  fixtures on both vendors and one validation-clean retail run each, without
+  a matched D3D11 comparison at the same scale. Surface layout changes after
+  creation fail rather than migrate. In one matched Basic Controls capture, 134 of
   307,200 pixels
   (0.0436%) exceed 8/255 versus D3D11; mean channel error is 0.374562 and the
   maximum is 29. That closes the first stationary full-pixel-pipeline
@@ -1725,12 +1762,15 @@ replace matched gameplay or original-hardware validation.
   not by itself define how Brute Force should settle pending PFB flush,
   semaphore, report, flip, shared-present, and guest-readback work.
 - Fixed and native resolution controls and mip sampling have synthetic
-  coverage plus one integrated 4.5x movement bring-up. Representative gameplay
-  frames were valid, but the observed tutorial texture declared no lower mip
-  levels and the run was neither matched nor continuously reviewed.
-  Performance, VRAM headroom, broader title mip/LOD behavior and native 4K
-  display output remain unvalidated. The launchers default to 4K by user
-  decision (2026-12-11); the executable and benchmarks keep scale 1.
+  coverage plus one integrated 4.5x movement bring-up. Representative
+  gameplay frames were valid, but the run was neither matched nor
+  continuously reviewed. A later census found that 45-82% of the world's
+  texture bindings declare and request lower mip levels
+  ([FINDINGS](FINDINGS.md#mip-census)); whether the levels chosen match the
+  console is not established. Performance, VRAM headroom, broader title
+  mip/LOD behavior and native 4K display output remain unvalidated. The
+  launchers default to 4K by user decision (2026-12-11); the executable and
+  benchmarks keep scale 1.
 - A later Vulkan mip probe took the legacy script's wrong Join Deathmatch
   route and was stopped. It uploaded one supplied six-level format-`0x0E` BC
   chain without a Vulkan validation error, proving integrated title data

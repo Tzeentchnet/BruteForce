@@ -791,8 +791,9 @@ python tools\build.py run --experimental-tutorial
 Remove-Item Env:\RECOMP_GPU
 ```
 
-Vulkan continues to use the framework CPU presenter by default. To exercise
-the experimental host-owned Vulkan presentation path, enable it explicitly:
+Both launchers turn on native Vulkan presentation when Vulkan is selected.
+Started this way, from the command line, Vulkan uses the framework's CPU
+presenter unless you enable the native path explicitly:
 
 ```powershell
 $env:RECOMP_GPU = "vulkan"
@@ -803,13 +804,12 @@ Remove-Item Env:\RECOMP_GPU
 ```
 
 The native path owns its Win32 Vulkan surface and swap chain, preserves the
-picture aspect ratio, and uses `RECOMP_PRESENT_FILTER=point` for nearest
-scaling or `linear` by default; `fsr1` is accepted and drawn as `linear`. `RECOMP_PRESENT_VSYNC=0` prefers mailbox,
-then immediate presentation; the default `1` uses FIFO. Pinned frames,
-PVIDEO, and presenter-source capture still upload the supplied CPU pixels.
-Invalid option values, missing surface/swap-chain support, and presentation
-failures stop explicitly rather than falling back to D3D11 or GDI. The
-launcher does not expose this experimental switch yet.
+picture aspect ratio, and scales as described below. `RECOMP_PRESENT_VSYNC=0`
+prefers mailbox, then immediate presentation; the default `1` uses FIFO.
+Pinned frames, PVIDEO, and presenter-source capture still upload the supplied
+CPU pixels. Invalid option values, missing surface/swap-chain support, and
+presentation failures stop explicitly rather than falling back to D3D11 or
+GDI.
 
 The Vulkan runtime dynamically loads the system `vulkan-1.dll`; an end-user
 Vulkan SDK is not required. It automatically prefers discrete, integrated,
@@ -829,12 +829,14 @@ validation, but requires `VK_LAYER_KHRONOS_validation` and
 validation layer.
 
 Some D3D11 options have no Vulkan implementation. Setting
-`RECOMP_GPU_TEX_DECODE`, `RECOMP_GPU_ANISO`, `RECOMP_GPU_DEPTH_TEXTURE` or
-`RECOMP_GPU_STENCIL_ALIAS` to `1` with `RECOMP_GPU=vulkan` stops startup
-with `[GPU] explicit Vulkan startup invalid configuration at options:` and
-the reason. The game does not switch to another renderer; set them to `0`
-or clear them. `RECOMP_GPU_PSCACHE=1` and `RECOMP_GPU_DIRECT_PRESENT=1` do
-not apply to Vulkan; they are ignored with a log line. The full table is in
+`RECOMP_GPU_TEX_DECODE`, `RECOMP_GPU_DEPTH_TEXTURE` or
+`RECOMP_GPU_STENCIL_ALIAS` to `1` with `RECOMP_GPU=vulkan` stops startup with
+`[GPU] explicit Vulkan startup invalid configuration at options:` and the
+reason. The game does not switch to another renderer; set them to `0` or
+clear them. `RECOMP_GPU_ANISO=1` works with `RECOMP_GPU_MIPS=1` on a device
+that has anisotropic filtering. `RECOMP_GPU_PSCACHE=1` and
+`RECOMP_GPU_DIRECT_PRESENT=1` do not apply to Vulkan; they are ignored with a
+log line. The full table is in
 [RENDERING](RENDERING.md#vulkan-option-support).
 
 With `RECOMP_VULKAN_PRESENT=1`, Vulkan presentation scales the picture as
@@ -1153,7 +1155,7 @@ upscale to fit the output picture. Visibility-query samples are normalized
 back to guest-pixel units. Scale 1 keeps the prior allocation and readback
 paths and remains the default.
 
-`RECOMP_GPU_UPSCALE=fsr1` (experimental, D3D11 only) replaces that final
+`RECOMP_GPU_UPSCALE=fsr1` (experimental) replaces that final
 Catmull-Rom upscale with AMD FidelityFX Super Resolution 1. Its EASU pass
 upscales with edge-adaptive filtering, and its RCAS pass then sharpens.
 `RECOMP_GPU_FSR_SHARPNESS` sets RCAS's strength in stops: 0 is the
@@ -1165,8 +1167,13 @@ apply to a resolution at or above the output, which is copied or
 downsampled as before. Without `RECOMP_GPU_SCALE` it is inactive and says
 so at startup. It changes only presented pixels. Guest readback, the CPU
 reference and captures of guest surfaces are not affected. Other values of
-either option stop startup with a `[GPU-SCALE]` diagnostic. Vulkan checks
-both options but keeps its own filter.
+either option stop startup with a `[GPU-SCALE]` diagnostic. Vulkan applies
+both options with `RECOMP_VULKAN_PRESENT=1`, which the launchers set; without
+it, it checks them and logs that `fsr1` does not apply.
+
+FSR 1 is designed for enlarging up to 2x in each direction. A preset far
+below the display goes beyond that, for example 480p or 720p on a 4K display,
+and may look softer or show artefacts. FSR 3.1 and FSR 4 are not available.
 
 The CPU renderer and the 480p preset are stretched by the framework
 presenter instead. `RECOMP_PRESENT_FILTER=fsr1` (toolkit patch 0059) gives
@@ -1176,8 +1183,8 @@ only to a frame it enlarges. It needs Direct3D feature level 11_0. If its
 shaders or textures cannot be made, the presenter says so and uses linear.
 An unrecognized `RECOMP_PRESENT_FILTER` or sharpness value is reported and
 replaced by `linear` or 0.2. It does not stop startup, as the presenter
-always accepted any value. The Vulkan presenter accepts `fsr1` and keeps
-linear.
+always accepted any value. The Vulkan presenter draws `fsr1` on the same
+frames, but stops startup if the sharpness is invalid.
 
 Both launchers set all four variables from one Display choice, **Upscaling**:
 Smooth (the default: linear and Catmull-Rom), Sharp pixels (point, and

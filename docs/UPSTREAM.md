@@ -1326,6 +1326,19 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     WARP and the default NVIDIA GeForce RTX 5070 hardware adapter as
     applicable. They do not prove retail resize, depth preservation, device
     recovery or multi-driver behavior.
+    *Open defect in patches 0024 and 0028 (2026-12-30):* the window presents
+    on every refresh, but `take_shared()` clears the pending slot on first
+    use, so each further present of the same frame ID uploads the guest-sized
+    CPU copy. A synthetic probe on an RTX 5070 read the shared picture once
+    and the CPU copy for the next four presents. The fixtures above present
+    each frame once and miss it. The presenter should keep the last accepted
+    shared frame and reuse it while the frame ID is unchanged and the CPU
+    route is not required. The provider seam (0048) has the same gap: its
+    contract does not say that a frame ID can repeat, and the project's Vulkan
+    provider frees its source after one present. No upstream PR title mentions
+    it (checked 2026-12-30). Fix it, with a repeated-present fixture, before
+    filing either patch
+    ([FINDINGS](FINDINGS.md#2026-12-30-a-scaled-frame-is-shown-for-one-refresh-only-and-a-radeon-run)).
     *Overlap:* #285 covers ordering the readback against snapshots;
     [#215](https://github.com/sp00nznet/xboxrecomp/pull/215) (merged) added
     the D3D11 presenter, #220 covers PVIDEO work, and #306 discusses the

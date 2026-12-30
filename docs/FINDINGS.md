@@ -10,6 +10,57 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-30 A scaled frame is shown for one refresh only, and a Radeon run
+
+**Open defect, found while reading a failed U1 run.** With an internal
+resolution above 480p, the window shows each frame at the scaled resolution
+once. Every further refresh until the next flip shows the 640x480 copy of the
+same frame, enlarged. This happens on both GPU renderers.
+
+- **Cause (source inspection).** The framebuffer window presents on every
+  refresh, whether or not there is a new flip. Both presenters use the scaled
+  picture up when they show it: the Vulkan provider frees the source
+  (`take_source`, `release_source` in `vulkan_present.c`) and the framework's
+  D3D11 presenter clears its one pending slot (`take_shared` in
+  `gpu_present.c`). The next present of the same frame ID finds none and
+  uploads the CPU pixels.
+- **D3D11 (observed, synthetic).** A probe compiled from the pinned
+  `gpu_present.c` published a red 960x720 shared frame with a blue 640x480 CPU
+  copy and presented each frame ID five times on the RTX 5070. The back buffer
+  read red once, then blue four times, for three frames in a row, with the
+  linear and the FSR 1 filter. The game has not been measured on D3D11, whose
+  presenter counts neither route.
+- **Vulkan (observed, retail).** In the run below, the menus showed every flip
+  once from the scaled source and about once more from the 640x480 copy. For
+  example, flips 3904-4053 took 149 scaled and 151 CPU presents. The scaled
+  RTX 5070 run of 2026-11-23 counted 4,551 and 5,649, movies included.
+- **What it should mean (inference, not reviewed on screen).** At 143 Hz a flip
+  interval of 32.6 ms covers about five refreshes, of which one would show the
+  scaled picture. That would blur or shimmer the picture in every scaled mode,
+  the launchers' 4K default included, and hide much of what FSR 1 and the mip
+  bias do. Captures taken from the renderer's own resolve do not show it. Each
+  repeat also costs another upload and filter pass.
+
+**The Radeon run (one launch, no result for U1).** Executable `557e44fc…`,
+generation `20261230-033017-f6343b67`, Vulkan on the integrated AMD Radeon
+(device `0x13C0`), presenting to the 3440x1440 display on the RTX 5070, with
+the launcher's settings at the Performance size (960x720) and FSR 1. Local
+results: `analysis\bench\20261230-gpu-time-radeon-performance`.
+
+- **It never reached the tutorial (observed).** The game stayed on a 232-draw
+  menu for almost four minutes, and the benchmark stopped at its 300 s limit.
+  The scripted menu presses run on a timer, and this run reached the menu about
+  four seconds later than the RTX 5070 runs, so they probably fell out of step.
+- **The GPU is the limit there (observed, menus only).** It was 96-100% busy
+  with the game for nearly the whole run. Over 2,709 flips, that static menu
+  averaged 84.7 ms of GPU time per flip at 11.8 flips/s, and the CPU waited
+  73.2 ms of it. Other programs used under 1 ms of that GPU in the whole run.
+- **Other load.** The unrelated `bfbc2_recomp` job was absent before the launch
+  and running again when it ended. When it returned was not recorded.
+- **Not measured.** Native and 4K on the Radeon, and any size in the tutorial.
+  Both should be slower still, so the timed menu script is unlikely to get
+  there either.
+
 ## 2026-12-30 GPU time per frame, and two retail runs at different sizes
 
 **Partly done, for [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)

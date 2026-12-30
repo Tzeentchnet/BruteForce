@@ -639,7 +639,11 @@ claim FREE or oldest READY storage, but never WRITING or PRESENTING storage;
 reusing READY storage records an explicit coalesced source. A source becomes
 READY only after the existing submission fence completes. The provider takes
 only an exact publication-frame ID, and otherwise uploads the stable CPU
-pixels. A clean guest-written surface with a pending GPU upload deliberately
+pixels. It frees the source after one present, so a repeated refresh of the
+same frame also uploads the CPU pixels; that is an open defect, shared with the
+D3D11 presenter
+([FINDINGS](FINDINGS.md#2026-12-30-a-scaled-frame-is-shown-for-one-refresh-only-and-a-radeon-run)).
+A clean guest-written surface with a pending GPU upload deliberately
 publishes no native source, preventing an older GPU image from replacing the
 CPU-owned frame. Pinned frames, PVIDEO and presenter-source capture also
 force the CPU route and discard eligible queued sources. Resize or
@@ -1525,6 +1529,8 @@ presenter. Patch 0028 lets that texture have dimensions independent of the
 guest framebuffer and exposes the current 4:3 output-picture size to the
 renderer. Pinned framebuffers and PVIDEO use the CPU-composited path, and
 snapshot IDs prevent an older pending GPU image from replacing a newer frame.
+The presenter uses a shared frame up when it shows it, so further refreshes of
+the same frame show the CPU copy (the open defect above).
 The one-slot shared snapshot is separate from the renderer's two-event
 submitted-work bound. The latter checkpoints after at most 128 renderer
 operations or at a flip and applies backpressure before submitting more;

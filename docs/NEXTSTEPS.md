@@ -669,8 +669,22 @@ changes slightly. Every new option is off by default.
      15% of the time, even at the 4K preset
      ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)).
      On that GPU a lower size can save little, so a slower one would tell
-     more. This PC's integrated Radeon is a candidate, through Vulkan
-     (`RECOMP_VULKAN_DEVICE`); the game has not been timed on it.
+     more. This PC's integrated Radeon is one, through Vulkan
+     (`RECOMP_VULKAN_DEVICE`). Its first launch, at the Performance size,
+     was limited by the GPU in the menus and never reached the tutorial
+     ([FINDINGS](FINDINGS.md#2026-12-30-a-scaled-frame-is-shown-for-one-refresh-only-and-a-radeon-run)).
+     The timed menu script needs a slower or state-driven version there.
+   - Before measuring again, fix the presenters so that a repeated refresh
+     shows the scaled picture again instead of the 640x480 copy (same
+     FINDINGS entry). It affects D3D11 and Vulkan, and adds a filter pass to
+     every repeat. The D3D11 half is a framework patch
+     ([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates),
+     patch 0024). *Gate:* a fixture presents one frame ID several times on
+     each renderer and reads the scaled picture every time; pinned frames,
+     PVIDEO and newer CPU frames still win. Then the user reviews the
+     picture. Review U3 only after this, since it hides part of the effect.
+   - Consider switching the render size during one static scene, so that one
+     launch compares all sizes on the same content.
 
    *Gate:* a table of what a lower render size saves.
    If the game is limited by the CPU at every size, upscaling is an

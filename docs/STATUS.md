@@ -118,8 +118,14 @@ North American executable.
   records the GPU's time per frame. In the undisturbed parts of two runs, an
   RTX 5070 spent about 15% of its time on the game, even at 4K, so a lower
   resolution should gain little speed on a card like that; slower GPUs have
-  not been timed
-  ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)). With
+  not been timed in play
+  ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)).
+  **Known defect (found 2026-12-30, not fixed):** at any resolution above
+  480p, both hardware renderers show each frame at that resolution for one
+  screen refresh, then its 640x480 copy until the next frame. It is proven in
+  a synthetic test on Direct3D 11 and counted in a Vulkan run of the game; how
+  visible it is has not been reviewed
+  ([FINDINGS](FINDINGS.md#2026-12-30-a-scaled-frame-is-shown-for-one-refresh-only-and-a-radeon-run)). With
   Windows display scaling above 100%, the game used not to be DPI-aware: its
   picture was sized to the scaled-down desktop, and Windows stretched it to
   the screen. Framework patch 0060 now makes it per-monitor DPI aware by

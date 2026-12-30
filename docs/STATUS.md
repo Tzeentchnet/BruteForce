@@ -113,7 +113,15 @@ North American executable.
   the 720p preset upscaled 2x to 1920x1440, and the mouse held inside the
   window's picture area ([UPSTREAM](UPSTREAM.md) item 63). 100% scaling and
   mixed-scale monitors have not been checked. MSAA and
-  FXAA are not implemented. By user decision (2026-12-11) both
+  FXAA are not implemented. FSR 3.1 and FSR 4.1.2 are planned, not
+  implemented. They would be Vulkan-only, because AMD provides no
+  Direct3D 11 version, and FSR 4.1.2 would need a supported AMD GPU; its
+  lightweight ("Lite") model is chosen by AMD's software on certain Ryzen
+  laptops and handhelds, not by a setting. FSR 4.1.2 would start as a test
+  option, using AMD's file supplied by the tester; the project does not
+  include it
+  ([NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)).
+  By user decision (2026-12-11) both
   launchers now turn mipmaps on by default (Graphics tab), with 8x
   anisotropy as an option. Most world textures carry mip chains that the
   game asks to be filtered; without mipmaps they are sampled at full size

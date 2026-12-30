@@ -3737,6 +3737,41 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     [#306 comment](https://github.com/sp00nznet/xboxrecomp/issues/306#issuecomment-7976451831)
     on 2026-12-22, awaiting replies; no PR filed.
 
+67. **Give each vertex-program batch an identity a back end can match.**
+    *Problem:* temporal effects (anti-aliasing, FSR 3.1 or FSR 4 upscaling,
+    motion blur, frame interpolation) need to know where each vertex was in
+    the previous frame, so a back end must recognise the same draw one frame
+    later. `Nv2aXVsBatch` carries the program, constants, inputs and indices.
+    When the executor gathers the inputs as floats there are no guest stream
+    addresses, and no field says which draw this is.
+    *Evidence:* read from `nv2a_backend_ext.h` (patches 0016 and 0017) on
+    2026-12-30 while planning FSR for the Vulkan back end, which uses only
+    gathered inputs
+    ([FINDINGS](FINDINGS.md#2026-12-30-fsr-1-fsr-31-and-fsr-412-feasibility-source-review)).
+    It is a gap in the interface, not a defect. How often a back end could
+    manage by hashing the program, indices and inputs is not measured.
+    *Change:* none yet. A generic form would add optional fields filled by the
+    executor: the guest address, stride and format of each vertex stream, the
+    source and range of the indices, the program's start slot, and the draw's
+    ordinal in the frame. The back end does the matching. Offer the fields
+    only to a back end that asks, through item 66's capability table if that
+    is accepted. No title knowledge.
+    *Tests:* synthetic streams checking that identical draws in two frames
+    give equal identities, that a changed stream, range or program does not,
+    that repeated draws differ only by ordinal, and that nothing changes for
+    a back end that does not ask.
+    *Overlap:* checked 2026-12-30. No pull request title among the 501
+    returned (through #520), no issue title, and no search for "motion
+    vector", "FidelityFX", "upscaling", "temporal" or "draw identity" found
+    related work. Item 40's ordered metadata is a separate need: it marks
+    where the world scene ends. RT64, the N64 renderer, matches draws between
+    frames for the same purpose; its code was not read.
+    *Before filing:* measure the hash approach first (NEXTSTEPS B-U6). If it
+    is good enough, drop this item. Otherwise prepare the patch and fixture,
+    and request explicit user approval before any issue, pull request or
+    comment.
+    *Status:* planned; not patched or filed.
+
 ### Open upstream work to select or coordinate with
 
 These existing PRs may help Brute Force directly or own an interface touched

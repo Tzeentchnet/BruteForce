@@ -10,6 +10,95 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-30 FSR 1, FSR 3.1 and FSR 4.1.2 feasibility (source review)
+
+**Source review only: no code, build or game run.** It read this project's
+renderers at `a448e89` and AMD's FSR SDK 2.4.0 documents, headers, licence and
+file list. Nothing from the SDK was built or loaded. The plan is
+[NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)
+and the design is in [RENDERING](RENDERING.md#upscaling).
+
+**In this project (read from the code).**
+
+- FSR 1 runs on the finished frame, HUD included. No render size is defined
+  relative to the output, no mip bias is added when upscaling, and a ratio
+  above AMD's 2x per axis is neither limited nor reported.
+- A frame the CPU writes, such as a Bink movie, is enlarged bilinearly into
+  the scaled surface on D3D11 before the final filter. The Vulkan presenter
+  receives the guest's own pixels instead. No capture compares them.
+- Neither backend produces jitter, motion vectors, a sampleable depth copy,
+  camera values or a history reset. Vulkan creates its depth images without
+  sampled or transfer-source usage.
+- A gathered vertex-program batch reaches the backend with its program,
+  constants, inputs and indices, but no guest stream addresses or draw
+  identity, so matching a draw across frames has no direct key
+  ([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates) item 67).
+- No whole-frame GPU time has been recorded for this title, only the final
+  filter's. Whether a lower render size would raise the frame rate is
+  therefore unknown. **Hypothesis:** on fast GPUs it would not. A contributor's
+  RX 9070 XT took 17.5-21.0 ms per flip at 4.5x
+  ([2026-12-18](#2026-12-18-ground-drawn-in-the-fog-colour-with-gpu-vertex-programs)),
+  and the profiled limit elsewhere is the guest's PFB flush wait. Integrated
+  GPUs are untested and may differ.
+
+**From AMD (checked 2026-12-30).**
+
+- [SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0) was published on 2026-10-28 with FSR
+  Upscaling 4.1.2 and FSR 3.1.6, both described as having Vulkan support at
+  parity with Direct3D 12. It has no Direct3D 11 backend.
+- 4.1.2 adds a "highly optimized", lightweight INT8 model for Ryzen AI 9 300
+  and 400, Ryzen Z2 A, Ryzen AI Z2 Extreme and Ryzen Z2 Extreme.
+  [Model selection is automatic](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/techniques/super-resolution-ml.md)
+  and based on the hardware; the headers read here have no setting for it.
+- The same document's "Limitations" names only RX 7000 and RX 9000, although
+  its timing tables and the release notes include RX 6000 and the integrated
+  GPUs. Treat the DLL's version query as the authority.
+- AMD's timings for FSR 4.1.2, in its 2x Performance mode at peak clocks
+  without sharpening:
+
+  | GPU | Model | Output | Time |
+  | --- | --- | --- | ---: |
+  | RX 9070 XT | Full FP8 | 3840x2160 | 1.32 ms |
+  | RX 7600 | Full INT8 | 1920x1080 | 2.00 ms |
+  | RX 6600 | Full INT8 | 1920x1080 | 2.18 ms |
+  | Ryzen AI 9 HX 370 (890M) | Lightweight INT8 | 1920x1080 | 2.42 ms |
+  | Ryzen Z2 Extreme | Lightweight INT8 | 1920x1080 | 2.52 ms |
+  | Ryzen Z2 A | Lightweight INT8 | 1920x1080 | 5.62 ms |
+
+  These are AMD's figures, not measurements of this project. AMD gives a
+  working set of about 81 MB at 1920x1080 and 318 MB at 3840x2160.
+- FSR 4 must be used through the FSR API and "the signed binary
+  distribution". FSR 3.1's API layer, Vulkan backend and HLSL passes are
+  published as source.
+- FSR 3.1 strongly encourages a reactive mask for blended objects; FSR 4 no
+  longer needs one. Both want unjittered motion vectors, jittered colour and
+  depth, and a mip bias of log2(render / output) - 1.
+- AMD's [FSR 1 guide](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/docs/techniques/super-resolution-spatial.md)
+  asks for a well anti-aliased image, a negative mip bias, and upscaling
+  before the user interface.
+
+**Licence (observation, not legal advice).** The SDK's
+[licence file](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/docs/license.md) opens with terms that
+allow redistribution in binary form only, then lists files under MIT terms.
+That list includes the signed upscaler DLLs as well as the FSR 3.1 source.
+The DLL still has no public source, and the game executable is a combined
+GPL-2.0-or-later work, so distributing a build that contains or requires it
+raises a question this project has not answered. The user decided on
+2026-12-30 to use the DLL for testing only and to keep it out of the
+repository
+([NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)).
+
+**Hardware gap.** The development machine has an RTX 5070, which FSR 4 does
+not support, and an AMD Radeon integrated GPU whose support is unknown. No
+lightweight-model device is available here; one of the project's users will
+test one, with the device still to be recorded. The contributor's RX 9070 XT would run
+the full FP8 model, so that path could be tested if they are willing.
+
+**Not established:** which Vulkan features the DLL really needs (AMD's sample
+enables a long list, with no stated minimum), whether it reports the model in
+use, how many of this title's draws can be matched between frames, and
+whether FSR 3.1's source builds with the pinned DXC.
+
 ## 2026-12-26 crash when mission 1's reinforcements arrive
 
 **Players' logs plus static reading; the fix has not been played.** Three

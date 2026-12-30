@@ -622,11 +622,145 @@ matched or A/B/A campaign, and the 3440x1440 display cannot validate native
        FSR 1 by the D3D11 rules (F-V3 step 1;
        [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice)).
        RCAS alone at 1:1 and an FXAA pre-pass (Blood Wake prior art) are
-       separate options, not part of this milestone.
+       separate options, not part of this milestone; they and the other FSR 1
+       improvements are in
+       [B-U](#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
 
 *Done when:* the 4K preset runs a scripted movement campaign with the output
 matching the scale-1 picture on average once downsampled, no scale-specific
 artifacts that the fixtures do not cover, and G5 is recorded.
+
+### B-U. Better FSR 1, then FSR 3.1 and FSR 4.1.2 (planned 2026-12-30)
+
+**Nothing in this section is implemented.** It improves the FSR 1 path that
+item 11 built, then adds temporal upscaling: FSR 3.1 for any capable GPU, and
+FSR 4.1.2 for supported AMD GPUs, including the handhelds and laptops that
+run its lightweight ("Lite") model. The design, the inputs table and the
+hardware table are in [RENDERING](RENDERING.md#upscaling); the evidence is in
+[FINDINGS](FINDINGS.md#2026-12-30-fsr-1-fsr-31-and-fsr-412-feasibility-source-review).
+
+Three facts shape the order:
+
+- FSR 3.1 and FSR 4 need the same inputs, and the renderer produces almost
+  none of them. The foundation (U6, U7) is most of the work; FSR 4.1.2 is a
+  small step after it.
+- AMD ships these for Vulkan and Direct3D 12 only. Temporal upscaling is
+  therefore Vulkan-only here, and D3D11 keeps FSR 1.
+- AMD's DLL selects the lightweight model from the GPU. There is no "Lite"
+  option to add: supporting FSR 4.1.2 supports it.
+
+Guest readback, the CPU reference, and PFB, semaphore, report and flip
+ordering do not change in any step. Every new option is off by default.
+
+**FSR 1, on both renderers.** No new dependency.
+
+1. **U1: Review and baseline.** Finish item 11 step 6: the user reviews the
+   18 matched 2x pairs. Then add a whole-frame GPU timer to both backends,
+   read in later frames without waiting, and record GPU time per frame at
+   different render sizes. *Gate:* a table of what a lower render size saves.
+   If the game is limited by the CPU at every size, upscaling is an
+   image-quality feature only, and the user decides whether U6 onward is
+   still worth it. Three launches cover one GPU at three sizes; more needs
+   approval.
+2. **U2: Modes relative to the output.** Add a ratio (proposed
+   `RECOMP_GPU_SCALE_RATIO`: 1, 1.5, 1.7 or 2, only with
+   `RECOMP_GPU_SCALE=native`) to `render_scale.c`, so both backends share it
+   and it follows window changes. The launchers offer it as Quality, Balanced
+   and Performance. A fixed preset that needs more than 2x per axis from
+   FSR 1 logs that it is outside AMD's range. *Gate:* synthetic tests for
+   sizes, rounding, resizes and invalid values; existing presets unchanged.
+3. **U3: Mip bias.** When upscaling, add log2(render height / output height)
+   to the guest's bias, only on samplers that already use mips. AMD asks for
+   a negative bias with FSR 1 without giving a value, so compare values on
+   captures; FSR 3.1 and FSR 4 ask for a further -1. *Gate:* sampler fixtures
+   on both backends, no change when not upscaling, and a review for shimmer.
+4. **U4: Draw the HUD at output size.** Mark the end of the world scene in
+   stream order with the title markers E5 also needs
+   ([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates) item 40),
+   not by guessing from raster state. Upscale there into a picture-sized
+   presentation target, and draw the HUD into both that target and the guest
+   surface. Do it with FSR 1 first: it has no history, so a wrong boundary is
+   easy to see. *Gate:* with markers off or missing, output is identical to
+   today; guest readback is identical in every mode; the user reviews the
+   HUD, menus, fades and movies.
+5. **U5: Smaller options, each judged on captures.** An FXAA pass before EASU
+   (Blood Wake is prior art), kept off the HUD once U4 exists; RCAS alone at
+   1:1; and presenting CPU-written movie frames on D3D11 from the guest's own
+   pixels, as Vulkan does, instead of through the bilinear seed.
+
+**Temporal foundation, on Vulkan.**
+
+6. **U6: Draw-matching census, a go/no-go step.** Count how many world draws,
+   and how much of the screen, can be matched to the same draw one frame
+   earlier. Start with a hash of the program, indices and object-space
+   inputs, which needs no framework change. Record which world batches are
+   blended or transformed on the CPU, and confirm the camera's near, far and
+   field of view from the existing camera trace. *Gate:* measured coverage
+   when stationary, moving and in combat, and the user's decision to
+   continue. Add a framework draw identity
+   ([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates) item 67)
+   only if the hash is too weak or too slow.
+7. **U7: Produce the inputs.** One jitter value per frame on world batches;
+   motion vectors from running the vertex program again with the previous
+   constants and inputs, with camera reprojection for unmatched pixels; a
+   depth copy; a reactive mask from blended draws; camera values, frame time
+   and a reset on cuts. *Gate:* a quad moved by a known distance gives exactly
+   that vector; a still scene gives zero vectors whatever the jitter; output
+   is identical when off; NVIDIA and AMD fixtures are validation-clean; and
+   the title's visibility counts are compared with jitter on and off.
+
+**Upscalers, on Vulkan.**
+
+8. **U8: FSR 3.1.** Build AMD's MIT source from a pinned commit, compiled to
+   SPIR-V by the pinned DXC at build time as the FSR 1 passes are, with its
+   licence and notices. Both local GPUs should be able to run it, so it can
+   be validated here. *Gate:* fixtures for resize, a missing device feature
+   and injected failures; GPU time and memory recorded; and a user review
+   against FSR 1 and native rendering, covering ghosting behind characters,
+   particles, thin geometry, the HUD and camera cuts.
+9. **U9: FSR 4.1.2, including the lightweight model, for testing.** The
+   tester supplies AMD's signed DLL (decision 1 below); nothing in the
+   repository, setup or a release provides it. Begin with a small standalone
+   probe that loads the DLL, creates a Vulkan device and prints the versions
+   offered, so the tester can check their device before any game integration.
+   Then load the DLL from a folder the tester names, accept only the pinned
+   hash, enable the device features it needs only when it is selected, and
+   log the active provider and version. *Gate:* a missing or unknown DLL and
+   an unsupported GPU each stop with a readable reason (testable on the RTX
+   5070); a tester confirms the version, picture and GPU time on a
+   lightweight device, and on a full-model GPU if one is available. Claim
+   support only for models somebody has run.
+10. **U10: Launchers and guide.** Extend the Upscaling choice with FSR 3.1,
+    disable it for D3D11 with the reason shown, and document hardware and
+    costs. FSR 4 stays an environment-only test option until the user decides
+    otherwise. The default changes only by user decision.
+
+**Order.** U1 to U5 run beside F-V (decision 4). U4 shares its markers with
+E5, so build them once, here, for both. U6 needs no presentation work and can
+follow U1. U7 to U9 wait
+for F-V2 (native Vulkan presentation as Vulkan's default) and F-V5 (matched
+parity), because a temporal upscaler would hide or amplify errors in the
+frames it accumulates.
+
+**Decisions (user, 2026-12-30):**
+
+1. **AMD's closed DLL may be used for testing when it is available, but it is
+   not part of this repository.** Do not commit it, package it in a release
+   or download it during setup. FSR 3.1 is built from AMD's MIT source, so
+   nothing else depends on the DLL. Offering FSR 4 to players in general is
+   not covered by this decision. It would first need an answer to the GPL
+   question: the executable links the GPL-2.0-or-later DSP, and FSR 4 has no
+   public source.
+2. **FSR 3.1 and FSR 4 are Vulkan-only.** D3D11 keeps FSR 1.
+3. **One of the project's users will test the lightweight model.** Still to
+   record: their device, which must be a Ryzen AI 9 300 or 400, or a Ryzen Z2
+   Extreme, AI Z2 Extreme or Z2 A.
+4. **The FSR 1 work (U1 to U5) runs beside the Vulkan work (F-V).** U6 onward
+   keeps the order above.
+
+*Done when:* U1 to U5 meet their gates or are closed with a reason; FSR 3.1
+passes U8 on NVIDIA and AMD; FSR 4.1.2 passes U9 on the tester's hardware or
+is closed with a reason; and with every option off the output is unchanged.
 
 ## C. Resolve game-audio quality
 
@@ -1440,6 +1574,12 @@ derived from the disc.
     campaigns separate and do not weaken the input, native, CPU-reference or
     scaling gates to reuse the partial result.
 
+12. **Upscaling (2026-12-30):** improve FSR 1 beside the Vulkan work, then
+    add FSR 3.1 and FSR 4.1.2 on Vulkan only. AMD's closed FSR 4 DLL is for
+    testing with a copy the tester supplies; it is never part of the
+    repository. Details are in
+    [B-U](#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
+
 Still open: access to a native 4K display. Optional 5.1 output is deferred.
 
 ## Order
@@ -1466,6 +1606,8 @@ Still open: access to a native 4K display. Optional 5.1 output is deferred.
    4:3 regression gate before wide output. Keep HUD relocation and split
    screen deferred.
 5. Continue B1-B10 behind switches with default scale-1 behavior unchanged.
+   B-U1 to U5 (the FSR 1 work) run beside F-V, and B-U4 builds the markers
+   E5 reuses; B-U7 to U9 (FSR 3.1 and FSR 4.1.2) wait for F-V2 and F-V5.
 6. Run C's human listening pass against the stable scene from A; repeat
    automated audio probes only for a new symptom or materially different
    audio-heavy scene.

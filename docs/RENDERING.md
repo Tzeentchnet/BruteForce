@@ -1547,6 +1547,177 @@ the optional guest flip-pacing mechanism are distinct. See
 [PERFPLAN.md](./PERFPLAN.md) for unimplemented on-demand readback and pacing
 work.
 
+## Upscaling
+
+This section covers how a picture rendered below the output size is enlarged.
+The first two parts describe the current code. The rest is a design proposed
+on 2026-12-30 and **not implemented**; its steps and gates are in
+[NEXTSTEPS](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30),
+and the source review behind it is in
+[FINDINGS](FINDINGS.md#2026-12-30-fsr-1-fsr-31-and-fsr-412-feasibility-source-review).
+
+### What is implemented
+
+Upscaling is spatial: it sees one finished frame, HUD included, and changes
+presented pixels only. The filter and the place it runs depend on the frame:
+
+| Frame | D3D11 | Vulkan with its own presenter |
+| --- | --- | --- |
+| GPU frame at a requested scale, smaller than the picture | Producer resolve: Catmull-Rom, or FSR 1 | Presenter: Catmull-Rom, or FSR 1 |
+| GPU frame at a requested scale, larger than the picture | Box downsample | Box downsample |
+| Frame the CPU wrote into a scaled colour surface, such as a Bink movie | Enlarged bilinearly from 640x480 into the physical surface, then resolved as above | Presented from the guest's 640x480 pixels with `RECOMP_PRESENT_FILTER` |
+| Scale 1, CPU renderer, pinned or PVIDEO frame | Framework presenter, `RECOMP_PRESENT_FILTER` | Presenter, `RECOMP_PRESENT_FILTER` |
+
+The third row is read from the code (`sync_guest_surface` in the D3D11
+backend, and the source suppression for pending guest uploads in the Vulkan
+one). No capture compares the two, and it is a difference between the
+renderers that the shared filter rules do not cover.
+
+### Limits of the FSR 1 path
+
+AMD's header and
+[integration guide](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v1.1.4/docs/techniques/super-resolution-spatial.md)
+state what FSR 1 expects. Several of those conditions are not met here:
+
+| AMD's condition | Here |
+| --- | --- |
+| Up to 4x area, which is 2x per axis | The presets are fixed heights, so the ratio depends on the display: 480p on a 1440-line picture is 3x per axis and on a 2160-line picture 4.5x. Nothing limits or reports it. |
+| Input already well anti-aliased | The title asks for no anti-aliasing and neither renderer adds any. |
+| A negative mip bias while rendering | Samplers apply only the guest's own bias, so textures are chosen for the lower render size. |
+| Run before the user interface is drawn | The HUD, text and menus are enlarged with the scene. |
+| Colour in a perceptual space, 0 to 1 | Met: the 8-bit guest frame is display-encoded. |
+
+There is also no quality mode defined relative to the output, as AMD's
+Quality (1.5x) or Performance (2x) are. At the launchers' 2160p default FSR 1
+does nothing unless the picture is taller than 2160 lines. Its GPU cost is
+not a limit: about 115 us at 1920x1440 on an RTX 5070.
+
+### Proposed temporal upscaling: inputs
+
+FSR 3.1 and FSR 4 rebuild detail from several frames. They share one API and
+one set of inputs, almost none of which exists yet, so nearly all the work is
+a foundation common to both:
+
+| Input | Needed by | Today | Proposed source |
+| --- | --- | --- | --- |
+| Scene colour at render size, without HUD | Both | Only the finished surface, HUD included | Dispatch at the scene/HUD boundary |
+| Depth, one float channel | Both | A depth/stencil attachment; on Vulkan its image cannot be sampled or copied from | Extra image usage and a copy pass to `R32_SFLOAT` |
+| Motion vectors, two floats | Both | None | The vertex program run again with the same draw's previous constants and inputs; camera reprojection from depth where no previous draw is matched |
+| Sub-pixel jitter | Both | None | A clip-space offset added after the vertex program |
+| Camera near, far and vertical field of view | Both | Inside the guest's projection builder `0x0006EE30`, which is only traced | A title hook on that builder |
+| Frame time, and a reset on cuts | Both | None | Host time between guest flips; a cut test from the camera and unmatched draws |
+| Reactive mask | FSR 3.1, strongly recommended; optional for FSR 4 | None | Coverage of blended world draws |
+
+Matching a draw to itself in the previous frame is the uncertain part. The
+backend interface passes gathered vertices without the guest stream addresses
+or any draw identity
+([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates) item 67). A
+hash of the program, indices and object-space inputs needs no framework
+change, so a census should try that first. How many of the roughly 1,600
+draws in a tutorial frame it can match is unknown.
+
+### Proposed temporal upscaling: placement
+
+```text
+shadow and other off-screen passes    no jitter, no motion vectors
+world batches                         render size, jittered;
+                                      write colour, depth, motion vectors
+glow chain and composite              unchanged
+------------ scene/HUD boundary ------------------------------------------
+depth copy, then upscaler             writes a picture-sized presentation target
+HUD batches                           drawn twice: guest surface, and that target
+flip                                  guest readback from the guest surface;
+                                      the presenter shows the target
+```
+
+- **The guest surface stays the authority.** It keeps receiving every draw,
+  and readback, dumps, frame statistics and the CPU fallback keep reading it.
+  The picture-sized target is for presentation only, so upscaler output never
+  reaches guest memory.
+- **Off means unchanged.** Without a temporal upscaler, jitter is zero and no
+  extra attachment, device feature or draw exists. With one, guest pixels
+  shift by less than one physical pixel a frame, so comparisons with the CPU
+  reference need it off.
+- **One jitter value per frame.** Every world batch uses it, on the
+  GPU-program and CPU-transformed paths alike; mixed offsets would break
+  passes that redraw geometry against earlier depth. Moving the viewport
+  instead would leave an uncovered edge.
+- **Visibility counts need a check.** Jitter can change the coverage of small
+  objects, and the title uses these counts to decide what to draw.
+- **The backend dispatches it, not the presenter.** The history needs every
+  world frame once and in order, while presentation may drop or replace a
+  frame. The Vulkan FSR 1 pass, which runs in the presenter, is therefore not
+  the place to extend.
+- **Frames without a recognised scene** (movies, menus, loading) reset the
+  history and use the spatial filter.
+- **Synchronization is unchanged.** The dispatch is more work in the current
+  submission. It adds no wait and does not touch PFB, semaphore, report or
+  flip ordering.
+
+The scene/HUD boundary is the same ordered classification that
+[true widescreen](#proposed-true-widescreen-boundary) needs
+([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates) item 40), and
+FSR 1 gains from it too. In the traced tutorial frame the last 102 batches
+were the glow composite and the HUD together, so where one ends and the other
+begins still has to be found.
+
+### Which renderer, and which FSR
+
+AMD's FSR SDK 2.4.0 supports Direct3D 12 and Vulkan; it has no Direct3D 11
+backend. That decides most of the design:
+
+| Upscaler | Vulkan | D3D11 | Runs on |
+| --- | --- | --- | --- |
+| FSR 1 | Implemented | Implemented | Any supported GPU |
+| FSR 3.1 | Proposed | Not planned; would be our own port of AMD's shaders | Any GPU with typed UAV loads and `R16G16B16A16_UNORM`, not only AMD |
+| FSR 4.1.2 | Proposed | Not possible with AMD's release | The AMD GPUs listed below |
+
+Passing D3D11 frames to a Vulkan or Direct3D 12 device only to upscale them is
+not proposed: Direct3D 12 is deferred, and cross-API sharing is not the target
+architecture. D3D11 therefore keeps FSR 1.
+
+FSR 3.1 can come from AMD's MIT-licensed source: the API layer, a Vulkan
+backend and the HLSL passes are all published. FSR 4 is available only as
+AMD's signed DLL. Both use the same small API, so the intended design has one
+call site with two providers: FSR 3.1 built from source, and the DLL, loaded
+at run time, for FSR 4.1.2. This follows from reading AMD's source; nothing
+has been built. By user decision (2026-12-30) the DLL is for testing only,
+with a copy the tester supplies: it is not part of the repository, a release
+or setup, and FSR 3.1 must work without it.
+
+### FSR 4.1.2 and its lightweight model
+
+What players call FSR 4 "Lite" is AMD's lightweight INT8 model, new in 4.1.2.
+**The DLL chooses the model from the GPU, and an application cannot ask for
+it.** Supporting FSR 4.1.2 is what supports the lightweight model:
+
+| GPU | Model (AMD's documentation) |
+| --- | --- |
+| Radeon RX 9000 | Full FP8 |
+| Radeon RX 7000 and RX 6000 discrete; Ryzen AI Max 300 and 400 | Full INT8 |
+| Ryzen AI 9 300 and 400; Ryzen Z2 Extreme, AI Z2 Extreme and Z2 A | Lightweight INT8 |
+| Other GPUs, including NVIDIA and Intel | None; FSR 3.1 is the temporal option |
+
+- AMD's documents disagree on RX 6000 and the integrated GPUs: the 4.1.2
+  release notes and timing tables include them, while the "Limitations"
+  paragraph still names only RX 7000 and RX 9000. The DLL's own version query
+  is the authority at run time.
+- AMD gives about 2.4 ms for the lightweight model at 1920x1080 on a Radeon
+  890M, and 5.6 ms on the Z2 A. No GPU frame time has been recorded for this
+  title, so whether that is less than the rendering it saves is unknown. If it
+  is not, FSR 4 on those devices would be an image-quality option, not a
+  speed one.
+- No development machine here runs the lightweight model. One of the
+  project's users has agreed to test it; support cannot be claimed before
+  that test.
+
+**Proposed failure policy.** `RECOMP_GPU_UPSCALE` would gain `fsr3`, `fsr4`
+and `fsr`. An explicit `fsr3` or `fsr4` that the GPU, driver or DLL cannot
+provide stops startup with a readable reason, as other unsupported Vulkan
+options do. `fsr` asks for the best available version, FSR 4 where offered
+and FSR 3.1 otherwise, and logs which provider and version is active. None of
+them falls back silently. Frame generation is out of scope.
+
 ## Configuration and defaults
 
 The following describes a fresh launcher configuration with no inherited
@@ -1565,7 +1736,7 @@ setting-to-environment mapping.
 | Persistent pixel-shader cache | On | The executable without a launcher leaves it off; `RECOMP_GPU_PSCACHE=0` disables it. |
 | Window clip / near plane | Off / HUD-safe | HUD-safe retains non-additive UI and clips zero-depth additive draws. Legacy/inherit and full screen-zero remain comparison modes. Face culling is off unless separately enabled. |
 | Depth alias / stencil alias / shared presentation | Off / off / on (automatic at 4K) | Scaled modes reject both alias options and enable shared presentation automatically; at 480p shared presentation is off unless chosen. |
-| Window / upscaling / VSync | Windowed / 2x smooth / on | Display size is separate from a fixed internal-resolution preset; native mode follows its 4:3 picture. Upscaling sets the presenter filter and the scaled resolve's upscale together, on both hardware renderers; FSR 1 (sharpening 0.2) is the experimental option. |
+| Window / upscaling / VSync | Windowed / 2x smooth / on | Display size is separate from a fixed internal-resolution preset; native mode follows its 4:3 picture. Upscaling sets the presenter filter and the scaled resolve's upscale together, on both hardware renderers; FSR 1 (sharpening 0.2) is the experimental option. See [Upscaling](#upscaling). |
 
 ### Vulkan option support
 
@@ -1771,6 +1942,11 @@ replace matched gameplay or original-hardware validation.
   mip/LOD behavior and native 4K display output remain unvalidated. The
   launchers default to 4K by user decision (2026-12-11); the executable and
   benchmarks keep scale 1.
+- Neither the title nor any renderer here anti-aliases the picture, except by
+  rendering above the output and averaging down. Upscaling is spatial only
+  and covers the HUD as well as the scene. FSR 3.1 and FSR 4.1.2 are planned,
+  not implemented, and need inputs the renderer does not produce yet; see
+  [Upscaling](#upscaling).
 - A later Vulkan mip probe took the legacy script's wrong Join Deathmatch
   route and was stopped. It uploaded one supplied six-level format-`0x0E` BC
   chain without a Vulkan validation error, proving integrated title data

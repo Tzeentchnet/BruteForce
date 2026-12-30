@@ -701,6 +701,17 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     capture it on and off in one run, on D3D11. Results are in the same
     [FINDINGS](FINDINGS.md#2026-12-30-fsr-1-quality-modes-and-upscaling-mip-bias-synthetic)
     entry and in the [retail captures](FINDINGS.md#2026-12-30-upscaling-mip-bias-on-and-off-retail-captures).
+16. **GPU time per frame, the timer of B-U step U1 (2026-12-30; off by
+    default).** `RECOMP_GPU_FRAME_TIME=<file>` writes, per flip on D3D11 and
+    Vulkan, the time the GPU spent on the game and on other programs, the
+    renderer's wait for it, and its clock
+    ([gpu_frame_time.c](../src/gpu/gpu_frame_time.c)). It reads Windows'
+    per-process counters and adds no GPU query or wait. `bench.py --gpu-time`
+    records it, averages each scene, and warns when other programs used the
+    GPU. Results are in
+    [FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes).
+    The table of what a lower size saves stays in
+    [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
 
 ## C. Game audio
 

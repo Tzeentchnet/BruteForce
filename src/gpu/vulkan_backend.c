@@ -29,6 +29,7 @@
 #include "nv2a_backend_ext.h"
 #include "xbox_memory_layout.h"
 #include "combiner_state.h"
+#include "gpu_frame_time.h"
 #include "guest_snapshot.h"
 #include "render_scale.h"
 #include "renderer_startup.h"
@@ -67,6 +68,7 @@ typedef struct VulkanFunctions {
     PFN_vkDestroyDebugUtilsMessengerEXT DestroyDebugUtilsMessengerEXT;
     PFN_vkEnumeratePhysicalDevices EnumeratePhysicalDevices;
     PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties;
+    PFN_vkGetPhysicalDeviceProperties2 GetPhysicalDeviceProperties2;
     PFN_vkGetPhysicalDeviceFeatures2 GetPhysicalDeviceFeatures2;
     PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties;
     PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties;
@@ -754,6 +756,7 @@ static BruteforceRendererStartupResult load_instance_functions(void)
     LOAD_INSTANCE(DestroyInstance, DestroyInstance);
     LOAD_INSTANCE(EnumeratePhysicalDevices, EnumeratePhysicalDevices);
     LOAD_INSTANCE(GetPhysicalDeviceProperties, GetPhysicalDeviceProperties);
+    LOAD_INSTANCE(GetPhysicalDeviceProperties2, GetPhysicalDeviceProperties2);
     LOAD_INSTANCE(GetPhysicalDeviceFeatures2, GetPhysicalDeviceFeatures2);
     LOAD_INSTANCE(GetPhysicalDeviceQueueFamilyProperties, GetPhysicalDeviceQueueFamilyProperties);
     LOAD_INSTANCE(GetPhysicalDeviceMemoryProperties, GetPhysicalDeviceMemoryProperties);
@@ -1139,7 +1142,7 @@ static void retire_through(uint64_t serial)
 static void wait_for_submission(uint64_t serial)
 {
     VulkanCommandSlot *slot;
-    uint64_t perf_start;
+    uint64_t perf_start, wait_start;
     if (serial <= s_vk.completed_submission_serial)
         return;
     slot = find_submission(serial);
@@ -1150,9 +1153,11 @@ static void wait_for_submission(uint64_t serial)
     }
     s_vk.submission_waits++;
     perf_start = vulkan_perf_begin();
+    wait_start = gpu_frame_time_wait_begin();
     vk_require(s_vk.fn.WaitForFences(
                    s_vk.device, 1, &slot->fence, VK_TRUE, UINT64_MAX),
                "waiting for submitted work");
+    gpu_frame_time_wait_finish(wait_start);
     retire_through(serial);
     vulkan_perf_finish_call(
         perf_start, &s_vk.perf.wait_ticks, &s_vk.perf.wait_calls);
@@ -5163,6 +5168,7 @@ static void vulkan_flip(void)
         s_vk.diagnostic_last_ms = now;
         s_vk.diagnostic_last_flip = s_vk.flips;
     }
+    gpu_frame_time_flip();
 }
 
 static const Nv2aBackend s_backend = {
@@ -5184,10 +5190,32 @@ static const Nv2aBackendExt s_backend_ext = {
     NV2A_BACKEND_CAP_WINDOW_CLIP,
 };
 
+/* The Windows counters need the adapter's LUID. */
+static void open_frame_time(void)
+{
+    VkPhysicalDeviceIDProperties id = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES };
+    VkPhysicalDeviceProperties2 properties = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+    LUID luid;
+    if (!gpu_frame_time_requested())
+        return;
+    properties.pNext = &id;
+    s_vk.fn.GetPhysicalDeviceProperties2(s_vk.physical_device, &properties);
+    if (!id.deviceLUIDValid) {
+        fprintf(stderr, "[GPU-TIME] GPU time is unavailable: the Vulkan device"
+                        " reports no adapter LUID\n");
+        return;
+    }
+    memcpy(&luid, id.deviceLUID, sizeof luid);
+    gpu_frame_time_open(luid.LowPart, luid.HighPart);
+}
+
 static void destroy_state(void)
 {
     unsigned i;
     int idle = 0;
+    gpu_frame_time_close();
     if (s_vk.present_registered) {
         if (!bruteforce_vulkan_present_unregister()) {
             fprintf(stderr, "[GPU-Vulkan] presentation provider is still active;"
@@ -5867,6 +5895,10 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
         return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
                               "configuration", VK_SUCCESS,
                               "RECOMP_GPU_UPSCALE_MIP_BIAS is invalid");
+    if (!gpu_frame_time_parse())
+        return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
+                              "configuration", VK_SUCCESS,
+                              "RECOMP_GPU_FRAME_TIME cannot be created");
     /* The Vulkan presenter draws the upscale; without it, readback hands the
      * guest-sized frame to the framework presenter, which never sees it. */
     if (upscale.filter == GPU_UPSCALE_FSR1 && !s_vk.native_present)
@@ -6106,6 +6138,7 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
     nv2a_backend_ext_register(&s_backend_ext);
     nv2a_backend_register(&s_backend);
     s_vk.installed = 1;
+    open_frame_time();
     fprintf(stderr, "[GPU] Vulkan backend registered (RECOMP_GPU=vulkan)\n");
     fprintf(stderr, "[GPU-Vulkan] device=\"%s\" vendor=0x%04X device=0x%04X"
                     " api=%u.%u.%u driver=0x%08X queue=%u DXC=%s"
@@ -6211,6 +6244,11 @@ int bruteforce_vulkan_test_readback(uint32_t color_va)
 int bruteforce_vulkan_test_flip_readback(uint32_t color_va)
 {
     return vulkan_flip_readback(color_va);
+}
+
+void bruteforce_vulkan_test_flip(void)
+{
+    vulkan_flip();
 }
 
 int bruteforce_vulkan_test_native_output(uint32_t width, uint32_t height)

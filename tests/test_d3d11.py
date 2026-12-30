@@ -1,7 +1,9 @@
 import csv
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
+import statistics
 import subprocess
 
 import pytest
@@ -2014,6 +2016,82 @@ def test_upscale_capture_compares_the_mip_bias(tmp_path, gated):
         assert (width, height) == (64, 64)
         # Bottom-up rows of (B, G, R).
         assert pixels[60][4] == ((0, 255, 0) if row[-1] == "-1.000" else (255, 0, 0))
+
+
+def read_frame_time(path):
+    lines = path.read_text().splitlines()
+    assert lines[0] == "flip,t_us,gpu_us,other_engines_us,other_programs_us,wait_us,clock_mhz"
+    rows = [[float(field) if field else None for field in line.split(",")]
+            for line in lines[1:]]
+    assert [row[0] for row in rows] == list(range(1, len(rows) + 1))
+    assert all(b[1] > a[1] for a, b in zip(rows, rows[1:]))
+    return rows
+
+
+@pytest.mark.parametrize("device", [
+    "warp",
+    pytest.param("hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+def test_gpu_frame_time_follows_the_work_and_leaves_out_idle_gaps(tmp_path, device):
+    heavy = {}
+    scales = ("1", "4") if device == "hardware" else ("2",)
+    for scale in scales:
+        path = tmp_path / f"gpu-{scale}.csv"
+        result = render_compatibility_fixture(
+            f"gpu-{device}-frame-time", tmp_path / "unused.raw", RECOMP_GPU_SCALE=scale,
+            RECOMP_GPU_FRAME_TIME=str(path))
+        assert result.returncode == 0, result.stderr + result.stdout
+        assert "[GPU-TIME] measuring GPU time per flip" in result.stderr
+        rows = read_frame_time(path)
+        assert len(rows) == 80
+        # The counters trail by about a frame, so leave out the first rows of each half.
+        busy, light = rows[5:40], rows[45:]
+        elapsed = busy[-1][1] - rows[4][1]
+        heavy[scale] = sum(row[2] for row in busy)
+        if scale == scales[-1]:
+            # Medians: WARP draws on the CPU, where other work can stretch a frame.
+            assert statistics.median(row[2] for row in busy) > 3 * statistics.median(
+                row[2] for row in light)
+            # The CPU waits at each flip for the GPU to finish the frame.
+            assert sum(row[5] for row in busy) > heavy[scale] / 4
+        # Each frame ends with 8 ms or more in which the GPU has nothing to do.
+        assert 0 < heavy[scale] < elapsed - 8000 * len(busy)
+        assert device == "warp" or max(row[6] for row in rows) > 0
+    if device == "hardware":        # 16 times the pixels
+        assert heavy["4"] > 3 * heavy["1"]
+
+
+@pytest.mark.skipif(
+    not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device"
+)
+def test_gpu_frame_time_shows_the_work_of_other_programs(tmp_path):
+    def run(name):
+        return render_compatibility_fixture(
+            "gpu-hardware-frame-time", tmp_path / "unused.raw", RECOMP_GPU_SCALE="4",
+            RECOMP_GPU_FRAME_TIME=str(tmp_path / name))
+
+    with ThreadPoolExecutor(2) as pool:
+        for result in pool.map(run, ("a.csv", "b.csv")):
+            assert result.returncode == 0, result.stderr + result.stdout
+    a, b = (read_frame_time(tmp_path / name) for name in ("a.csv", "b.csv"))
+    start, end = max(a[4][1], b[4][1]), min(a[39][1], b[39][1])
+    assert end - start > 100000, "the two fixtures draw at the same time"
+    own = [sum(row[2] for row in rows if start < row[1] <= end) for rows in (a, b)]
+    programs = [sum(row[4] for row in rows if start < row[1] <= end) for rows in (a, b)]
+    # Each sees at least most of the other's work, whatever else is running.
+    assert programs[0] > own[1] / 2 and programs[1] > own[0] / 2
+
+
+def test_gpu_frame_time_is_off_by_default_and_needs_a_writable_file(tmp_path):
+    result = render_compatibility_fixture("gpu-frame-time", tmp_path / "unused.raw")
+    assert result.returncode == 0, result.stderr
+    assert "GPU-TIME" not in result.stderr
+    result = render_compatibility_fixture(
+        "gpu-frame-time", tmp_path / "unused.raw",
+        RECOMP_GPU_FRAME_TIME=str(tmp_path / "missing" / "gpu.csv"))
+    assert result.returncode != 0
+    assert "[GPU-TIME] cannot create the RECOMP_GPU_FRAME_TIME file" in result.stderr
 
 
 @pytest.mark.parametrize(("options", "diagnostic"), [

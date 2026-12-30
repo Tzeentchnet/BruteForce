@@ -632,8 +632,9 @@ artifacts that the fixtures do not cover, and G5 is recorded.
 
 ### B-U. Better FSR 1, then FSR 3.1 and FSR 4.1.2 (planned 2026-12-30)
 
-**Status (2026-12-30):** U2 is done and U3 is implemented and captured in one
-retail run, but unreviewed. Nothing else here is implemented. This section
+**Status (2026-12-30):** U2 is done. U3 is implemented and captured in one
+retail run, but unreviewed. U1's GPU timer works, but its table is not
+measured. Nothing else here is implemented. This section
 improves the FSR 1 path that item 11 built, then adds temporal upscaling: FSR
 3.1 for any capable GPU, and FSR 4.1.2 for supported AMD GPUs, including the
 handhelds and laptops that run its lightweight ("Lite") model. The design,
@@ -658,10 +659,20 @@ changes slightly. Every new option is off by default.
 
 **FSR 1, on both renderers.** No new dependency.
 
-1. **U1: Review and baseline.** Finish item 11 step 6: the user reviews the
-   18 matched 2x pairs. Then add a whole-frame GPU timer to both backends,
-   read in later frames without waiting, and record GPU time per frame at
-   different render sizes. *Gate:* a table of what a lower render size saves.
+1. **U1: Review and baseline.** *In progress.* The timer is done
+   ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 16). Remaining:
+   - The user reviews the 18 matched 2x pairs (item 11 step 6).
+   - Record GPU time per frame at different render sizes, with nothing else
+     using the GPU. Two of the three launches were spent, both disturbed by
+     another program, so a clean set of three sizes needs approval for two
+     more. The undisturbed frames show the RTX 5070 busy with the game about
+     15% of the time, even at the 4K preset
+     ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)).
+     On that GPU a lower size can save little, so a slower one would tell
+     more. This PC's integrated Radeon is a candidate, through Vulkan
+     (`RECOMP_VULKAN_DEVICE`); the game has not been timed on it.
+
+   *Gate:* a table of what a lower render size saves.
    If the game is limited by the CPU at every size, upscaling is an
    image-quality feature only, and the user decides whether U6 onward is
    still worth it. Three launches cover one GPU at three sizes; more needs

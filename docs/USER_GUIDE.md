@@ -1255,6 +1255,31 @@ counts towards `RECOMP_GPU_UPSCALE_CAPTURE_MAX`. With
 `RECOMP_GPU_UPSCALE_CAPTURE_GATE=<file>`, captures of either kind start only
 while that file exists, so a script can choose the moments.
 
+To see how hard the GPU works at a given internal resolution, set
+`RECOMP_GPU_FRAME_TIME=<file>` with either GPU renderer. It is off by default.
+It writes one CSV row per flip:
+
+| Column | Meaning |
+| --- | --- |
+| `flip`, `t_us` | Row number, and the time on the clock `RECOMP_FRAME_STATS` uses |
+| `gpu_us` | Time the GPU's graphics engine spent on the game since the previous row |
+| `other_engines_us` | The same for its other engines, such as copy and compute |
+| `other_programs_us` | Time the graphics engine spent on every other program, or empty if unknown |
+| `wait_us` | Time the renderer spent waiting for the GPU |
+| `clock_mhz` | GPU clock when the row was written, or 0 if unknown |
+
+A `[GPU-TIME]` line in the log gives the averages every 10 seconds. The times
+come from the counters Windows keeps for each program, so nothing waits for
+them, and time in which the GPU has nothing to do is not counted. They include
+the window's scaling but not the Windows desktop. Compare averages over many
+rows, because the counters can be about a frame late. Check `clock_mhz` too: a
+lightly loaded GPU slows its clock, and the same work then takes longer. If the
+file cannot be created, the renderer does not start. `python tools\bench.py
+--gpu-time` records the file for a benchmark run and adds the averages for each
+scene to `result.json`. It warns when other programs used the GPU for 10% of a
+scene or more: the game then waits for their work too, and its own GPU times
+cannot be compared with another run's.
+
 Bink opening movies write decoded pixels directly into the guest colour
 surface rather than using PVIDEO or D3D11 draws. Keep `RECOMP_AUDIO=1` when
 validating them: disabling the runtime APU caused this title to skip the

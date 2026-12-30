@@ -10,6 +10,61 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-30 GPU time per frame, and two retail runs at different sizes
+
+**Partly done, for [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)
+step U1: there is no table yet of what a lower render size saves.** The timer
+works. Two of the three planned launches were made, and another program on the
+PC was using the GPU during most of both.
+
+**The timer (`RECOMP_GPU_FRAME_TIME`).**
+
+- **Why not timestamps.** A probe compared D3D11 timestamps around a frame with
+  the running time Windows keeps per process and engine
+  (`D3DKMTQueryStatistics`). On an RTX 5070 under continuous load they gave
+  2.86 and 2.96 ms. With the work submitted in pieces 3 ms apart, the
+  timestamps spanned 311 ms for 4.1 ms of work. The renderer submits in pieces,
+  so it uses the Windows counter. A light frame read about 0.06 ms high there,
+  and about 1 ms high on an integrated AMD Radeon.
+- **Synthetic checks.** On D3D11 (WARP and RTX 5070) and Vulkan (RTX 5070 and
+  the Radeon), the GPU time follows the amount of work and leaves out idle
+  gaps. Two D3D11 fixtures drawing at once each see the other's work as another
+  program's. `test_d3d11.py` passes 454 tests with hardware enabled.
+
+**The runs.** Release builds of `ffa61c1` plus the timer, generation
+`20261230-033017-f6343b67`, toolkit tree `72fca064`, RTX 5070, D3D11 fullscreen
+at 3440x1440. The settings are the launcher's defaults plus FSR 1, in the
+`bench.py` tutorial movement scene, with one run per size. Native ran on
+executable `879ee879…`, and 4K on `557e44fc…`, which adds only the column for
+other programs. Results are local, in `analysis\bench\20261230-gpu-time-native`
+and `analysis\bench\20261230-gpu-time-4k`.
+
+- **The other program (observed).** Two `bfbc2_recomp` processes from an
+  unrelated job used about 92% of the GPU in bursts. During native they ran
+  through most of the static hold and much of the movement. During 4K they used
+  13% of the hold and 75% of the movement.
+- **Frames with the GPU free of that program.** These cover different content,
+  so they must not be compared with each other:
+
+  | Render size | Scene | Flips | Flip interval | GPU time | Wait for the GPU |
+  | --- | --- | --- | --- | --- | --- |
+  | 4K preset, 2880x2160 | static hold, 1602 draws | 49 | 32.6 ms | 4.7 ms (14%) | 2.7 ms |
+  | Native, 1920x1440 | movement, 511 draws | 585 | 15.5 ms | 2.3 ms (15%) | 0.7 ms |
+
+- **The GPU is not the limit here (observed, one GPU, these frames only).** It
+  ran the game's work for about 15% of the time, even at the 4K preset. The
+  renderer's wait bounds what a faster or less loaded GPU could save: 2.7 of
+  32.6 ms in the 4K hold and 0.7 of 15.5 ms in the native movement.
+- **Shared frames are not usable (observed).** The native hold, most of it
+  shared, read 6.8-7.7 ms per flip, more than 4K's 4.7 ms for 2.25 times the
+  pixels. In menus with the same draw counts, where most frames were shared, 4K
+  also read lower than native. A synthetic scene had shown almost no change under the same load
+  (0.72 against 0.75 ms), so that does not carry over to the game. The cause is not
+  known.
+- **Not measured.** The Performance size, any matched pair of sizes, Vulkan,
+  and any slower GPU. A slower GPU may well be the limit, and that is where a
+  lower render size would matter.
+
 ## 2026-12-30 Upscaling mip bias on and off, retail captures
 
 **One retail run, for [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)

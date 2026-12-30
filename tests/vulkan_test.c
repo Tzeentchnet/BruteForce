@@ -1670,6 +1670,105 @@ static int run_ratio_tests(const char *xbe_path)
     return 1;
 }
 
+/* RECOMP_GPU_FRAME_TIME, set by the parent, at render scale 4: 30 flips of 120
+ * full-surface quads and then 30 of one, each followed by an idle gap. The GPU
+ * time follows the work and leaves out the gaps. */
+static int run_frame_time_tests(const char *xbe_path)
+{
+    enum { SIDE = 256, HALF = 30, FIRST = 5 };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x80000;
+    const char *path = getenv("RECOMP_GPU_FRAME_TIME");
+    BruteforceRendererStartupResult result;
+    Nv2aRenderState state = default_state();
+    Nv2aSurface surface;
+    Nv2aVertex quad[6];
+    Nv2aBatch batch;
+    uint32_t *pixels;
+    double busy = 0.0, light = 0.0, waited = 0.0;
+    unsigned long long flip, t_us, first_us = 0, last_us = 0;
+    double gpu_us, engines_us, programs_us, wait_us;
+    unsigned i, frame, clock_mhz, rows = 0;
+    char line[256];
+    FILE *f;
+
+    if (!initialize_memory(xbe_path))
+        return 0;
+    CHECK(path && *path, "the parent names the frame-time file");
+    result = bruteforce_vulkan_install(NULL);
+    if (result.status == BRUTEFORCE_RENDERER_STARTUP_UNAVAILABLE) {
+        fprintf(stderr, "SKIP: Vulkan unavailable at %s: %s\n",
+                result.stage, result.reason);
+        xbox_MemoryLayoutShutdown();
+        return 77;
+    }
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
+    pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIDE;
+    surface.pitch = SIDE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    memset(quad, 0, sizeof quad);
+    for (i = 0; i < 6; ++i) {
+        quad[i].x = i == 1 || i == 2 || i == 4 ? (float)SIDE : 0.0f;
+        quad[i].y = i == 2 || i == 4 || i == 5 ? (float)SIDE : 0.0f;
+        quad[i].rhw = 1.0f;
+        quad[i].diffuse = 0xFFFF0000u;
+    }
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &state;
+    for (frame = 0; frame < 2 * HALF; ++frame) {
+        bruteforce_vulkan_test_clear(&surface, &state, 0xF0, 0xFF000000u, 0);
+        for (i = 0; i < (frame < HALF ? 120u : 1u); ++i)
+            bruteforce_vulkan_test_draw(&surface, &batch);
+        CHECK(bruteforce_vulkan_test_flip_readback(color_va) &&
+              pixels[SIDE * SIDE / 2 + SIDE / 2] == 0xFFFF0000u,
+              "the measured frame is drawn");
+        bruteforce_vulkan_test_flip();
+        Sleep(8);
+    }
+    CHECK(bruteforce_vulkan_test_validation_errors() == 0,
+          "the frame-time fixture reported no validation errors");
+    bruteforce_vulkan_shutdown();
+    xbox_MemoryLayoutShutdown();
+
+    f = fopen(path, "r");
+    CHECK(f != NULL, "open the frame-time file");
+    CHECK(fgets(line, sizeof line, f) &&
+          strcmp(line, "flip,t_us,gpu_us,other_engines_us,other_programs_us,"
+                       "wait_us,clock_mhz\n") == 0,
+          "the frame-time file has its header");
+    while (fgets(line, sizeof line, f)) {
+        CHECK(sscanf(line, "%llu,%llu,%lf,%lf,%lf,%lf,%u", &flip, &t_us, &gpu_us, &engines_us,
+                     &programs_us, &wait_us, &clock_mhz) == 7 && flip == ++rows,
+              "each flip has a numbered frame-time row");
+        if (rows == FIRST)
+            first_us = t_us;
+        if (rows == HALF)
+            last_us = t_us;
+        if (rows > FIRST && rows <= HALF) {
+            busy += gpu_us;
+            waited += wait_us;
+        } else if (rows > HALF + FIRST) {
+            light += gpu_us;
+        }
+    }
+    CHECK(fclose(f) == 0, "close the frame-time file");
+    printf("Vulkan GPU time per flip: %.0f us with 120 quads, %.0f us with one;"
+           " waited %.0f of %.0f us\n", busy / (HALF - FIRST), light / (HALF - FIRST),
+           waited / (HALF - FIRST), (double)(last_us - first_us) / (HALF - FIRST));
+    CHECK(rows == 2 * HALF, "every flip has a frame-time row");
+    CHECK(light > 0.0 && busy > 3.0 * light, "the GPU time follows the work");
+    CHECK(busy < (double)(last_us - first_us) - 8000.0 * (HALF - FIRST),
+          "the GPU time leaves out the idle gaps");
+    CHECK(waited > 0.0, "the wait for the GPU is recorded");
+    puts("Vulkan GPU time per flip: ok");
+    return 1;
+}
+
 static int run_child(const char *xbe_path, const char *scale,
                      const char *flag, const char *name)
 {
@@ -2295,6 +2394,8 @@ static int run_present_filter_failure_test(void)
 static int run_tests(const char *xbe_path)
 {
     BruteforceRendererStartupResult result;
+    char frame_time[MAX_PATH];
+    int timed;
     if (!initialize_memory(xbe_path))
         return 0;
     CHECK(_putenv_s("RECOMP_PRESENT_VSYNC", "invalid") == 0,
@@ -2500,6 +2601,15 @@ static int run_tests(const char *xbe_path)
           _putenv_s("RECOMP_GPU_MIPS", "") == 0 &&
           _putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "") == 0,
           "clear the ratio and the upscaling bias");
+    CHECK(GetTempPathA(sizeof frame_time, frame_time) < sizeof frame_time - 64,
+          "locate the temporary directory");
+    snprintf(frame_time + strlen(frame_time), 64, "bruteforce-vulkan-frame-time-%lu.csv",
+             (unsigned long)GetCurrentProcessId());
+    CHECK(_putenv_s("RECOMP_GPU_FRAME_TIME", frame_time) == 0, "request GPU frame times");
+    timed = run_child(xbe_path, "4", "--time", "frame-time");
+    remove(frame_time);
+    CHECK(timed, "run frame-time Vulkan fixture");
+    CHECK(_putenv_s("RECOMP_GPU_FRAME_TIME", "") == 0, "clear GPU frame times");
     return 1;
 }
 
@@ -2512,8 +2622,10 @@ int main(int argc, char **argv)
         result = run_native_tests(argv[1]);
     else if (argc == 3 && strcmp(argv[2], "--ratio") == 0)
         result = run_ratio_tests(argv[1]);
+    else if (argc == 3 && strcmp(argv[2], "--time") == 0)
+        result = run_frame_time_tests(argv[1]);
     else if (argc != 2) {
-        fprintf(stderr, "usage: vulkan_test <synthetic.xbe> [--scaled|--native|--ratio]\n");
+        fprintf(stderr, "usage: vulkan_test <synthetic.xbe> [--scaled|--native|--ratio|--time]\n");
         return 2;
     } else
         result = run_tests(argv[1]);

@@ -3359,6 +3359,35 @@ static int test_scale_diag_bias(void)
     return 1;
 }
 
+/* RECOMP_GPU_FRAME_TIME (set by the test): 40 flips of 60 full-surface quads,
+ * then 40 of one quad, each followed by an idle gap. The test reads the file. */
+static int test_frame_time(void)
+{
+    enum { SIDE = 512 };
+    const Pos p[4] = {{0, 0, 0, 1}, {SIDE, 0, 0, 1}, {SIDE, SIDE, 0, 1}, {0, SIDE, 0, 1}};
+    static const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    static const uint32_t red[4] = {0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u};
+    uint32_t color = xbox_ContiguousAlloc(SIDE * SIDE * 4, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    int frame, quad;
+
+    REQUIRE(color && vb, "allocate the frame-time fixture");
+    identity_matrix();
+    surface(color, SIDE, 0);
+    combiners(0);
+    for (frame = 0; frame < 80; ++frame) {
+        clear(0xF0, 0xFF000000u, 0);
+        for (quad = 0; quad < (frame < 40 ? 60 : 1); ++quad)
+            draw(8, p, red, uv, 4, vb);
+        flip();
+        REQUIRE(((uint32_t *)guest(color))[SIDE * SIDE / 2] == 0xFFFF0000u,
+                "the measured frame is drawn");
+        Sleep(8);
+    }
+    puts("frame-time fixture drawn");
+    return 1;
+}
+
 static int test_scale_window_fallback(void)
 {
     BruteforceD3D11TestSnapshot before, after;
@@ -4677,6 +4706,8 @@ int main(int argc, char **argv)
         return test_scale_transaction(argv[2]) ? 0 : 1;
     if (strstr(argv[2], "scale-small"))
         return test_scale_small_change() ? 0 : 1;
+    if (strstr(argv[2], "frame-time"))
+        return test_frame_time() ? 0 : 1;
     if (strstr(argv[2], "scale-diag-bias"))
         return test_scale_diag_bias() ? 0 : 1;
     if (strstr(argv[2], "scale-diag"))

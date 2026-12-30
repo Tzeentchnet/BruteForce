@@ -65,6 +65,7 @@
 #include "guest_snapshot.h"
 #include "render_scale_d3d11.h"
 #include "upscale_diag_d3d11.h"
+#include "gpu_frame_time.h"
 #include "rc_hlsl.h"
 #include "shader_cache.h"
 #include "surface_layout.h"
@@ -204,6 +205,7 @@ static void report_device_identity(D3D_FEATURE_LEVEL feature_level)
             (unsigned long)desc.AdapterLuid.HighPart,
             (unsigned long)desc.AdapterLuid.LowPart,
             driver, (unsigned)feature_level);
+    gpu_frame_time_open(desc.AdapterLuid.LowPart, desc.AdapterLuid.HighPart);
     IDXGIAdapter_Release(adapter);
 }
 
@@ -5386,6 +5388,7 @@ static void d3d_poll(void);
 static void gpu_work_retire(void)
 {
     ID3D11Query *event = s_work_events[s_work_head];
+    uint64_t wait_start = gpu_frame_time_wait_begin();
     BOOL complete;
     HRESULT hr;
 
@@ -5413,6 +5416,7 @@ static void gpu_work_retire(void)
             query_error("GetData(GPU work)", hr);
         }
     } while (hr == S_FALSE || !complete);
+    gpu_frame_time_wait_finish(wait_start);
     event_put(event);
     s_work_events[s_work_head] = NULL;
     s_work_head = (s_work_head + 1) % MAX_GPU_WORK_BATCHES;
@@ -5489,6 +5493,7 @@ static void query_drain(void)
 {
     int i;
     double t0 = qpc_ms();
+    uint64_t wait_start = gpu_frame_time_wait_begin();
     for (i = 0; i < s_q_npending; i++) {
         UINT64 n = 0;
         HRESULT hr;
@@ -5504,6 +5509,7 @@ static void query_drain(void)
         query_put(s_q_pending[i]);
     }
     s_q_npending = 0;
+    gpu_frame_time_wait_finish(wait_start);
     s_q_wait_ms += qpc_ms() - t0;
 }
 
@@ -6311,6 +6317,7 @@ static int d3d_readback(uint32_t color_va)
     GuestSpanIdentity identity;
     uint32_t y, row;
     double t0 = qpc_ms();
+    uint64_t wait_start;
     HRESULT hr;
     int ok = 0, counting, exact, matches = 1;
 
@@ -6353,8 +6360,10 @@ static int d3d_readback(uint32_t color_va)
     }
     ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)s_staging,
                                      (ID3D11Resource *)source);
+    wait_start = gpu_frame_time_wait_begin();
     hr = ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_staging, 0,
                                 D3D11_MAP_READ, 0, &m);
+    gpu_frame_time_wait_finish(wait_start);
     if (scale_test_failure("readback-loss"))
         hr = DXGI_ERROR_DEVICE_REMOVED;
     gpu_d3d11_check_device(s_dev, hr, "mapping surface readback");
@@ -6557,6 +6566,7 @@ static void d3d_flip(void)
         gpu_work_checkpoint();
     s_gen++;
     stats_flip();
+    gpu_frame_time_flip();
 }
 
 #ifdef BRUTEFORCE_D3D11_TESTING
@@ -6826,7 +6836,7 @@ int bruteforce_d3d11_install(void)
                                  getenv("RECOMP_GPU_FSR_SHARPNESS"), &upscale) ||
         !gpu_scale_parse_mip_bias(mip_bias, &upscale_mip_bias))
         return 0;
-    if (!gpu_upscale_diag_parse())
+    if (!gpu_upscale_diag_parse() || !gpu_frame_time_parse())
         return 0;
     if (!gpu_scale_prepare_config(&scale))
         return 0;

@@ -125,6 +125,8 @@ DEFAULT_WATCHDOG = 900
 # The boot can hang intermittently before the menus (FINDINGS); such a run
 # is recorded and retried rather than measured.
 STALL_SECONDS = 60
+# The desktop compositor alone stays below this share of the graphics engine.
+SHARED_GPU_PCT = 10
 
 # nv2a_frame_hash of a 640x480 four-byte black surface, with alpha 0 or 255.
 KNOWN_BLACK_FRAME_HASHES = bench_world.KNOWN_BLACK_FRAME_HASHES
@@ -159,7 +161,7 @@ OWNED_ENV = frozenset((
     "RECOMP_AUDIO_WAV", "RECOMP_AUDIO_WAV_SECS", "BRUTEFORCE_SAVE_ROOT",
     "RECOMP_SAVE_DIR", "RECOMP_GPU_AUDIT_FILE", "RECOMP_USB", "RECOMP_PB_WALK",
     "RECOMP_PB_EXEC", "RECOMP_PGRAPH_TRAP", "RECOMP_VBLANK", "RECOMP_FB_WINDOW",
-    "RECOMP_D3D_PRESENT",
+    "RECOMP_D3D_PRESENT", "RECOMP_GPU_FRAME_TIME",
 ))
 SUBMIT_PERF_RE = re.compile(
     r"^\[PERF-SUBMIT\] kind=(?P<kind>pfb|put) site=(?P<site>[0-9A-Fa-f]{8}) "
@@ -410,6 +412,73 @@ def frame_metrics(rows):
         "frame_ms_max": round(max(intervals), 2),
         "low_1pct_fps": round(1000 / p99, 3) if p99 else None,
     }
+
+
+def parse_gpu_times(path):
+    """RECOMP_GPU_FRAME_TIME rows; times in seconds. A torn last line is dropped."""
+    try:
+        text = Path(path).read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return []
+    lines = text.split("\n")[:-1]
+    if not lines:
+        return []
+    header = lines[0].split(",")
+    rows = []
+    for line in lines[1:]:
+        row = dict(zip(header, line.split(",")))
+        rows.append({"t": int(row["t_us"]) / 1e6, "gpu": float(row["gpu_us"]) / 1e6,
+                     "engines": float(row["other_engines_us"]) / 1e6,
+                     # Empty when the adapter has no whole-GPU counter.
+                     "programs": (float(row["other_programs_us"]) / 1e6
+                                  if row["other_programs_us"] else None),
+                     "wait": float(row["wait_us"]) / 1e6,
+                     "clock": int(row["clock_mhz"])})
+    return rows
+
+
+def gpu_time_metrics(rows, start, end):
+    """Mean GPU time per flip between two flips, given as RECOMP_FRAME_STATS times.
+
+    A flip's GPU row follows its statistics row, so the window runs from the
+    first GPU row after the starting flip to the first after the ending one.
+    """
+    first = next((i for i, row in enumerate(rows) if row["t"] >= start), None)
+    last = next((i for i, row in enumerate(rows) if row["t"] >= end), None)
+    if first is None or last is None or last <= first:
+        return None
+    window = rows[first + 1:last + 1]
+    seconds = rows[last]["t"] - rows[first]["t"]
+    clocks = [row["clock"] for row in window]
+
+    def per_flip(key):
+        return round(sum(row[key] for row in window) * 1000 / len(window), 3)
+
+    return {
+        "flips": len(window),
+        "seconds": round(seconds, 3),
+        "flip_ms": round(seconds * 1000 / len(window), 3),
+        "gpu_ms_per_flip": per_flip("gpu"),
+        "gpu_busy_pct": round(100 * sum(row["gpu"] for row in window) / seconds, 1),
+        "other_engines_ms_per_flip": per_flip("engines"),
+        "other_programs_busy_pct": None if any(row["programs"] is None for row in window) else
+            round(100 * sum(row["programs"] for row in window) / seconds, 1),
+        "cpu_wait_ms_per_flip": per_flip("wait"),
+        "clock_mhz": {"mean": round(statistics.mean(clocks)), "min": min(clocks),
+                      "max": max(clocks)},
+    }
+
+
+def gpu_sharing_warning(result):
+    """Another program on the GPU distorts this one's GPU times, waits and rates."""
+    shares = {scene: metrics["other_programs_busy_pct"] for scene in ("stationary", "movement")
+              if (metrics := result.get(f"{scene}_gpu")) and
+              metrics["other_programs_busy_pct"] is not None}
+    if max(shares.values(), default=0) < SHARED_GPU_PCT:
+        return None
+    return ("other programs used the GPU during this run (" +
+            ", ".join(f"{scene} {share:g}%" for scene, share in shares.items()) +
+            " of the time); do not compare its GPU times, waits or frame rates")
 
 
 def known_black_metrics(rows):
@@ -833,7 +902,8 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
              config, dump=False, trace_frame=False, capture=False, capture_movement=False,
              trace_after=TRACE_AFTER, readiness="legacy", ready_timeout=600.0,
              ready_state=None, no_auto_panels=False, capture_audio=False, phase_timeout=240.0,
-             capture_world=False, profile_callers=False, compiler_profile="default"):
+             capture_world=False, profile_callers=False, compiler_profile="default",
+             gpu_time=False):
     if profile_callers and not profile:
         raise BenchError("profile caller attribution requires profiling")
     audit_key = validate_gpu_audit_overrides(env_overrides)
@@ -887,6 +957,9 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
     if census:
         env["RECOMP_GPU_CENSUS"] = str(out_dir / "census.csv")
         env["RECOMP_GPU_CENSUS_GATE"] = str(census_gate.path)
+    gpu_time_path = out_dir / "gpu_time.csv" if gpu_time else None
+    if gpu_time_path:
+        env["RECOMP_GPU_FRAME_TIME"] = str(gpu_time_path)
     if dump and not (capture or capture_movement or capture_world):
         (out_dir / "dumps").mkdir()
         env["RECOMP_FB_DUMP"] = str(out_dir / "dumps" / "f")
@@ -975,7 +1048,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
             "config": config, "compiler_profile": compiler_profile,
             "watchdog_seconds": watchdog,
             "profile": bool(profile), "profile_callers": profile_callers_enabled,
-            "census": bool(census),
+            "census": bool(census), "gpu_time": bool(gpu_time),
             "periodic_dump": bool(dump), "trace_frame": bool(trace_frame),
             "trace_after_seconds": trace_after if trace_frame else None,
             "capture_stationary": bool(capture), "capture_movement": bool(capture_movement),
@@ -1271,6 +1344,9 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
             result["error"] = result.get("error") or "requested frame trace did not complete"
     if "world" in marks:
         result["world_t"] = round(rows[marks["world"]]["t"] - rows[0]["t"], 2)
+    gpu_times = parse_gpu_times(gpu_time_path) if gpu_time_path else []
+    if gpu_time_path and not gpu_times:
+        result["error"] = result.get("error") or "the renderer wrote no GPU times; inspect stderr.txt"
     if "stationary_start" in marks and "stationary_end" in marks:
         a, b = marks["stationary_start"], marks["stationary_end"] + 1
         result["stationary"] = frame_metrics(rows[a:b])
@@ -1280,6 +1356,8 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
                 statistics.mean(r["draws"] for r in rows[a:b]), 1)
             result["stationary"]["vertices_per_frame"] = round(
                 statistics.mean(r["vertices"] for r in rows[a:b]), 1)
+        if gpu_times:
+            result["stationary_gpu"] = gpu_time_metrics(gpu_times, rows[a]["t"], rows[b - 1]["t"])
         result["stationary_distinct"] = distinct_metrics(rows, a, b)
         result["stationary_known_black"] = known_black_metrics(rows[a:b])
         result["stationary_agreement"] = pixel_constant_agreement(rows, a, b)
@@ -1287,6 +1365,8 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
     if "movement_start" in marks and "movement_end" in marks:
         a, b = marks["movement_start"], marks["movement_end"] + 1
         result["movement"] = frame_metrics(rows[a:b])
+        if gpu_times:
+            result["movement_gpu"] = gpu_time_metrics(gpu_times, rows[a]["t"], rows[b - 1]["t"])
         result["movement_distinct"] = distinct_metrics(rows, a, b)
         result["movement_known_black"] = known_black_metrics(rows[a:b])
         result["movement_agreement"] = pixel_constant_agreement(rows, a, b)
@@ -1386,6 +1466,8 @@ def summarize(results):
             "game_gpu_wait_pct": stats([get(r, "profile", "game_thread", "gpu_wait_pct")
                                         for r in runs]),
             "nv2a_busy_pct": stats([get(r, "profile", "nv2a_thread", "busy_pct") for r in runs]),
+            "stationary_gpu_ms": stats([get(r, "stationary_gpu", "gpu_ms_per_flip") for r in runs]),
+            "movement_gpu_ms": stats([get(r, "movement_gpu", "gpu_ms_per_flip") for r in runs]),
             "world_t": stats([r.get("world_t") for r in runs]),
         }
     return table
@@ -1421,6 +1503,8 @@ def main(argv=None):
     parser.add_argument("--retries", type=int, default=1,
                         help="retries of a run that stalls or never starts")
     parser.add_argument("--census", action="store_true")
+    parser.add_argument("--gpu-time", action="store_true",
+                        help="record GPU running time per flip (GPU renderers)")
     parser.add_argument("--dump", action="store_true",
                         help="write a frame at each periodic report (RECOMP_FB_DUMP)")
     parser.add_argument("--capture", action="store_true",
@@ -1581,7 +1665,8 @@ def main(argv=None):
                                   args.trace_after, args.readiness, args.ready_timeout,
                                   args.ready_state, args.no_auto_panels, args.capture_audio,
                                   args.phase_timeout, args.capture_world, args.profile_callers,
-                                  name if args.compiler_comparison else "default")
+                                  name if args.compiler_comparison else "default",
+                                  args.gpu_time)
                 run_generation = result.get("generation")
                 if not result.get("error") and run_generation:
                     if generation is not None and run_generation != generation:
@@ -1623,6 +1708,8 @@ def main(argv=None):
                   f"stationary {stationary.get('fps')} flips/s, "
                   f"movement whole-frame/constant changes {movement.get('distinct_fps')}/s",
                   flush=True)
+            if warning := gpu_sharing_warning(result):
+                print(f"[bench] warning: {warning}", file=sys.stderr, flush=True)
             world = result.get("movement_world")
             if world:
                 print(f"[bench]   world-frame rate inconclusive: {world['known_black_frames']} "

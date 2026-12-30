@@ -111,7 +111,7 @@ add_custom_command(
         "${CMAKE_CURRENT_SOURCE_DIR}/src/fidelityfx_fsr/ffx_fsr1.h"
     VERBATIM)
 set(BRUTEFORCE_GPU_SOURCES src/gpu/combiner_state.c src/gpu/d3d11_backend.c
-    src/gpu/guest_snapshot.c
+    src/gpu/gpu_frame_time.c src/gpu/guest_snapshot.c
     src/gpu/render_scale.c src/gpu/render_scale_d3d11.c src/gpu/rc_hlsl.c src/gpu/renderer_startup.c
     src/gpu/shader_cache.c src/gpu/surface_layout.c src/gpu/texture_layout.c
     src/gpu/vsh_hlsl.c src/gpu/texture_decode.c src/gpu/texture_filter.c
@@ -131,7 +131,7 @@ target_include_directories(bruteforce PRIVATE
     "${XBOXRECOMP_DIR}/src"
     "${XBOXRECOMP_DIR}/src/kernel"
 )
-target_link_libraries(bruteforce PRIVATE xboxrecomp bcrypt dbghelp winmm d3d11 d3dcompiler)
+target_link_libraries(bruteforce PRIVATE xboxrecomp bcrypt dbghelp winmm d3d11 d3dcompiler gdi32)
 
 add_executable(bruteforce_fence_test EXCLUDE_FROM_ALL
     tests/fence_test.c src/recomp_manual.c src/perf_counters.c)
@@ -307,7 +307,7 @@ target_include_directories(bruteforce_d3d11_test PRIVATE
     "${XBOXRECOMP_DIR}/src"
     "${XBOXRECOMP_DIR}/src/kernel"
 )
-target_link_libraries(bruteforce_d3d11_test PRIVATE xboxrecomp d3d11 d3dcompiler dbghelp bcrypt)
+target_link_libraries(bruteforce_d3d11_test PRIVATE xboxrecomp d3d11 d3dcompiler dbghelp bcrypt gdi32)
 
 add_executable(bruteforce_renderer_startup_test EXCLUDE_FROM_ALL
     tests/renderer_startup_test.c src/gpu/renderer_startup.c)
@@ -330,7 +330,7 @@ target_link_libraries(bruteforce_texture_layout_test PRIVATE xboxrecomp)
 
 add_executable(bruteforce_vulkan_test EXCLUDE_FROM_ALL
     tests/vulkan_test.c tests/vulkan_filter_reference.c
-    src/gpu/combiner_state.c src/gpu/guest_snapshot.c
+    src/gpu/combiner_state.c src/gpu/gpu_frame_time.c src/gpu/guest_snapshot.c
     src/gpu/vulkan_backend.c src/gpu/vulkan_present.c src/perf_counters.c
     src/gpu/render_scale.c src/gpu/render_scale_d3d11.c
     src/gpu/renderer_startup.c src/gpu/surface_layout.c src/gpu/texture_filter.c
@@ -345,7 +345,7 @@ target_include_directories(bruteforce_vulkan_test PRIVATE
     "${XBOXRECOMP_DIR}/src"
     "${XBOXRECOMP_DIR}/src/kernel")
 # The filter fixture compares the presenter with the D3D11 resolve on WARP.
-target_link_libraries(bruteforce_vulkan_test PRIVATE xboxrecomp d3d11 d3dcompiler)
+target_link_libraries(bruteforce_vulkan_test PRIVATE xboxrecomp d3d11 d3dcompiler gdi32)
 
 add_executable(bruteforce_color_unpack_test EXCLUDE_FROM_ALL
     tests/color_unpack_test.c "${XBOXRECOMP_DIR}/src/kernel/nv2a_combiner.c")

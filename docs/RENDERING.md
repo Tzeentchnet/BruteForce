@@ -117,6 +117,7 @@ and [packed-alias investigation](./FINDINGS.md#packed-depthstencil-aliases-and-s
 | Vulkan scaled surfaces and seed/readback resolves | [vulkan_backend.c](../src/gpu/vulkan_backend.c), [vulkan_base.hlsl](../src/gpu/vulkan_base.hlsl) |
 | Build-time SPIR-V | [compile_vulkan_shaders.py](../tools/compile_vulkan_shaders.py) |
 | FSR 1 source, its embedding and the D3D11 filter diagnostics | [fidelityfx_fsr](../src/fidelityfx_fsr/NOTICE.md), [embed_fsr1.py](../tools/embed_fsr1.py), [upscale_diag_d3d11.c](../src/gpu/upscale_diag_d3d11.c) |
+| GPU time per flip, both GPU renderers | [gpu_frame_time.c](../src/gpu/gpu_frame_time.c) |
 | Texture layout, decode and sampling | [texture_layout.c](../src/gpu/texture_layout.c), [texture_filter.c](../src/gpu/texture_filter.c), [texture_decode.c](../src/gpu/texture_decode.c), [texture_sampler.c](../src/gpu/texture_sampler.c), [guest_snapshot.c](../src/gpu/guest_snapshot.c), [d3d11_backend.c](../src/gpu/d3d11_backend.c), [vulkan_backend.c](../src/gpu/vulkan_backend.c) |
 | Generated vertex and combiner shaders | [vsh_hlsl.c](../src/gpu/vsh_hlsl.c), [rc_hlsl.c](../src/gpu/rc_hlsl.c), [combiner_state.c](../src/gpu/combiner_state.c), [shader_cache.c](../src/gpu/shader_cache.c) |
 | Null renderer and surface-read probe | [null_backend.c](../src/gpu/null_backend.c) |
@@ -1851,6 +1852,19 @@ and the scene controlled. Full setup and options are in the
   `RECOMP_GPU_CENSUS` records requested features; `BRUTEFORCE_PROFILE`
   collects samples. [bench.py](../tools/bench.py) can coordinate these with
   scripted tutorial input. Captures and instrumentation can change timing.
+- `RECOMP_GPU_FRAME_TIME=<file>` writes, per flip on D3D11 and Vulkan, how
+  long the GPU's engines ran for this process, how long its graphics engine
+  ran for every other program, and how long the renderer waited for it
+  ([gpu_frame_time.h](../src/gpu/gpu_frame_time.h)). It reads Windows'
+  per-process counters (`D3DKMTQueryStatistics`), not timestamp queries. The
+  renderer submits a frame in pieces, so a pair of timestamps around it also
+  spans every gap in which the GPU waited for the CPU. In a probe with such
+  gaps, on an RTX 5070, the timestamps spanned 311 ms for 4 ms of work. Under
+  continuous load the two agreed to within 5%. The counters add no GPU query
+  or wait, cover the presenter's own drawing, and can trail by about a frame.
+  The recorded wait is the CPU's at the mandatory readback, queued-work limits
+  and visibility reads. It includes waiting behind other programs' work, so
+  check that column before using a wait or a frame rate.
 - `RECOMP_GPU_AUDIT=1` records bounded route, primitive, post-clip and
   recent-method diagnostics; format-binding counts are not visibility.
   Movement collection and unexplained black/dark/solid/unchanged intervals

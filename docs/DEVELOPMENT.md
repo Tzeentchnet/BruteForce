@@ -729,6 +729,23 @@ right frames, and that each captured image matches the bias in its row.
 `python -m pytest -q tests\test_build.py -k fsr1` checks that
 `tools/embed_fsr1.py` embeds the vendored headers and refuses modified ones.
 
+For GPU time per flip (`RECOMP_GPU_FRAME_TIME`), use the same build:
+
+```powershell
+python -m pytest -q --basetemp build\smoke\pytest-gputime tests\test_d3d11.py `
+  -k "frame_time"
+python -m pytest -q --basetemp build\smoke\pytest-bench tests\test_bench.py -k "gpu_time"
+```
+
+The D3D11 fixture draws 40 flips of 60 full-surface quads and 40 of one quad,
+each followed by an idle gap. There must be one row per flip, the GPU time must
+follow the work and leave out the gaps, and the wait at the flip must be
+recorded. On hardware it must also grow with the render scale, and two
+fixtures drawing at once must each see the other's work as another program's.
+The Vulkan fixture's `--time` child checks the GPU time and the gaps at render
+scale 4. These compare amounts of work; they do not check the counters against
+another timer.
+
 For the focused mipmap and texture-regression matrix, use the same synthetic
 build and set `BRUTEFORCE_TEST_D3D11` as above:
 

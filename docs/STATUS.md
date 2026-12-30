@@ -114,8 +114,12 @@ North American executable.
   and captured that option on and off: textures are visibly sharper with it,
   and shimmer has not been judged
   ([captures](FINDINGS.md#2026-12-30-upscaling-mip-bias-on-and-off-retail-captures)).
-  What a lower resolution saves has not been measured
-  ([FINDINGS](FINDINGS.md#2026-12-30-fsr-1-quality-modes-and-upscaling-mip-bias-synthetic)). With
+  What a lower resolution saves has not been measured. A new diagnostic
+  records the GPU's time per frame. In the undisturbed parts of two runs, an
+  RTX 5070 spent about 15% of its time on the game, even at 4K, so a lower
+  resolution should gain little speed on a card like that; slower GPUs have
+  not been timed
+  ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)). With
   Windows display scaling above 100%, the game used not to be DPI-aware: its
   picture was sized to the scaled-down desktop, and Windows stretched it to
   the screen. Framework patch 0060 now makes it per-monitor DPI aware by

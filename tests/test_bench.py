@@ -179,6 +179,38 @@ def test_frame_metrics_rate_and_percentiles(tmp_path):
     assert metrics["low_1pct_fps"] == 1.0
 
 
+def test_gpu_time_metrics_cover_the_flips_after_the_window_opens(tmp_path):
+    path = tmp_path / "gpu_time.csv"
+    # Each GPU row is written 1 ms after its flip's statistics row.
+    path.write_text("flip,t_us,gpu_us,other_engines_us,other_programs_us,wait_us,clock_mhz\n" +
+                    "".join(
+        f"{i},{i * 20000 + 1000},{9000.0 if i <= 10 else 4000.0 + i % 2 * 1000:.1f},10.0,6000.0,2000.0,"
+        f"{2000 + i}\n" for i in range(1, 31)) + "31,6", encoding="ascii")
+    rows = bench.parse_gpu_times(path)
+    assert len(rows) == 30, "the unfinished last line is left out"
+    metrics = bench.gpu_time_metrics(rows, 0.2, 0.4)
+    assert metrics == {
+        "flips": 10, "seconds": 0.2, "flip_ms": 20.0, "gpu_ms_per_flip": 4.5,
+        "gpu_busy_pct": 22.5, "other_engines_ms_per_flip": 0.01, "other_programs_busy_pct": 30.0,
+        "cpu_wait_ms_per_flip": 2.0, "clock_mhz": {"mean": 2016, "min": 2011, "max": 2020},
+    }
+    assert bench.gpu_time_metrics(rows, 0.2, 9.0) is None, "the file ends before the window"
+    assert bench.parse_gpu_times(tmp_path / "absent.csv") == []
+    assert "stationary 30%" in bench.gpu_sharing_warning({"stationary_gpu": metrics})
+    quiet = dict(metrics, other_programs_busy_pct=2.0)
+    assert bench.gpu_sharing_warning({"stationary_gpu": quiet, "movement_gpu": None}) is None
+    assert bench.gpu_sharing_warning({}) is None
+    path.write_text(path.read_text().replace(",6000.0,", ",,"), encoding="ascii")
+    unknown = bench.gpu_time_metrics(bench.parse_gpu_times(path), 0.2, 0.4)
+    assert unknown["other_programs_busy_pct"] is None
+    assert bench.gpu_sharing_warning({"movement_gpu": unknown}) is None
+
+
+def test_gpu_time_file_belongs_to_the_benchmark(tmp_path):
+    with pytest.raises(bench.BenchError, match="RECOMP_GPU_FRAME_TIME is managed by the benchmark"):
+        bench.validate_owned_overrides({"RECOMP_GPU_FRAME_TIME": str(tmp_path / "x.csv")})
+
+
 def test_legacy_world_detection_waits_for_the_validated_menu_route():
     rows = [
         {"t": 0.0, "draws": 0},

@@ -36,6 +36,7 @@ typedef struct BruteforceD3D11PipelineStats {
 void bruteforce_d3d11_test_fail(const char *stage, unsigned occurrence);
 int bruteforce_d3d11_test_initialize_device(void);
 uint32_t bruteforce_d3d11_test_device_thread(void);
+void bruteforce_d3d11_test_mip_bias(uint32_t output_height);
 int bruteforce_d3d11_test_native_output(uint32_t width, uint32_t height,
                                         uint32_t color_va, int require_shared);
 int bruteforce_d3d11_test_snapshot(uint32_t color_va, uint32_t depth_va,

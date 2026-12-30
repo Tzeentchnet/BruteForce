@@ -632,11 +632,13 @@ artifacts that the fixtures do not cover, and G5 is recorded.
 
 ### B-U. Better FSR 1, then FSR 3.1 and FSR 4.1.2 (planned 2026-12-30)
 
-**Nothing in this section is implemented.** It improves the FSR 1 path that
-item 11 built, then adds temporal upscaling: FSR 3.1 for any capable GPU, and
-FSR 4.1.2 for supported AMD GPUs, including the handhelds and laptops that
-run its lightweight ("Lite") model. The design, the inputs table and the
-hardware table are in [RENDERING](RENDERING.md#upscaling); the evidence is in
+**Status (2026-12-30):** U2 is done and U3 is implemented but unreviewed,
+both with synthetic tests only. Nothing else here is implemented. This
+section improves the FSR 1 path that item 11 built, then adds temporal
+upscaling: FSR 3.1 for any capable GPU, and FSR 4.1.2 for supported AMD GPUs,
+including the handhelds and laptops that run its lightweight ("Lite") model.
+The design, the inputs table and the hardware table are in
+[RENDERING](RENDERING.md#upscaling); the evidence is in
 [FINDINGS](FINDINGS.md#2026-12-30-fsr-1-fsr-31-and-fsr-412-feasibility-source-review).
 
 Three facts shape the order:
@@ -650,7 +652,9 @@ Three facts shape the order:
   option to add: supporting FSR 4.1.2 supports it.
 
 Guest readback, the CPU reference, and PFB, semaphore, report and flip
-ordering do not change in any step. Every new option is off by default.
+ordering do not change in any step, with one exception: U3 changes which
+texture levels are sampled, so with it on, readback at a scaled resolution
+changes slightly. Every new option is off by default.
 
 **FSR 1, on both renderers.** No new dependency.
 
@@ -662,18 +666,23 @@ ordering do not change in any step. Every new option is off by default.
    image-quality feature only, and the user decides whether U6 onward is
    still worth it. Three launches cover one GPU at three sizes; more needs
    approval.
-2. **U2: Modes relative to the output.** Add a ratio (proposed
-   `RECOMP_GPU_SCALE_RATIO`: 1, 1.5, 1.7 or 2, only with
-   `RECOMP_GPU_SCALE=native`) to `render_scale.c`, so both backends share it
-   and it follows window changes. The launchers offer it as Quality, Balanced
-   and Performance. A fixed preset that needs more than 2x per axis from
-   FSR 1 logs that it is outside AMD's range. *Gate:* synthetic tests for
-   sizes, rounding, resizes and invalid values; existing presets unchanged.
-3. **U3: Mip bias.** When upscaling, add log2(render height / output height)
-   to the guest's bias, only on samplers that already use mips. AMD asks for
-   a negative bias with FSR 1 without giving a value, so compare values on
-   captures; FSR 3.1 and FSR 4 ask for a further -1. *Gate:* sampler fixtures
-   on both backends, no change when not upscaling, and a review for shimmer.
+2. **U2: Modes relative to the output.** *Done 2026-12-30 (synthetic)*
+   ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 14).
+   `RECOMP_GPU_SCALE_RATIO` renders at 1/1.5, 1/1.7 or 1/2 of the output per
+   axis on both renderers, and both launchers offer it as Quality, Balanced
+   and Performance. FSR 1 beyond 2x per axis is logged. No retail run yet.
+   Remaining: the framework presenter, which enlarges the 480p preset and
+   CPU-renderer frames on D3D11, does not log it.
+3. **U3: Mip bias.** *Implemented 2026-12-30, off by default*
+   ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 15).
+   `RECOMP_GPU_UPSCALE_MIP_BIAS=auto` adds log2(render height / output
+   height) to the guest's bias on samplers that already use mips; a number
+   from -4 to 0 sets a fixed bias. The sampler fixtures pass on both
+   backends, and nothing changes when the picture is not enlarged.
+   *Remaining gate:* AMD asks for a negative bias with FSR 1 without giving
+   a value, so compare values on captures and in motion for shimmer. The
+   user then decides whether the launchers set it. FSR 3.1 and FSR 4 ask for
+   a further -1.
 4. **U4: Draw the HUD at output size.** Mark the end of the world scene in
    stream order with the title markers E5 also needs
    ([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates) item 40),

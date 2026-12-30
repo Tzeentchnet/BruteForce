@@ -440,6 +440,9 @@ typedef struct VulkanState {
     int texture_index[VULKAN_TEXTURE_BUCKETS];
     VulkanSampler samplers[VULKAN_MAX_SAMPLERS];
     unsigned sampler_count;
+    /* Added to mipped samplers while the picture is enlarged. */
+    GpuUpscaleMipBias mip_bias_config;
+    float mip_bias;
     uint8_t *surface_probe;
     size_t surface_probe_capacity;
     uint32_t *surface_decode;
@@ -2596,7 +2599,7 @@ static VkSampler create_sampler(const Nv2aTexture *texture,
     VkSampler sampler = VK_NULL_HANDLE;
     unsigned warnings = gpu_texture_filter_state(
         &state, texture->filter, control0, levels, s_vk.texture_mips,
-        s_vk.texture_aniso);
+        s_vk.texture_aniso, s_vk.mip_bias);
     float bias_limit = s_vk.properties.limits.maxSamplerLodBias;
     float aniso_limit = s_vk.properties.limits.maxSamplerAnisotropy;
 
@@ -2669,6 +2672,30 @@ static VkSampler get_sampler(const Nv2aTexture *texture,
     s_vk.samplers[s_vk.sampler_count].sampler =
         create_sampler(texture, control0, levels);
     return s_vk.samplers[s_vk.sampler_count++].sampler;
+}
+
+/* The cached samplers all carry the old bias: drop them, so that resizing the
+ * window cannot fill the cache. Submitted work may still use them, so this
+ * waits; it runs between frames, and only when the bias changes. */
+static void update_mip_bias(uint32_t output_height)
+{
+    float bias = s_vk.texture_mips
+               ? gpu_scale_mip_bias(&s_vk.mip_bias_config, output_height) : 0.0f;
+    unsigned i;
+
+    if (bias == s_vk.mip_bias)
+        return;
+    if (s_vk.sampler_count) {
+        flush_recording();
+        wait_for_submission(s_vk.last_submission_serial);
+    }
+    for (i = 0; i < s_vk.sampler_count; ++i)
+        s_vk.fn.DestroySampler(s_vk.device, s_vk.samplers[i].sampler, NULL);
+    s_vk.sampler_count = 0;
+    s_vk.mip_bias = bias;
+    fprintf(stderr, "[GPU-MIPS] Vulkan upscaling LOD bias %.3f: render scale %.3f"
+                    " for a %u-line picture\n",
+            bias, gpu_scale_value(), output_height);
 }
 
 static int mip_filter_requested(uint32_t filter)
@@ -4982,15 +5009,18 @@ failed:
     return 0;
 }
 
-/* Native mode follows the fitted 4:3 picture of the host presentation provider. */
+/* Native mode follows the fitted 4:3 picture of the host presentation provider,
+ * and the upscaling LOD bias follows it at any requested scale. */
 static void update_native_output(void)
 {
     uint32_t width;
     uint32_t height;
-    if (gpu_scale_native() && !gpu_scale_fixed_output(NULL, NULL) &&
-        s_vk.present_registered &&
-        recomp_present_provider_output_size(&width, &height) == 1)
+    if (!gpu_scale_requested() || !s_vk.present_registered ||
+        recomp_present_provider_output_size(&width, &height) != 1)
+        return;
+    if (gpu_scale_native() && !gpu_scale_fixed_output(NULL, NULL))
         apply_native_output(width, height);
+    update_mip_bias(height);
 }
 
 static int vulkan_flip_readback(uint32_t color_va)
@@ -5825,12 +5855,18 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
     if (!gpu_scale_prepare_config(&scale))
         return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
                               "configuration", VK_SUCCESS,
-                              "RECOMP_GPU_SCALE or RECOMP_GPU_OUTPUT is invalid");
+                              "RECOMP_GPU_SCALE, RECOMP_GPU_SCALE_RATIO or"
+                              " RECOMP_GPU_OUTPUT is invalid");
     if (!gpu_scale_parse_upscale(getenv("RECOMP_GPU_UPSCALE"), getenv("RECOMP_GPU_FSR_SHARPNESS"),
                                  &upscale))
         return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
                               "configuration", VK_SUCCESS,
                               "RECOMP_GPU_UPSCALE or RECOMP_GPU_FSR_SHARPNESS is invalid");
+    if (!gpu_scale_parse_mip_bias(getenv("RECOMP_GPU_UPSCALE_MIP_BIAS"),
+                                  &s_vk.mip_bias_config))
+        return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
+                              "configuration", VK_SUCCESS,
+                              "RECOMP_GPU_UPSCALE_MIP_BIAS is invalid");
     /* The Vulkan presenter draws the upscale; without it, readback hands the
      * guest-sized frame to the framework presenter, which never sees it. */
     if (upscale.filter == GPU_UPSCALE_FSR1 && !s_vk.native_present)
@@ -5844,6 +5880,13 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
                         " RECOMP_GPU_MIPS=1\n");
         s_vk.texture_aniso = 0;
     }
+    if (s_vk.mip_bias_config.automatic || s_vk.mip_bias_config.bias != 0.0f)
+        fprintf(stderr, "[GPU-MIPS] experimental upscaling LOD bias %s%s\n",
+                getenv("RECOMP_GPU_UPSCALE_MIP_BIAS"),
+                !s_vk.texture_mips ? " is inactive without RECOMP_GPU_MIPS=1" :
+                !scale.requested ? " is inactive without RECOMP_GPU_SCALE" :
+                !s_vk.native_present ? " is inactive without RECOMP_VULKAN_PRESENT=1"
+                                     : " applies while the picture is enlarged");
     s_vk.zpass_async = zpass && strcmp(zpass, "async") == 0;
     s_vk.vsh_verify.enabled = vsh_verify && atoi(vsh_verify) > 0;
     if (test_failure("loader"))
@@ -6173,6 +6216,11 @@ int bruteforce_vulkan_test_flip_readback(uint32_t color_va)
 int bruteforce_vulkan_test_native_output(uint32_t width, uint32_t height)
 {
     return apply_native_output(width, height);
+}
+
+void bruteforce_vulkan_test_mip_bias(uint32_t output_height)
+{
+    update_mip_bias(output_height);
 }
 
 int bruteforce_vulkan_test_surface_size(uint32_t color_va, uint32_t *width,

@@ -5,7 +5,7 @@
 unsigned gpu_texture_filter_state(GpuTextureFilterState *state,
                                   uint32_t filter, uint32_t control0,
                                   unsigned levels, int enable_mips,
-                                  int enable_aniso)
+                                  int enable_aniso, float upscale_bias)
 {
     uint32_t mag = (filter >> 24) & 0xFu;
     uint32_t min = (filter >> 16) & 0xFFu;
@@ -60,9 +60,12 @@ unsigned gpu_texture_filter_state(GpuTextureFilterState *state,
         }
         if (bias & 0x1000)
             bias -= 0x2000;
-        state->lod_bias = (float)bias / 256.0f;
+        state->lod_bias = (float)bias / 256.0f + upscale_bias;
         if (state->lod_bias > 15.99f) {
             state->lod_bias = 15.99f;
+            warnings |= GPU_SAMPLER_BIAS_CLAMPED;
+        } else if (state->lod_bias < -16.0f) {
+            state->lod_bias = -16.0f;
             warnings |= GPU_SAMPLER_BIAS_CLAMPED;
         }
         if (enable_aniso && min_linear && mag_linear && state->max_lod > 0) {
@@ -95,7 +98,7 @@ unsigned gpu_texture_mip_census(uint32_t filter, uint32_t control0,
     }
     if ((flags & GPU_MIP_REACHABLE) && exposed_levels > 1) {
         GpuTextureFilterState state;
-        gpu_texture_filter_state(&state, filter, control0, exposed_levels, 1, 0);
+        gpu_texture_filter_state(&state, filter, control0, exposed_levels, 1, 0, 0.0f);
         if (state.max_lod > 0.0f)
             flags |= GPU_MIP_SAMPLED;
     }

@@ -1075,6 +1075,39 @@ def test_mip_selection_tracks_physical_render_scale(tmp_path, device, decoder, m
     pytest.param("hardware", marks=pytest.mark.skipif(
         not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
 ])
+def test_upscale_bias_selects_the_mips_of_the_output_size(tmp_path, device):
+    """960 rendered lines for a 1920-line picture pick the levels 1920 lines would."""
+    def scene(name, mode, **options):
+        output = tmp_path / f"{name}.raw"
+        result = render_compatibility_fixture(mode, output, **options)
+        assert result.returncode == 0, result.stderr
+        assert "mipmap scene drawn" in result.stdout
+        return output.read_bytes(), result.stderr
+
+    probes = [(4 + 7 * i, 3) for i in range(9)] + [(4, 11), (32, 22), (39, 22), (4, 35), (18, 35)]
+    plain, _ = scene("plain", f"gpu-mip-scene-scale2-{device}", RECOMP_GPU_MIPS="1")
+    full, _ = scene("full", f"gpu-mip-scene-{device}", RECOMP_GPU_MIPS="1", RECOMP_GPU_SCALE="4")
+    biased, log = scene("biased", f"gpu-mip-scene-bias-on-scale2-{device}",
+                        RECOMP_GPU_MIPS="1", RECOMP_GPU_UPSCALE_MIP_BIAS="auto")
+    assert "upscaling LOD bias auto applies while the picture is enlarged" in log
+    assert "upscaling LOD bias -1.000: render scale 2.000 for a 1920-line picture" in log
+    for x, y in probes:
+        actual, expected = fixture_pixel(biased, x, y), fixture_pixel(full, x, y)
+        assert max(abs(a - b) for a, b in zip(actual, expected)) <= 2, (x, y, actual, expected)
+    assert any(fixture_pixel(biased, *at) != fixture_pixel(plain, *at) for at in probes)
+    # Without mipmaps there is no level to choose, and the option says so.
+    single, _ = scene("single", f"gpu-mip-scene-scale2-{device}")
+    inactive, log = scene("inactive", f"gpu-mip-scene-bias-off-scale2-{device}",
+                          RECOMP_GPU_UPSCALE_MIP_BIAS="auto")
+    assert "upscaling LOD bias auto is inactive without RECOMP_GPU_MIPS=1" in log
+    assert inactive == single
+
+
+@pytest.mark.parametrize("device", [
+    "warp",
+    pytest.param("hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
 @pytest.mark.parametrize("alias", ["depth", "stencil"])
 def test_mipmaps_preserve_existing_surface_alias_behavior(tmp_path, device, alias):
     images = []
@@ -1709,6 +1742,24 @@ def test_scale_configuration_is_transactional(tmp_path, mode):
         assert "FSR 1 EASU/RCAS shaders ready" in result.stderr
 
 
+def test_scale_ratio_divides_native_scale(tmp_path):
+    result = render_compatibility_fixture("scale-api-ratio", tmp_path / "unused.raw")
+    assert result.returncode == 0, result.stderr
+    assert "scale ratio verified" in result.stdout
+    assert "RECOMP_GPU_SCALE_RATIO must be 1, 1.5, 1.7 or 2" in result.stderr
+    assert "RECOMP_GPU_SCALE_RATIO is only valid with RECOMP_GPU_SCALE=native" in result.stderr
+    assert "rendering at 1/1.7 of the output picture per axis" in result.stderr
+
+
+def test_upscale_mip_bias_and_fsr1_range(tmp_path):
+    result = render_compatibility_fixture("scale-api-mip-bias", tmp_path / "unused.raw")
+    assert result.returncode == 0, result.stderr
+    assert "upscaling mip bias verified" in result.stdout
+    assert result.stderr.count("FSR 1 is enlarging") == 2
+    assert "enlarging 640x480 to 1920x1440, 3.00x per axis" in result.stderr
+    assert "enlarging 960x720 to 2880x2160, 3.00x per axis" in result.stderr
+
+
 def test_upscale_options_are_parsed_strictly(tmp_path):
     result = render_compatibility_fixture("scale-api-upscale", tmp_path / "unused.raw")
     assert result.returncode == 0, result.stderr
@@ -1719,6 +1770,10 @@ def test_upscale_options_are_parsed_strictly(tmp_path):
     ({"RECOMP_GPU_UPSCALE": "bicubic"}, "RECOMP_GPU_UPSCALE must be catmull or fsr1"),
     ({"RECOMP_GPU_UPSCALE": "fsr1", "RECOMP_GPU_FSR_SHARPNESS": "2.5"},
      "RECOMP_GPU_FSR_SHARPNESS must be a number of stops from 0 (sharpest) to 2"),
+    ({"RECOMP_GPU_UPSCALE_MIP_BIAS": "0.5"},
+     "RECOMP_GPU_UPSCALE_MIP_BIAS must be auto or a number from -4 to 0"),
+    ({"RECOMP_GPU_SCALE_RATIO": "1.5"},
+     "RECOMP_GPU_SCALE_RATIO is only valid with RECOMP_GPU_SCALE=native"),
 ])
 def test_invalid_upscale_options_are_rejected_at_startup(tmp_path, options, diagnostic):
     result = render_compatibility_fixture("gpu-scale2", tmp_path / "unused.raw", **options)
@@ -1800,6 +1855,45 @@ def test_native_resize_tracks_the_live_letterboxed_presenter(tmp_path, upscale):
     assert "live native window resize verified" in result.stdout
     assert "output picture 600x450 not committed" in result.stderr
     assert "shared frame resize deferred: prior frame is pending or busy" in result.stderr
+
+
+@pytest.mark.skipif(
+    not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device"
+)
+@pytest.mark.parametrize(("options", "windows", "biases", "outside"), [
+    # 1200 lines at half size, then 900 lines held at the console's 480.
+    ({"RECOMP_GPU_SCALE": "native", "RECOMP_GPU_SCALE_RATIO": "2"},
+     ["scale 1.2500 color 800", "scale 1.0000 color 640"],
+     ["-1.000: render scale 1.250 for a 1200-line", "-0.906: render scale 1.000 for a 900-line"],
+     False),
+    # A fixed preset below the window is enlarged, and biased, by its own ratio.
+    ({"RECOMP_GPU_SCALE": "1.5"},
+     ["scale 1.5000 color 960", "scale 1.5000 color 960"],
+     ["-0.738: render scale 1.500 for a 1200-line", "-0.320: render scale 1.500 for a 900-line"],
+     False),
+    # 288 lines are outside FSR 1's range at 1200 lines, and at 900.
+    ({"RECOMP_GPU_SCALE": "0.6"}, ["scale 0.6000 color 384", "scale 0.6000 color 384"],
+     ["-2.059: render scale 0.600 for a 1200-line", "-1.645: render scale 0.600 for a 900-line"],
+     True),
+    # Native alone is not enlarged.
+    ({"RECOMP_GPU_SCALE": "native"}, ["scale 2.5000 color 1600", "scale 1.8750 color 1200"],
+     [], False),
+])
+def test_ratio_and_bias_follow_the_live_window(tmp_path, options, windows, biases, outside):
+    result = render_compatibility_fixture(
+        "gpu-hardware-scale-ratio-window", tmp_path / "unused.raw", RECOMP_GPU_UPSCALE="fsr1",
+        RECOMP_GPU_MIPS="1", RECOMP_GPU_UPSCALE_MIP_BIAS="auto", **options,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "ratio window verified" in result.stdout
+    assert "final scaled presentation resolve failed" not in result.stderr
+    for i, (window, shared) in enumerate(zip(windows, ("1600x1200", "1200x900"))):
+        assert f"ratio window {i}: {window} shared {shared}" in result.stdout, result.stdout
+    lines = [line for line in result.stderr.splitlines() if "upscaling LOD bias -" in line]
+    assert len(lines) == len(biases), lines
+    for line, bias in zip(lines, biases):
+        assert bias in line
+    assert result.stderr.count("FSR 1 is enlarging") == int(outside)
 
 
 @pytest.mark.skipif(

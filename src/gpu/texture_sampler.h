@@ -8,6 +8,7 @@
 
 unsigned gpu_texture_sampler_desc(D3D11_SAMPLER_DESC *desc, uint32_t addr_u,
                                   uint32_t addr_v, uint32_t filter, uint32_t control0,
-                                  unsigned levels, int enable_mips, int enable_aniso);
+                                  unsigned levels, int enable_mips, int enable_aniso,
+                                  float upscale_bias);
 
 #endif

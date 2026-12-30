@@ -247,7 +247,7 @@
     },
     {
       "id": "present_filter", "label": "Upscaling", "group": "Display",
-      "help": "How the picture is enlarged when it's smaller than the window: at 480p, with the CPU renderer, or when Resolution is below your window's. Smooth is the default. Sharp pixels keeps hard pixel edges at 480p and with the CPU renderer. FSR 1 (AMD FidelityFX Super Resolution) enlarges along edges and sharpens; it only helps when the game draws below your display's resolution, so it does nothing at the 4K default on a smaller display. The picture stays 4:3, with black bars in a wider window; widescreen isn't available yet.",
+      "help": "How the picture is enlarged when it's smaller than the window: at 480p, with the CPU renderer, or when Resolution is below your window's. Smooth is the default. Sharp pixels keeps hard pixel edges at 480p and with the CPU renderer. FSR 1 (AMD FidelityFX Super Resolution) enlarges along edges and sharpens; it only helps when the game draws below your display's resolution, so it does nothing at the 4K default on a smaller display. Quality, Balanced and Performance under Resolution are made for it. The picture stays 4:3, with black bars in a wider window; widescreen isn't available yet.",
       "choices": [
         { "label": "Smooth", "set": { "settings/present_filter": "\"linear\"" } },
         { "label": "Sharp pixels", "set": { "settings/present_filter": "\"point\"" } },
@@ -289,14 +289,17 @@
     },
     {
       "id": "resolution", "label": "Resolution", "group": "Graphics",
-      "help": "What the game draws at, in 4:3. 480p is the console's own; Native matches your window. Higher settings make the picture sharper, not wider. 4K is the default; choose a lower setting if the game runs slowly on your graphics card. A setting taller than your window is averaged down to fit, which smooths jagged edges (supersampling), at a higher cost to your graphics card.",
+      "help": "What the game draws at, in 4:3. 480p is the console's own; Native matches your window. Quality, Balanced and Performance follow your window too, but draw fewer pixels (67%, 59% and 50% of its height, never below 480p) and enlarge the picture with the Upscaling choice; they're made for FSR 1. Higher settings make the picture sharper, not wider. 4K is the default; choose a lower setting if the game runs slowly on your graphics card. A setting taller than your window is averaged down to fit, which smooths jagged edges (supersampling), at a higher cost to your graphics card.",
       "choices": [
         { "label": "480p", "set": { "settings/resolution": "\"1\"" } },
         { "label": "720p", "set": { "settings/resolution": "\"1.5\"" } },
         { "label": "1080p", "set": { "settings/resolution": "\"2.25\"" } },
         { "label": "1440p", "set": { "settings/resolution": "\"3\"" } },
         { "label": "4K", "set": { "settings/resolution": "\"4.5\"" } },
-        { "label": "Native", "set": { "settings/resolution": "\"native\"" } }
+        { "label": "Native", "set": { "settings/resolution": "\"native\"" } },
+        { "label": "Quality", "set": { "settings/resolution": "\"quality\"" } },
+        { "label": "Balanced", "set": { "settings/resolution": "\"balanced\"" } },
+        { "label": "Performance", "set": { "settings/resolution": "\"performance\"" } }
       ],
       "defaults": { "settings/resolution": "\"4.5\"", "settings/hardware_renderer": "\"1\"" },
       "when": { "settings/hardware_renderer": "\"1\"" }

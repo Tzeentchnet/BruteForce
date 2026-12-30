@@ -3795,6 +3795,9 @@ static int s_nds;
 #define MAX_SAMP 4096
 static SampEntry s_samp[MAX_SAMP];
 static int s_nsamp;
+/* Added to mipped samplers while the picture is enlarged. */
+static GpuUpscaleMipBias s_mip_bias_config;
+static float s_mip_bias;
 
 static ID3D11BlendState *get_blend(const Nv2aRenderState *rs)
 {
@@ -3905,7 +3908,7 @@ static ID3D11SamplerState *get_sampler(uint32_t addr_u, uint32_t addr_v, uint32_
     if (scale_test_failure("sampler-state"))
         return NULL;
     warnings = gpu_texture_sampler_desc(&sd, addr_u, addr_v, filter, control0,
-                                        levels, s_tex_mips, s_tex_aniso);
+                                        levels, s_tex_mips, s_tex_aniso, s_mip_bias);
     if (warnings) {
         static unsigned reports;
         if (reports++ < 16) {
@@ -3937,6 +3940,23 @@ static ID3D11SamplerState *get_sampler(uint32_t addr_u, uint32_t addr_v, uint32_
         return NULL;
     s_samp[s_nsamp].key = sd;
     return s_samp[s_nsamp++].ss;
+}
+
+/* The cached samplers all carry the old bias: drop them, so that resizing the
+ * window cannot fill the cache. The context keeps the ones it has bound. */
+static void update_mip_bias(uint32_t output_height)
+{
+    float bias = s_tex_mips ? gpu_scale_mip_bias(&s_mip_bias_config, output_height) : 0.0f;
+    int i;
+
+    if (bias == s_mip_bias)
+        return;
+    for (i = 0; i < s_nsamp; ++i)
+        ID3D11SamplerState_Release(s_samp[i].ss);
+    s_nsamp = 0;
+    s_mip_bias = bias;
+    fprintf(stderr, "[GPU-MIPS] upscaling LOD bias %.3f: render scale %.3f for a"
+                    " %u-line picture\n", bias, gpu_scale_value(), output_height);
 }
 
 static ID3D11SamplerState *get_required_sampler(uint32_t addr_u, uint32_t addr_v,
@@ -5908,6 +5928,13 @@ static int release_shared_resize_lock(int *old_locked)
     return 0;
 }
 
+/* The picture a scaled frame is resolved to, if it is known. */
+static int scaled_output_size(uint32_t *width, uint32_t *height)
+{
+    return gpu_scale_native() && !gpu_scale_fixed_output(NULL, NULL)
+        ? gpu_scale_output_size(width, height) : gpu_present_output_size(width, height);
+}
+
 static void publish_shared_present(Surf *sf)
 {
     uint32_t width = sf->pw, height = sf->ph;
@@ -5921,12 +5948,8 @@ static void publish_shared_present(Surf *sf)
         return;
     if (sf->bpp != 4 || sf->pitch != sf->w * 4)
         return;
-    if (gpu_scale_requested()) {
-        if (gpu_scale_native() && !gpu_scale_fixed_output(NULL, NULL))
-            gpu_scale_output_size(&width, &height);
-        else
-            gpu_present_output_size(&width, &height);
-    }
+    if (gpu_scale_requested())
+        scaled_output_size(&width, &height);
     if (!gpu_present_shared_ready(width, height))
         return;
     if (!prepare_shared_present(width, height, &candidate, &old_locked)) {
@@ -5982,6 +6005,8 @@ static void publish_shared_present(Surf *sf)
                              mode == GPU_SCALE_BLIT_BOX ? GPU_UPSCALE_DIAG_BOX
                                                         : GPU_UPSCALE_DIAG_CATMULL,
                              sf->pw, sf->ph, width, height);
+        if (mode == GPU_SCALE_BLIT_FSR1)
+            gpu_scale_check_fsr1_range(sf->pw, sf->ph, width, height);
         if (mode != GPU_SCALE_BLIT_BOX)
             gpu_upscale_diag_capture(s_dev, s_ctx, sf->tex, sf->srv, sf->pw, sf->ph,
                                      width, height, s_upscale.sharpness,
@@ -6259,6 +6284,8 @@ static void update_native_output(Surf *presented)
         gpu_present_output_size(&width, &height))
         apply_native_output(width, height, presented,
                             s_direct_present && gpu_present_shared_ready(width, height));
+    if (gpu_scale_requested() && scaled_output_size(&width, &height))
+        update_mip_bias(height);
 }
 
 #ifdef BRUTEFORCE_D3D11_TESTING
@@ -6270,6 +6297,7 @@ int bruteforce_d3d11_test_native_output(uint32_t width, uint32_t height,
         return 0;
     return apply_native_output(width, height, presented, require_shared);
 }
+void bruteforce_d3d11_test_mip_bias(uint32_t output_height) { update_mip_bias(output_height); }
 #endif
 
 static int d3d_readback(uint32_t color_va)
@@ -6725,6 +6753,7 @@ int bruteforce_d3d11_install(void)
     const char *tex_bounds = getenv("RECOMP_GPU_TEXTURE_BOUNDS");
     const char *tex_mips = getenv("RECOMP_GPU_MIPS");
     const char *tex_aniso = getenv("RECOMP_GPU_ANISO");
+    const char *mip_bias = getenv("RECOMP_GPU_UPSCALE_MIP_BIAS");
     const char *shader_diag = getenv("RECOMP_GPU_SHADER_DIAG");
     const char *depth_texture = getenv("RECOMP_GPU_DEPTH_TEXTURE");
     const char *stencil_alias = getenv("RECOMP_GPU_STENCIL_ALIAS");
@@ -6733,6 +6762,7 @@ int bruteforce_d3d11_install(void)
     const char *skip_clean_readback = getenv("RECOMP_GPU_SKIP_CLEAN_READBACK");
     GpuScaleConfig scale;
     GpuUpscaleConfig upscale;
+    GpuUpscaleMipBias upscale_mip_bias;
     Tex *tex;
 
     if (installed)
@@ -6789,7 +6819,8 @@ int bruteforce_d3d11_install(void)
         return 0;
     }
     if (!gpu_scale_parse_upscale(getenv("RECOMP_GPU_UPSCALE"),
-                                 getenv("RECOMP_GPU_FSR_SHARPNESS"), &upscale))
+                                 getenv("RECOMP_GPU_FSR_SHARPNESS"), &upscale) ||
+        !gpu_scale_parse_mip_bias(mip_bias, &upscale_mip_bias))
         return 0;
     if (!gpu_upscale_diag_parse())
         return 0;
@@ -6826,6 +6857,7 @@ int bruteforce_d3d11_install(void)
     }
     s_warp = warp && strcmp(warp, "1") == 0;
     s_upscale = upscale;
+    s_mip_bias_config = upscale_mip_bias;
     s_tex = tex;
     s_ntex = 0;
     s_tex_snapshot_bytes = 0;
@@ -6868,6 +6900,11 @@ int bruteforce_d3d11_install(void)
         fprintf(stderr, "[GPU-MIPS] experimental 8x anisotropic filtering %s\n",
                 s_tex_mips ? "enabled for eligible mipped samplers"
                            : "inactive without RECOMP_GPU_MIPS=1");
+    if (upscale_mip_bias.automatic || upscale_mip_bias.bias != 0.0f)
+        fprintf(stderr, "[GPU-MIPS] experimental upscaling LOD bias %s%s\n", mip_bias,
+                !s_tex_mips ? " is inactive without RECOMP_GPU_MIPS=1" :
+                !scale.requested ? " is inactive without RECOMP_GPU_SCALE"
+                                 : " applies while the picture is enlarged");
     s_vsh_flags = mulzero && strcmp(mulzero, "1") == 0 ? GPU_VSH_MULZERO : 0;
     s_vsh_sync = getenv("RECOMP_GPU_VSH_SYNC") && strcmp(getenv("RECOMP_GPU_VSH_SYNC"), "1") == 0;
     s_zpass_async = getenv("RECOMP_GPU_ZPASS") && strcmp(getenv("RECOMP_GPU_ZPASS"), "async") == 0;

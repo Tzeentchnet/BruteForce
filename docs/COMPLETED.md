@@ -675,6 +675,29 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     (4 cases, hardware only) passes. The full `test_d3d11.py` suite passes
     413 tests with hardware enabled. Results are in
     [FINDINGS](FINDINGS.md#2026-12-12-fsr-1-publish-failure-synthetic).
+14. **Quality modes relative to the output, B-U step U2 (2026-12-30; synthetic
+    only).** `RECOMP_GPU_SCALE_RATIO` (`1`, `1.5`, `1.7` or `2`, only with
+    `RECOMP_GPU_SCALE=native`) divides the native render scale in
+    `render_scale.c`, so D3D11 and Vulkan share it and it follows the window.
+    A ratio never lowers the render height below the console's 480 lines.
+    - *Launchers.* The Tk launcher and `recomplauncher.json` offer Quality,
+      Balanced and Performance beside Native. The 4K and Smooth defaults,
+      the fixed presets and the settings version are unchanged.
+    - *Range report.* `[GPU-SCALE] FSR 1 is enlarging ...` is logged each
+      time an enlargement beyond AMD's 2x per axis starts, for the D3D11
+      resolve and for every FSR 1 frame the Vulkan presenter draws.
+    - *Tests.* Parsing, rounding, the floor, live windows at two sizes on
+      D3D11 and Vulkan, startup rejections and the launcher's environment.
+      Results are in
+      [FINDINGS](FINDINGS.md#2026-12-30-fsr-1-quality-modes-and-upscaling-mip-bias-synthetic).
+15. **Upscaling mip bias, the implementation of B-U step U3 (2026-12-30;
+    synthetic only, off by default).** `RECOMP_GPU_UPSCALE_MIP_BIAS` (`auto`,
+    or a number from -4 to 0) adds to the guest's LOD bias while the picture
+    is enlarged, on both renderers and only for samplers that select mips.
+    It is environment-only. Choosing a value and the shimmer review stay in
+    [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
+    Results are in the same
+    [FINDINGS](FINDINGS.md#2026-12-30-fsr-1-quality-modes-and-upscaling-mip-bias-synthetic) entry.
 
 ## C. Game audio
 

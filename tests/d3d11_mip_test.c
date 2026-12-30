@@ -148,7 +148,7 @@ static int test_sampler_math(void)
     for (min = 1; min <= 6; ++min)
         for (mag = 1; mag <= 2; ++mag) {
             warning = gpu_texture_sampler_desc(&d, 1, 2, mag << 24 | min << 16 | 0x1F00u,
-                                               control, 4, 1, 0);
+                                               control, 4, 1, 0, 0.0f);
             REQUIRE(!warning && d.Filter == expected[min - 1][mag - 1] &&
                     d.AddressU == D3D11_TEXTURE_ADDRESS_WRAP &&
                     d.AddressV == D3D11_TEXTURE_ADDRESS_MIRROR,
@@ -160,57 +160,78 @@ static int test_sampler_math(void)
                 REQUIRE(d.MinLOD == 0.0f && d.MaxLOD == 0.0f,
                         "non-mip minification stays at level zero");
         }
-    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 1u << 16, control, 4, 0, 1);
+    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 1u << 16, control, 4, 0, 1, 0.0f);
     REQUIRE(d.Filter == D3D11_FILTER_MIN_MAG_MIP_LINEAR && d.MaxLOD == 0.0f &&
             d.MipLODBias == 0.0f && d.MaxAnisotropy == 0,
             "disabled switch preserves legacy sampler");
     warning = gpu_texture_sampler_desc(&d, 3, 3, 1u << 24 | 3u << 16,
-                                       0x300u << 18 | 0x100u << 6, 4, 1, 0);
+                                       0x300u << 18 | 0x100u << 6, 4, 1, 0, 0.0f);
     REQUIRE((warning & GPU_SAMPLER_LOD_RANGE) && d.MinLOD == 1.0f && d.MaxLOD == 1.0f,
             "inverted clamps are diagnosed and collapse to max");
     gpu_texture_sampler_desc(&d, 3, 3, 1u << 24 | 3u << 16,
-                             0x900u << 18 | 0xFFFu << 6, 4, 1, 0);
+                             0x900u << 18 | 0xFFFu << 6, 4, 1, 0, 0.0f);
     REQUIRE(d.MinLOD == 3.0f && d.MaxLOD == 3.0f, "clamps respect declared levels");
     gpu_texture_sampler_desc(&d, 3, 3, 1u << 24 | 3u << 16,
-                             0x140u << 18 | 0x280u << 6, 4, 1, 0);
+                             0x140u << 18 | 0x280u << 6, 4, 1, 0, 0.0f);
     REQUIRE(d.MinLOD == 1.25f && d.MaxLOD == 2.5f, "fractional 4.8 LOD clamps");
     warning = gpu_texture_sampler_desc(&d, 3, 3, 1u << 24 | 3u << 16 | 0xFFFu,
-                                       0xFFFu << 6, 4, 1, 0);
+                                       0xFFFu << 6, 4, 1, 0, 0.0f);
     REQUIRE((warning & GPU_SAMPLER_BIAS_CLAMPED) &&
             d.MipLODBias == D3D11_MIP_LOD_BIAS_MAX, "D3D11 positive bias limit");
     warning = gpu_texture_sampler_desc(&d, 3, 3, 4u << 24 | 7u << 16,
-                                       control, 4, 1, 0);
+                                       control, 4, 1, 0, 0.0f);
     REQUIRE((warning & GPU_SAMPLER_CONVOLUTION) && d.MaxLOD == 0.0f,
             "convolution approximation is diagnosed");
-    warning = gpu_texture_sampler_desc(&d, 3, 3, 0u, control, 4, 1, 0);
+    warning = gpu_texture_sampler_desc(&d, 3, 3, 0u, control, 4, 1, 0, 0.0f);
     REQUIRE((warning & (GPU_SAMPLER_UNKNOWN_MIN | GPU_SAMPLER_UNKNOWN_MAG)) ==
             (GPU_SAMPLER_UNKNOWN_MIN | GPU_SAMPLER_UNKNOWN_MAG),
             "unknown filters are diagnosed");
-    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 6u << 16, control, 4, 1, 1);
+    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 6u << 16, control, 4, 1, 1, 0.0f);
     REQUIRE(d.Filter == D3D11_FILTER_ANISOTROPIC && d.MaxAnisotropy == 8,
             "anisotropy is separately enabled for eligible samplers");
     {
         /* Vulkan takes the mip mode separately: anisotropy makes it linear,
          * as D3D11_FILTER_ANISOTROPIC does, so both backends filter alike. */
         GpuTextureFilterState state;
-        gpu_texture_filter_state(&state, 2u << 24 | 4u << 16, control, 4, 1, 1);
+        gpu_texture_filter_state(&state, 2u << 24 | 4u << 16, control, 4, 1, 1, 0.0f);
         REQUIRE(state.max_anisotropy == 8 &&
                 state.min_filter == GPU_TEXTURE_FILTER_LINEAR &&
                 state.mag_filter == GPU_TEXTURE_FILTER_LINEAR &&
                 state.mip_filter == GPU_TEXTURE_FILTER_LINEAR,
                 "anisotropy filters between mips linearly on every backend");
-        gpu_texture_filter_state(&state, 2u << 24 | 4u << 16, control, 4, 1, 0);
+        gpu_texture_filter_state(&state, 2u << 24 | 4u << 16, control, 4, 1, 0, 0.0f);
         REQUIRE(state.max_anisotropy == 1 &&
                 state.mip_filter == GPU_TEXTURE_FILTER_POINT,
                 "without anisotropy the nearest-mip filter is kept");
     }
-    gpu_texture_sampler_desc(&d, 3, 3, 1u << 24 | 6u << 16, control, 4, 1, 1);
+    gpu_texture_sampler_desc(&d, 3, 3, 1u << 24 | 6u << 16, control, 4, 1, 1, 0.0f);
     REQUIRE(d.Filter != D3D11_FILTER_ANISOTROPIC, "anisotropy does not override point magnification");
-    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 5u << 16, control, 4, 1, 1);
+    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 5u << 16, control, 4, 1, 1, 0.0f);
     REQUIRE(d.Filter != D3D11_FILTER_ANISOTROPIC, "anisotropy does not override point minification");
-    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 6u << 16, control, 1, 1, 1);
+    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 6u << 16, control, 1, 1, 1, 0.0f);
     REQUIRE(d.Filter != D3D11_FILTER_ANISOTROPIC && d.MaxLOD == 0.0f,
             "anisotropy requires an exposed mip chain");
+    /* The upscaling bias adds to the title's own, only where mips are selected. */
+    gpu_texture_sampler_desc(&d, 3, 3, 1u << 24 | 5u << 16 | 0x80u, control, 4, 1, 0, -1.25f);
+    REQUIRE(d.MipLODBias == -0.75f && d.MinLOD == 1.0f && d.MaxLOD == 3.0f,
+            "upscaling bias adds to the title's bias and keeps its clamps");
+    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 6u << 16, control, 4, 1, 1, -1.0f);
+    REQUIRE(d.MipLODBias == -1.0f && d.Filter == D3D11_FILTER_ANISOTROPIC,
+            "upscaling bias applies to anisotropic samplers");
+    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 2u << 16, control, 4, 1, 1, -1.0f);
+    REQUIRE(d.MipLODBias == 0.0f, "no upscaling bias without a mip filter");
+    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 6u << 16, control, 1, 1, 1, -1.0f);
+    REQUIRE(d.MipLODBias == 0.0f, "no upscaling bias on a single level");
+    gpu_texture_sampler_desc(&d, 3, 3, 2u << 24 | 6u << 16, control, 4, 0, 0, -1.0f);
+    REQUIRE(d.MipLODBias == 0.0f, "no upscaling bias with mipmaps off");
+    warning = gpu_texture_sampler_desc(&d, 3, 3, 1u << 24 | 3u << 16 | 0x1000u,
+                                       control, 4, 1, 0, 0.0f);
+    REQUIRE(!warning && d.MipLODBias == D3D11_MIP_LOD_BIAS_MIN,
+            "the title's lowest bias is the D3D11 limit");
+    warning = gpu_texture_sampler_desc(&d, 3, 3, 1u << 24 | 3u << 16 | 0x1000u,
+                                       control, 4, 1, 0, -1.0f);
+    REQUIRE((warning & GPU_SAMPLER_BIAS_CLAMPED) && d.MipLODBias == D3D11_MIP_LOD_BIAS_MIN,
+            "D3D11 negative bias limit");
     {
         const uint32_t point = 1u << 24 | 1u << 16, mipped = 2u << 24 | 5u << 16;
         const uint32_t reach = 0x100u << 6, inverted = 0x300u << 18 | 0x100u << 6;

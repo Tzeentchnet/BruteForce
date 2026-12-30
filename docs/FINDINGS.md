@@ -10,6 +10,49 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-30 FSR 1 quality modes and upscaling mip bias (synthetic)
+
+**Synthetic only: no game build or run.** These results are for
+[NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)
+steps U2 and U3, in `build\smoke`. D3D11 ran on WARP and an NVIDIA GeForce
+RTX 5070; Vulkan ran on the RTX 5070 and an integrated AMD Radeon with
+validation and synchronization validation on. They say nothing about picture
+quality, shimmer or speed.
+
+- **Ratio.** With `RECOMP_GPU_SCALE_RATIO=2`, a live D3D11 window with a
+  1200-line picture renders at scale 1.25 (600 lines). At 900 lines it holds
+  scale 1.0, the console's 480 lines, instead of 0.94. Vulkan renders a
+  1920-line picture at 960 lines and a 960-line window at 480.
+- **Bias.** At `auto`, rendering 960 lines for a 1920-line picture gives
+  -1.000. The D3D11 mip scene then samples the same levels as a full
+  1920-line render, within 2/255 at 14 probes on WARP and the RTX 5070, and
+  differs from the unbiased 960-line render. A Vulkan probe moves from level 2
+  to level 1 for 480 lines shown at 960, and from level 1 to level 0 for 960
+  shown at 1920. The bias follows the live window on both.
+- **No enlargement, no bias.** Plain native rendering gets none, and with
+  mipmaps off the picture is identical.
+- **A dragged window needs many biases.** Each one is a separate sampler, and
+  the Vulkan cache stops at 512. A changed bias therefore empties the cache;
+  about 590 different biases in one run did not fill it.
+- **Range report.** Rendering 288 lines for a 1200-line and then a 900-line
+  picture is logged once as outside FSR 1's 2x range; ratio 2 is not logged.
+  **Limitation:** on D3D11 the 480p preset and CPU-renderer frames are
+  enlarged by the framework presenter, which does not report it.
+- **Regression checks.** The full `test_d3d11.py` suite passes 447 tests with
+  hardware enabled, and the Vulkan fixture passes on both adapters with no
+  validation errors. The launcher (73), benchmark (57) and build (92) tests
+  pass.
+- **Lost fixture output, not a renderer defect.** One earlier full run failed
+  `gpu-clear-hardware` because the fixture's stdout was empty, although it
+  exited with 0 and wrote correct frames. With six copies at once this
+  happened in 11 of 450 runs of the unmodified build and 9 of 450 of the
+  changed one, and all 900 frame files were identical. With stdout
+  unbuffered it happened in 0 of 304 runs, against 4 of 304 for the
+  unmodified build. Why buffered output is lost at exit is not known.
+- **Smoke host link.** The synthetic `bruteforce` target had not linked since
+  `63552b3`, because its generated-code fixture lacked `sub_00068020_gen`.
+  An empty stub restores it, and `test_host.py` passes (8 tests).
+
 ## 2026-12-30 FSR 1, FSR 3.1 and FSR 4.1.2 feasibility (source review)
 
 **Source review only: no code, build or game run.** It read this project's
@@ -20,9 +63,11 @@ and the design is in [RENDERING](RENDERING.md#upscaling).
 
 **In this project (read from the code).**
 
-- FSR 1 runs on the finished frame, HUD included. No render size is defined
-  relative to the output, no mip bias is added when upscaling, and a ratio
-  above AMD's 2x per axis is neither limited nor reported.
+- FSR 1 runs on the finished frame, HUD included. At that commit no render
+  size was defined relative to the output, no mip bias was added when
+  upscaling, and a ratio above AMD's 2x per axis was neither limited nor
+  reported. The [entry above](#2026-12-30-fsr-1-quality-modes-and-upscaling-mip-bias-synthetic)
+  changes all three.
 - A frame the CPU writes, such as a Bink movie, is enlarged bilinearly into
   the scaled surface on D3D11 before the final filter. The Vulkan presenter
   receives the guest's own pixels instead. No capture compares them.

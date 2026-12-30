@@ -2462,6 +2462,38 @@ static void mip_quad(float x, float y, float u, uint32_t vb)
     draw(8, p, white, uv, 4, vb);
 }
 
+static float sampler_bias(uint32_t filter)
+{
+    D3D11_SAMPLER_DESC desc;
+    ID3D11SamplerState *sampler =
+        bruteforce_d3d11_test_sampler(3, 3, filter, 0x40000000u | 0xFFFu << 6, 5);
+    if (!sampler)
+        return 99.0f;
+    ID3D11SamplerState_GetDesc(sampler, &desc);
+    return desc.MipLODBias;
+}
+
+/* At render scale 2 with RECOMP_GPU_UPSCALE_MIP_BIAS=auto: a picture twice the
+ * 960 rendered lines biases mipped samplers by one level. Leaves that bias set. */
+static int set_upscale_bias(int mips)
+{
+    const uint32_t mipped = 2u << 24 | 5u << 16 | 0x80u, single = 2u << 24 | 2u << 16;
+    const float own = mips ? 0.5f : 0.0f, upscaled = mips ? -0.5f : 0.0f;
+
+    REQUIRE(bruteforce_d3d11_test_initialize_device(), "initialize the biased device");
+    REQUIRE(sampler_bias(mipped) == own && sampler_bias(single) == 0.0f,
+            "samplers start with the title's own bias");
+    bruteforce_d3d11_test_mip_bias(960);
+    REQUIRE(sampler_bias(mipped) == own, "no bias at the output size");
+    bruteforce_d3d11_test_mip_bias(1920);
+    REQUIRE(sampler_bias(mipped) == upscaled && sampler_bias(single) == 0.0f,
+            "a cached sampler is replaced when the picture is enlarged");
+    bruteforce_d3d11_test_mip_bias(720);
+    REQUIRE(sampler_bias(mipped) == own, "supersampling restores the title's bias");
+    bruteforce_d3d11_test_mip_bias(1920);
+    return 1;
+}
+
 static int scene_mipmaps(const char *out_path)
 {
     static const uint32_t colors[] = {
@@ -2681,6 +2713,140 @@ static int test_scale_config(void)
             gpu_scale_commit_output(&update) && gpu_scale_value() == 1.6875f,
             "live output cannot override fixed native output");
     puts("scale configuration verified");
+    return 1;
+}
+
+static int near_value(float a, float b)
+{
+    return a > b - 0.0005f && a < b + 0.0005f;
+}
+
+/* RECOMP_GPU_SCALE_RATIO: native scale divided by AMD's quality ratios. */
+static int test_scale_ratio(void)
+{
+    static const char *const invalid[] = {
+        "0", "1.3", "1.50", "2.0", "3", "-1.5", "1.5x", " 1.5", "quality", "nan"
+    };
+    static const struct { const char *ratio, *output; float scale; } fixed[] = {
+        {"", "1920x1440", 3.0f}, {"1", "1920x1440", 3.0f}, {"1.5", "1920x1440", 2.0f},
+        {"2", "1920x1440", 1.5f}, {"1.7", "1920x1440", 1.7647f},
+        {"1.5", "3840x2160", 3.0f}, {"2", "1080x1920", 1.0f},
+        /* Not below the console's 480 lines, nor above a shorter picture. */
+        {"2", "1280x960", 1.0f}, {"1.5", "800x600", 1.0f}, {"2", "640x480", 1.0f},
+        {"2", "480x360", 0.75f},
+        /* The range applies to the resulting scale. */
+        {"2", "10240x7680", 8.0f}
+    };
+    GpuScaleConfig config, mutated;
+    GpuScaleUpdate update;
+    GpuUpscaleMipBias bias;
+    uint32_t w, h;
+    unsigned i;
+
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE", "native") == 0 &&
+            _putenv_s("RECOMP_GPU_OUTPUT", "") == 0, "set live native scale");
+    for (i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        REQUIRE(_putenv_s("RECOMP_GPU_SCALE_RATIO", invalid[i]) == 0, "set an invalid ratio");
+        REQUIRE(!gpu_scale_prepare_config(&config) && !gpu_scale_commit_config(&config) &&
+                !gpu_scale_requested(), "reject an unknown ratio");
+    }
+    for (i = 0; i < sizeof fixed / sizeof fixed[0]; ++i) {
+        REQUIRE(_putenv_s("RECOMP_GPU_SCALE_RATIO", fixed[i].ratio) == 0 &&
+                _putenv_s("RECOMP_GPU_OUTPUT", fixed[i].output) == 0 &&
+                gpu_scale_prepare_config(&config), "prepare a fixed output with a ratio");
+        REQUIRE(near_value(config.scale, fixed[i].scale), "ratio divides the native scale");
+    }
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE_RATIO", "2") == 0 &&
+            _putenv_s("RECOMP_GPU_OUTPUT", "16384x12288") == 0 &&
+            !gpu_scale_prepare_config(&config), "reject a scale still above the range");
+    REQUIRE(_putenv_s("RECOMP_GPU_OUTPUT", "") == 0 &&
+            _putenv_s("RECOMP_GPU_SCALE", "3") == 0 && !gpu_scale_prepare_config(&config) &&
+            _putenv_s("RECOMP_GPU_SCALE", "") == 0 && !gpu_scale_prepare_config(&config),
+            "reject a ratio without native scale");
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE", "native") == 0 && gpu_scale_prepare_config(&config) &&
+            config.scale == 1.0f && !config.fixed_output, "initial scale at ratio 2");
+
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE_RATIO", "1.7") == 0 &&
+            gpu_scale_prepare_config(&config), "prepare a live ratio");
+    mutated = config;
+    mutated.ratio = 1.5f;
+    REQUIRE(!gpu_scale_commit_config(&mutated), "reject a ratio that does not match its scale");
+    mutated.ratio = 3.0f;
+    REQUIRE(!gpu_scale_commit_config(&mutated) && gpu_scale_ratio() == 1.0f,
+            "reject an unknown ratio in a plan");
+    REQUIRE(gpu_scale_commit_config(&config) && gpu_scale_ratio() == 1.7f, "commit the ratio");
+
+    REQUIRE(gpu_scale_prepare_output(1920, 1440, &update) && update.scale_changed &&
+            gpu_scale_commit_output(&update) && near_value(gpu_scale_value(), 1.7647f) &&
+            gpu_scale_epoch() == 1, "live output keeps the ratio");
+    REQUIRE(gpu_scale_output_size(&w, &h) && w == 1920 && h == 1440,
+            "the picture stays the full output");
+    REQUIRE(gpu_scale_surface_size(640, 480, 1, 1, &w, &h) && w == 1129 && h == 847,
+            "the rendered picture rounds to the nearest pixel");
+    REQUIRE(gpu_scale_prepare_output(1921, 1441, &update) && update.scale_changed &&
+            gpu_scale_commit_output(&update) && gpu_scale_epoch() == 2,
+            "one line more still changes the scale");
+    REQUIRE(gpu_scale_prepare_output(1920, 1440, &update) && gpu_scale_commit_output(&update),
+            "return to the first output");
+
+    REQUIRE(gpu_scale_parse_mip_bias("auto", &bias) &&
+            near_value(gpu_scale_mip_bias(&bias, 1440), -0.7656f),
+            "automatic bias is log2 of the ratio");
+    REQUIRE(gpu_scale_prepare_output(800, 600, &update) && gpu_scale_commit_output(&update) &&
+            gpu_scale_value() == 1.0f && near_value(gpu_scale_mip_bias(&bias, 600), -0.3203f),
+            "the 480-line limit also limits the bias");
+    REQUIRE(gpu_scale_prepare_output(640, 480, &update) && update.changed &&
+            !update.scale_changed && gpu_scale_commit_output(&update) &&
+            gpu_scale_value() == 1.0f && gpu_scale_mip_bias(&bias, 480) == 0.0f,
+            "a 480-line picture is neither scaled nor biased");
+    puts("scale ratio verified");
+    return 1;
+}
+
+static int test_upscale_mip_bias(void)
+{
+    static const char *const invalid[] = {"0.1", "-4.01", "nan", "-inf", "-1x", "automatic"};
+    GpuScaleConfig config;
+    GpuUpscaleMipBias off, automatic, fixed, parsed;
+    unsigned i;
+
+    REQUIRE(gpu_scale_parse_mip_bias(NULL, &off) && !off.automatic && off.bias == 0.0f &&
+            gpu_scale_parse_mip_bias("", &parsed) && !parsed.automatic && parsed.bias == 0.0f &&
+            gpu_scale_parse_mip_bias("0", &parsed) && !parsed.automatic && parsed.bias == 0.0f,
+            "the bias is off by default");
+    REQUIRE(gpu_scale_parse_mip_bias("AUTO", &automatic) && automatic.automatic &&
+            gpu_scale_parse_mip_bias("-0.5", &fixed) && !fixed.automatic && fixed.bias == -0.5f &&
+            gpu_scale_parse_mip_bias("-4", &parsed) && parsed.bias == -4.0f,
+            "automatic and fixed biases");
+    for (i = 0; i < sizeof invalid / sizeof invalid[0]; ++i)
+        REQUIRE(!gpu_scale_parse_mip_bias(invalid[i], &parsed),
+                "reject a positive, large or malformed bias");
+    REQUIRE(gpu_scale_mip_bias(&automatic, 1440) == 0.0f &&
+            gpu_scale_mip_bias(&fixed, 1440) == 0.0f, "no bias without a requested scale");
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE", "1.5") == 0 && gpu_scale_prepare_config(&config) &&
+            gpu_scale_commit_config(&config), "commit a fixed preset");
+    REQUIRE(gpu_scale_mip_bias(&automatic, 1440) == -1.0f &&
+            near_value(gpu_scale_mip_bias(&automatic, 1080), -0.5859f) &&
+            gpu_scale_mip_bias(&automatic, 16384) == -4.0f,
+            "a fixed preset is biased by its own enlargement, within the limit");
+    REQUIRE(gpu_scale_mip_bias(&fixed, 1440) == -0.5f && gpu_scale_mip_bias(&off, 1440) == 0.0f,
+            "a fixed bias does not depend on the enlargement");
+    REQUIRE(gpu_scale_mip_bias(&automatic, 720) == 0.0f && gpu_scale_mip_bias(&fixed, 720) == 0.0f &&
+            gpu_scale_mip_bias(&automatic, 480) == 0.0f && gpu_scale_mip_bias(&fixed, 480) == 0.0f &&
+            gpu_scale_mip_bias(&automatic, 0) == 0.0f,
+            "no bias at the output size or when supersampling");
+
+    /* AMD specifies FSR 1 for up to 2x per axis. */
+    REQUIRE(!gpu_scale_check_fsr1_range(640, 480, 1280, 960) &&
+            !gpu_scale_check_fsr1_range(1129, 847, 1920, 1440) &&
+            !gpu_scale_check_fsr1_range(960, 720, 1921, 1441),
+            "2x and rounding stay within FSR 1's range");
+    REQUIRE(gpu_scale_check_fsr1_range(640, 480, 1920, 1440) &&
+            gpu_scale_check_fsr1_range(640, 480, 1924, 1443) &&
+            !gpu_scale_check_fsr1_range(960, 720, 1920, 1440) &&
+            gpu_scale_check_fsr1_range(960, 720, 2880, 2160),
+            "larger enlargements are reported once each time they start");
+    puts("upscaling mip bias verified");
     return 1;
 }
 
@@ -2928,6 +3094,43 @@ static int consume_scale_window_frame(uint32_t color)
                               xbox_FramebufferWindowNextFrameId(), &trace);
     REQUIRE(trace.route == GPU_PRESENT_SHARED_REJECTED && trace.shared_release == S_OK,
             "presenter acquires and releases the matching shared frame");
+    return 1;
+}
+
+/* The caller sets the scale, ratio, mips and bias. The presenter window is
+ * 1600x1200 and then 1200x900 lines letterboxed in portrait. */
+static int test_scale_ratio_window(void)
+{
+    enum { SIDE = 640 };        /* a square stand-in for the 640x480 screen */
+    BruteforceD3D11TestSnapshot at;
+    uint32_t color = xbox_ContiguousAlloc(SIDE * SIDE * 4, 4096);
+    uint32_t depth = xbox_ContiguousAlloc(SIDE * SIDE * 4, 4096);
+    HWND window;
+    unsigned i;
+
+    REQUIRE(color && depth && _putenv_s("RECOMP_PRESENT_VSYNC", "0") == 0,
+            "prepare ratio window fixture");
+    window = CreateWindowExA(0, "STATIC", "ratio fixture", WS_POPUP,
+                             0, 0, 1600, 1200, NULL, NULL, GetModuleHandleA(NULL), NULL);
+    REQUIRE(window != NULL && gpu_present_init(window, SIDE, SIDE),
+            "initialize synthetic hidden D3D11 presenter");
+    surface(color, SIDE, depth);
+    clear(0xF3, 0xFF336699u, 0xFFFFFF00u);
+    for (i = 0; i < 2; ++i) {
+        if (i)
+            REQUIRE(SetWindowPos(window, NULL, 0, 0, 1200, 1600,
+                                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE),
+                    "resize the ratio window");
+        REQUIRE(bruteforce_d3d11_test_readback(color) &&
+                bruteforce_d3d11_test_snapshot(color, depth, &at),
+                "present a frame below the output size");
+        printf("ratio window %u: scale %.4f color %u shared %ux%u\n",
+               i, at.scale, at.color_width, at.shared_width, at.shared_height);
+        REQUIRE(consume_scale_window_frame(color), "consume the enlarged frame");
+    }
+    gpu_present_shutdown();
+    DestroyWindow(window);
+    puts("ratio window verified");
     return 1;
 }
 
@@ -4323,6 +4526,9 @@ int main(int argc, char **argv)
 {
     int perf_mode;
 
+    /* Buffered output was sometimes lost at exit on a hardware device when several
+       of these processes ran at once, although the exit code was 0. */
+    setvbuf(stdout, NULL, _IONBF, 0);
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     if (argc != 4)
         return 2;
@@ -4341,6 +4547,10 @@ int main(int argc, char **argv)
         return 1;
     if (strcmp(argv[2], "scale-api-config") == 0)
         return test_scale_config() ? 0 : 1;
+    if (strcmp(argv[2], "scale-api-ratio") == 0)
+        return test_scale_ratio() ? 0 : 1;
+    if (strcmp(argv[2], "scale-api-mip-bias") == 0)
+        return test_upscale_mip_bias() ? 0 : 1;
     if (strcmp(argv[2], "scale-api-upscale") == 0)
         return test_upscale_options() ? 0 : 1;
     if (strcmp(argv[2], "scale-api-stale") == 0)
@@ -4413,6 +4623,8 @@ int main(int argc, char **argv)
         return test_scale_publish_failure(argv[2]) ? 0 : 1;
     if (strstr(argv[2], "scale-window-fallback"))
         return test_scale_window_fallback() ? 0 : 1;
+    if (strstr(argv[2], "scale-ratio-window"))
+        return test_scale_ratio_window() ? 0 : 1;
     if (strstr(argv[2], "scale-window"))
         return test_scale_window() ? 0 : 1;
     if (strstr(argv[2], "scale-query"))
@@ -4498,6 +4710,8 @@ int main(int argc, char **argv)
             argv[3], strstr(argv[2], "vsh") != NULL, strstr(argv[2], "mip-probe") != NULL) :
         strstr(argv[2], "depth") ? !scene_depth_texture(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "mip-cube") ? !scene_mip_cube(argv[3]) :
+        strstr(argv[2], "mip-scene-bias") ?
+            !(set_upscale_bias(strstr(argv[2], "bias-on") != NULL) && scene_mipmaps(argv[3])) :
         strstr(argv[2], "mip-scene") ? !scene_mipmaps(argv[3]) :
         strstr(argv[2], "bc") ? !scene_bc(argv[3]) :
         !scene(argv[3], strstr(argv[2], "vsh") != NULL, strncmp(argv[2], "gpu", 3) == 0))

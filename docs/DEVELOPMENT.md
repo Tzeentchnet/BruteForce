@@ -201,13 +201,14 @@ presentation, broader retail parity, or performance.
 The Vulkan fixture also rejects an unsupported `RECOMP_GPU_OUTPUT` and an
 out-of-range scale before startup. Because the scale configuration is
 committed once per process, it then re-runs itself with `--scaled` and
-`RECOMP_GPU_SCALE=2`, and with `--native` and `RECOMP_GPU_SCALE=native`. That
-child checks physical-resolution rendering through a half-guest-pixel quad;
-exact clears, draws, CPU-written seeding, window clipping, clear rectangles
-and depth testing at scale; guest-pixel visibility counts; full and
-subregion render-target aliases; and the native presentation fixture with
-physical sources. The child inherits `RECOMP_VULKAN_VALIDATION` and
-`RECOMP_VULKAN_DEVICE`, and the parent fails if either child fails.
+`RECOMP_GPU_SCALE=2`, with `--native` and `RECOMP_GPU_SCALE=native`, and with
+`--ratio`, described below. The scaled child checks physical-resolution
+rendering through a half-guest-pixel quad; exact clears, draws, CPU-written
+seeding, window clipping, clear rectangles and depth testing at scale;
+guest-pixel visibility counts; full and subregion render-target aliases; and
+the native presentation fixture with physical sources. The child inherits
+`RECOMP_VULKAN_VALIDATION` and `RECOMP_VULKAN_DEVICE`, and the parent fails
+if any child fails.
 
 The native child draws through a depth buffer at the initial scale 2, makes
 guest memory stale, and drives output changes directly: a same-scale width
@@ -217,6 +218,13 @@ out-of-range picture keep the scale, epoch and images; 1920x1440 migrates to
 depth must accept a nearer draw and reject a farther one; 640x480 migrates
 back to logical size. It then repeats the presentation fixture so that the
 provider's fitted window picture advances the epoch at flip readback.
+
+The `--ratio` child runs native mode with `RECOMP_GPU_SCALE_RATIO=2`, mipmaps
+and `RECOMP_GPU_UPSCALE_MIP_BIAS=auto`. A texture whose levels have different
+colours shows which level is sampled: with and without an enlargement, at two
+render sizes, and in a live window at 960 and 480 lines. About 590 different
+biases in a row must not fill the sampler cache. The parent also checks that
+an unknown ratio and a positive bias are rejected before startup.
 
 After changing the xboxrecomp base, selected commits, or local framework
 patches, verify the reproducible checkout and run its recompiler suite:
@@ -698,6 +706,23 @@ frame and at most two. It checks the timing line, the two captures'
 filters differ at the edge. `invalid_upscale_diagnostics` checks startup
 rejection of bad values. These
 fixtures do not judge picture quality, retail content or GPU time.
+
+For the quality modes (`RECOMP_GPU_SCALE_RATIO`) and the upscaling mip bias
+(`RECOMP_GPU_UPSCALE_MIP_BIAS`), use the same build:
+
+```powershell
+python -m pytest -q --basetemp build\smoke\pytest-ratio tests\test_d3d11.py `
+  -k "ratio or upscale_bias or mip_bias or upscale_options or mip_layout"
+python -m pytest -q --basetemp build\smoke\pytest-launcher tests\test_launcher.py `
+  -k "quality_modes or fixed_resolution"
+```
+
+They check parsing, rounding, the 480-line floor, the FSR 1 range report and
+the sampler arithmetic. A rendered scene at half the output size with `auto`
+must sample the levels of a full-size render. On hardware, a hidden live
+window changes from 1200 to 900 lines and must change both the scale and the
+bias. The Vulkan fixture's `--ratio` child covers the same rules there. None
+of this judges shimmer or picture quality.
 `python -m pytest -q tests\test_build.py -k fsr1` checks that
 `tools/embed_fsr1.py` embeds the vendored headers and refuses modified ones.
 

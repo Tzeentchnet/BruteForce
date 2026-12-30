@@ -103,7 +103,16 @@ North American executable.
   0059). Both launchers offer it as Upscaling: FSR 1, with a sharpening
   choice. Smooth stays the default. It has passed synthetic WARP and
   hardware fixtures but has not been reviewed in retail play. It does
-  nothing at the 4K default unless the display is larger than 4K. With
+  nothing at the 4K default unless the display is larger than 4K. New
+  Quality, Balanced and Performance resolutions (2026-12-30) draw 67%, 59%
+  and 50% of the window's picture height, never below 480 lines, on both
+  hardware renderers, which keeps FSR 1 within AMD's 2x range. An
+  environment-only option, `RECOMP_GPU_UPSCALE_MIP_BIAS`, picks sharper
+  texture levels while the picture is enlarged; it is off until its effect
+  in motion has been reviewed. Both have passed synthetic tests on NVIDIA
+  and, with Vulkan, AMD, but neither has been run in the game, and what a
+  lower resolution saves has not been measured
+  ([FINDINGS](FINDINGS.md#2026-12-30-fsr-1-quality-modes-and-upscaling-mip-bias-synthetic)). With
   Windows display scaling above 100%, the game used not to be DPI-aware: its
   picture was sized to the scaled-down desktop, and Windows stretched it to
   the screen. Framework patch 0060 now makes it per-monitor DPI aware by

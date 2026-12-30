@@ -276,10 +276,10 @@ scaled GPU final pass. **Sharp pixels** uses point filtering, which applies
 only at 480p and to the CPU renderer; the scaled GPU pass keeps Catmull-Rom.
 **FSR 1** (experimental) uses AMD FidelityFX Super Resolution 1 in both
 places, with **FSR 1 sharpening** from 0 (sharpest) to 2 (default 0.2). FSR
-helps only when the internal resolution is below the display's, for example
-720p or 1080p on a 1440p or 4K display, 480p, or the CPU renderer. At the
-4K default on a smaller display the picture is averaged down, and FSR does
-nothing.
+helps only when the internal resolution is below the display's: with the
+**Quality**, **Balanced** or **Performance** internal resolution, 720p or
+1080p on a 1440p or 4K display, 480p, or the CPU renderer. At the 4K default
+on a smaller display the picture is averaged down, and FSR does nothing.
 
 With Windows display scaling above 100% (for example 150% on a 1440p
 display), the game is DPI aware (framework patch 0060). Fullscreen uses the
@@ -306,10 +306,15 @@ Vulkan renderer (see [Vulkan in the launchers](#vulkan-in-the-launchers))
 or the CPU reference, internal resolution, GPU or CPU vertex and texture processing, the
 persistent pixel shader cache (on by default) and visibility reports
 (asynchronous by default). Internal-resolution choices are
-**Native (match output)**, 2160p, 1440p, 1080p, 720p and the default
-480p guest resolution. These are 4:3 picture heights: for example, 2160p is
-a 2880x2160 rendered picture inside a 3840x2160 output. They do not add
-widescreen; true Hor+ is not implemented. A picture height above the
+**Native (match output)**, **Quality**, **Balanced**, **Performance**, 2160p
+(4K, the default), 1440p, 1080p, 720p and the 480p guest resolution. The
+numbered ones are 4:3 picture heights: for example, 2160p is a 2880x2160
+rendered picture inside a 3840x2160 output. Quality, Balanced and Performance
+follow the window as Native does, but draw 67%, 59% and 50% of its picture
+height (never below 480 lines) and enlarge the result with the **Upscaling**
+choice. They are made for FSR 1, whose intended range is up to 2x. How much
+faster they are has not been measured. None of these choices adds widescreen;
+true Hor+ is not implemented. A picture height above the
 output's is box-downsampled to fit, which acts as supersampling; there is no
 MSAA or FXAA option. The Graphics tab also chooses mipmaps and anisotropic
 filtering. The Experimental tab exposes
@@ -1131,8 +1136,17 @@ lowercase `x`, such as `3840x2160`; the largest 4:3 picture *inside* those
 dimensions must produce a scale from 0.5 through 10. Thus `3840x2160`
 selects a 2880x2160 picture at 4.5x, and a portrait `1080x1920` selects
 1080x810 at 1.6875x. The launcher removes an inherited
-`RECOMP_GPU_OUTPUT` for its non-Native presets so that a fixed preset does
-not conflict with a diagnostic Native setting.
+`RECOMP_GPU_OUTPUT` for its fixed presets so that they do not conflict with a
+diagnostic Native setting.
+
+`RECOMP_GPU_SCALE_RATIO` renders below the output in native mode, on D3D11
+and Vulkan. It must be `1` (the default), `1.5`, `1.7` or `2`, the ratio of
+the output to the rendered picture in each direction; the launchers' Quality,
+Balanced and Performance set the last three. For example, `2` renders a
+2160-line picture at 1080 lines. The render height does not go below 480
+lines. Any other value, or a ratio without `RECOMP_GPU_SCALE=native`, stops
+startup with a `[GPU-SCALE]` diagnostic. The launchers replace an inherited
+value.
 
 If a native resize cannot allocate its resources, the `[GPU-SCALE]` or
 `[GPU-D3D11]` diagnostics identify the failure; the last working scale and
@@ -1171,9 +1185,23 @@ either option stop startup with a `[GPU-SCALE]` diagnostic. Vulkan applies
 both options with `RECOMP_VULKAN_PRESENT=1`, which the launchers set; without
 it, it checks them and logs that `fsr1` does not apply.
 
-FSR 1 is designed for enlarging up to 2x in each direction. A preset far
-below the display goes beyond that, for example 480p or 720p on a 4K display,
-and may look softer or show artefacts. FSR 3.1 and FSR 4 are not available.
+FSR 1 is designed for enlarging up to 2x in each direction. The Quality,
+Balanced and Performance resolutions stay within that. A preset far below the
+display goes beyond it, for example 480p or 720p on a 4K display, and may
+look softer or show artefacts. The log then says `FSR 1 is enlarging ...`,
+except for the 480p preset and the CPU renderer on D3D11, where the framework
+presenter does not report it. FSR 3.1 and FSR 4 are not available.
+
+`RECOMP_GPU_UPSCALE_MIP_BIAS` (experimental, off by default) chooses sharper
+texture levels while the picture is enlarged, with any upscale filter.
+`auto` picks the levels that rendering at the output size would use. A number
+from `-4` to `0` sets the bias directly; `0` is off. It needs mipmaps
+(`RECOMP_GPU_MIPS=1`), a `RECOMP_GPU_SCALE` below the output and, on Vulkan,
+`RECOMP_VULKAN_PRESENT=1`. The log says when it is inactive and which bias is
+in use. Other values stop startup. Unlike the upscale filters it changes the
+rendered picture, so guest readback changes slightly too. It may make fine
+textures shimmer in motion, which nobody has reviewed yet, so the launchers
+do not set it.
 
 The CPU renderer and the 480p preset are stretched by the framework
 presenter instead. `RECOMP_PRESENT_FILTER=fsr1` (toolkit patch 0059) gives
@@ -1193,7 +1221,8 @@ variables, from 0 (sharpest) to 2. FSR has not been reviewed in retail play.
 From the command line:
 
 ```powershell
-$env:RECOMP_GPU_SCALE = "2.25"      # 1080p picture
+$env:RECOMP_GPU_SCALE = "native"    # follow the window
+$env:RECOMP_GPU_SCALE_RATIO = "1.5" # Quality; or a fixed RECOMP_GPU_SCALE alone
 $env:RECOMP_GPU_UPSCALE = "fsr1"
 $env:RECOMP_GPU_FSR_SHARPNESS = "0.2"
 $env:RECOMP_PRESENT_FILTER = "fsr1" # 480p and CPU-renderer frames

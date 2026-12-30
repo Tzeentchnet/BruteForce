@@ -11,7 +11,8 @@ static D3D11_TEXTURE_ADDRESS_MODE address_mode(uint32_t address)
 
 unsigned gpu_texture_sampler_desc(D3D11_SAMPLER_DESC *desc, uint32_t addr_u,
                                   uint32_t addr_v, uint32_t filter, uint32_t control0,
-                                  unsigned levels, int enable_mips, int enable_aniso)
+                                  unsigned levels, int enable_mips, int enable_aniso,
+                                  float upscale_bias)
 {
     GpuTextureFilterState state;
     unsigned warnings;
@@ -22,7 +23,7 @@ unsigned gpu_texture_sampler_desc(D3D11_SAMPLER_DESC *desc, uint32_t addr_u,
     desc->AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     desc->ComparisonFunc = D3D11_COMPARISON_NEVER;
     warnings = gpu_texture_filter_state(&state, filter, control0, levels,
-                                        enable_mips, enable_aniso);
+                                        enable_mips, enable_aniso, upscale_bias);
     desc->Filter = state.max_anisotropy > 1 ? D3D11_FILTER_ANISOTROPIC
         : D3D11_ENCODE_BASIC_FILTER(
             state.min_filter == GPU_TEXTURE_FILTER_LINEAR

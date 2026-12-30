@@ -858,6 +858,71 @@ static int run_aniso_probe_test(int expect_aniso)
     return 1;
 }
 
+/* A 32x32 texture over 8x8 logical pixels samples level 2 at scale 1; each
+ * level has its own colour. */
+static int probe_mip_level(uint32_t expected, const char *what)
+{
+    enum { SIZE = 32, LEVELS = 6, TARGET = 8 };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x78000;
+    const uint32_t texture_va = XBOX_CONTIG_BASE + 0x79000;
+    static const uint32_t colors[LEVELS] = {
+        0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFF00u, 0xFFFF00FFu, 0xFF00FFFFu
+    };
+    Nv2aSurface surface;
+    Nv2aRenderState state = default_state();
+    Nv2aVertex quad[6];
+    Nv2aTexture texture;
+    Nv2aBatch batch;
+    uint32_t *pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
+    uint32_t *texels = (uint32_t *)((uintptr_t)texture_va + xbox_GetMemoryOffset());
+    uint32_t centre;
+    unsigned level, size, i, offset = 0;
+
+    for (level = 0, size = SIZE; level < LEVELS; ++level, size /= 2) {
+        for (i = 0; i < size * size; ++i)
+            texels[offset + i] = colors[level];
+        offset += size * size;
+    }
+    memset(&texture, 0, sizeof texture);
+    texture.offset = texture_va;
+    texture.width = texture.height = SIZE;
+    texture.color = 0x06;
+    texture.addr_u = texture.addr_v = 3;
+    texture.levels = LEVELS;
+    texture.filter = (3u << 16) | (1u << 24);   /* point texels, nearest level */
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = TARGET;
+    surface.pitch = TARGET * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    memset(quad, 0, sizeof quad);
+    for (i = 0; i < 6; ++i) {
+        static const uint8_t corner[6][2] = {{0, 0}, {1, 0}, {0, 1}, {1, 0}, {1, 1}, {0, 1}};
+        quad[i].x = (float)(corner[i][0] * TARGET);
+        quad[i].y = (float)(corner[i][1] * TARGET);
+        quad[i].u = (float)(corner[i][0] * SIZE);
+        quad[i].v = (float)(corner[i][1] * SIZE);
+        quad[i].rhw = 1.0f;
+        quad[i].diffuse = 0xFFFFFFFF;
+    }
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &state;
+    batch.texture = &texture;
+    nv2a_pb_exec_method(0, 0x1B0C, 0x500u << 6);
+    bruteforce_vulkan_test_clear(&surface, &state, 0xF0, 0xFF000000, 0);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    nv2a_pb_exec_method(0, 0x1B0C, 0);
+    CHECK(bruteforce_vulkan_test_readback(color_va), "read back the mip level probe");
+    centre = pixels[(TARGET / 2) * TARGET + TARGET / 2];
+    if (what)
+        printf("Vulkan mip level probe, %s: 0x%08X\n", what, centre);
+    CHECK(centre == expected, "the probe samples the expected mip level");
+    return 1;
+}
+
 typedef struct TestVisibilityReport {
     uint64_t stamp;
     uint32_t count;
@@ -1488,6 +1553,120 @@ static int run_scaled_tests(const char *xbe_path)
     bruteforce_vulkan_shutdown();
     xbox_MemoryLayoutShutdown();
     puts("Vulkan scaled clear/draw/readback/presentation: ok");
+    return 1;
+}
+
+/* A flip takes the scale and the bias from the presenter's window. */
+static int run_ratio_window_test(void)
+{
+    static const char class_name[] = "BruteForceVulkanRatioFixture";
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x78000;
+    WNDCLASSA window_class;
+    HWND window;
+    memset(&window_class, 0, sizeof window_class);
+    window_class.lpfnWndProc = vulkan_present_window_proc;
+    window_class.hInstance = GetModuleHandleA(NULL);
+    window_class.lpszClassName = class_name;
+    CHECK(RegisterClassA(&window_class) != 0, "register the ratio window");
+    window = CreateWindowExA(WS_EX_TOOLWINDOW, class_name, "Vulkan ratio fixture",
+                             WS_POPUP, 0, 0, 1600, 960, NULL, NULL,
+                             window_class.hInstance, NULL);
+    CHECK(window != NULL, "create the ratio window");
+    CHECK(recomp_present_provider_initialize(window, 640, 480) == 1,
+          "initialize the presenter for the ratio fixture");
+    CHECK(bruteforce_vulkan_test_flip_readback(color_va) && gpu_scale_value() == 1.0f,
+          "a 960-line window is rendered at 480 lines");
+    CHECK(probe_mip_level(0xFF00FF00u, "960-line window at ratio 2"),
+          "the live window sets the bias");
+    CHECK(SetWindowPos(window, NULL, 0, 0, 800, 480,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+          bruteforce_vulkan_test_flip_readback(color_va) && gpu_scale_value() == 1.0f,
+          "a 480-line window is still rendered at 480 lines");
+    CHECK(probe_mip_level(0xFF0000FFu, "480-line window at ratio 2"),
+          "the bias goes when the picture is no longer enlarged");
+    recomp_present_provider_shutdown();
+    CHECK(!recomp_present_provider_active(), "shut down the ratio fixture");
+    DestroyWindow(window);
+    UnregisterClassA(class_name, window_class.hInstance);
+    return 1;
+}
+
+/*
+ * Runs in a child process with RECOMP_GPU_SCALE=native, RECOMP_GPU_SCALE_RATIO=2,
+ * mipmaps and RECOMP_GPU_UPSCALE_MIP_BIAS=auto: the picture is rendered at half
+ * the output size per axis, and its textures are chosen for the full size.
+ */
+static int run_ratio_tests(const char *xbe_path)
+{
+    const uint32_t level1 = 0xFF00FF00u, level2 = 0xFF0000FFu;
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x78000;
+    BruteforceRendererStartupResult result;
+    uint32_t width, height;
+    unsigned epoch, i;
+    if (!initialize_memory(xbe_path))
+        return 0;
+    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "1") == 0 &&
+          _putenv_s("RECOMP_PRESENT_VSYNC", "1") == 0 &&
+          _putenv_s("RECOMP_PRESENT_FILTER", "point") == 0,
+          "enable native presentation for the ratio fixture");
+    result = bruteforce_vulkan_install(NULL);
+    if (result.status == BRUTEFORCE_RENDERER_STARTUP_UNAVAILABLE) {
+        fprintf(stderr, "SKIP: Vulkan unavailable at %s: %s\n",
+                result.stage, result.reason);
+        xbox_MemoryLayoutShutdown();
+        return 77;
+    }
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
+    CHECK(gpu_scale_native() && gpu_scale_ratio() == 2.0f && gpu_scale_value() == 1.0f,
+          "ratio 2 halves the initial native scale");
+    CHECK(probe_mip_level(level2, "before the picture is known"), "probe without a bias");
+    bruteforce_vulkan_test_mip_bias(960);
+    CHECK(probe_mip_level(level1, "480 lines for 960"), "probe a 2x enlargement");
+    bruteforce_vulkan_test_mip_bias(480);
+    CHECK(probe_mip_level(level2, "480 lines for 480"), "probe without an enlargement");
+
+    CHECK(bruteforce_vulkan_test_native_output(2560, 1920) &&
+          gpu_scale_value() == 2.0f && gpu_scale_epoch() == 1,
+          "a 1920-line picture is rendered at 960 lines");
+    CHECK(bruteforce_vulkan_test_surface_size(color_va, &width, &height) &&
+          width == 16 && height == 16, "the surface has half the output's size");
+    CHECK(probe_mip_level(level1, "960 lines without the bias"),
+          "a larger render scale already samples one level lower");
+    bruteforce_vulkan_test_mip_bias(1920);
+    CHECK(probe_mip_level(0xFFFF0000u, "960 lines for 1920"),
+          "the bias samples the level a full-size render would");
+    CHECK(bruteforce_vulkan_test_native_output(640, 480) && gpu_scale_value() == 1.0f,
+          "a 480-line picture is not rendered below 480 lines");
+    /* Each bias needs its own sampler. The cache holds 512 and stops when it is
+     * full, so these sizes pass only if a changed bias empties it, as a window
+     * being dragged needs. The nearest level changes at 679 and 1358 lines;
+     * sizes within 8 of those are left out. */
+    for (i = 0; i < 600; ++i) {
+        const uint32_t lines = 484 + i * 4;
+        if ((lines > 671 && lines < 687) || (lines > 1350 && lines < 1366))
+            continue;
+        bruteforce_vulkan_test_mip_bias(lines);
+        CHECK(probe_mip_level(lines < 679 ? level2 : lines < 1358 ? level1 : 0xFFFF0000u, NULL),
+              "probe while resizing");
+    }
+    bruteforce_vulkan_test_mip_bias(480);
+
+    epoch = gpu_scale_epoch();
+    CHECK(run_ratio_window_test(), "follow a live window at a ratio");
+    CHECK(bruteforce_vulkan_test_validation_errors() == 0,
+          "ratio rendering reported no validation errors");
+    /* The presenter starts once per backend, so the next window needs another. */
+    bruteforce_vulkan_shutdown();
+    result = bruteforce_vulkan_install(NULL);
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
+    CHECK(run_presentation_test(), "run Vulkan presentation fixture with a ratio");
+    printf("Vulkan ratio presentation: scale %.3f, epoch %u to %u\n",
+           gpu_scale_value(), epoch, gpu_scale_epoch());
+    CHECK(bruteforce_vulkan_test_validation_errors() == 0,
+          "ratio presentation reported no validation errors");
+    bruteforce_vulkan_shutdown();
+    xbox_MemoryLayoutShutdown();
+    puts("Vulkan scale ratio and upscaling mip bias: ok");
     return 1;
 }
 
@@ -2151,7 +2330,19 @@ static int run_tests(const char *xbe_path)
           "unsupported native output fails before Vulkan startup");
     CHECK(!bruteforce_vulkan_test_installed(),
           "unsupported native output does not register");
-    CHECK(_putenv_s("RECOMP_GPU_OUTPUT", "") == 0, "clear native output");
+    CHECK(_putenv_s("RECOMP_GPU_OUTPUT", "") == 0 &&
+          _putenv_s("RECOMP_GPU_SCALE_RATIO", "3") == 0, "request an unknown scale ratio");
+    result = bruteforce_vulkan_install(NULL);
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION &&
+          !bruteforce_vulkan_test_installed(),
+          "an unknown scale ratio fails before Vulkan startup");
+    CHECK(_putenv_s("RECOMP_GPU_SCALE_RATIO", "") == 0 &&
+          _putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "1") == 0, "request a positive bias");
+    result = bruteforce_vulkan_install(NULL);
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION &&
+          !bruteforce_vulkan_test_installed(),
+          "a positive upscaling bias fails before Vulkan startup");
+    CHECK(_putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "") == 0, "clear the upscaling bias");
     CHECK(_putenv_s("RECOMP_GPU_SCALE", "11") == 0,
           "request an out-of-range render scale");
     result = bruteforce_vulkan_install(NULL);
@@ -2299,6 +2490,16 @@ static int run_tests(const char *xbe_path)
           "run scaled Vulkan fixture");
     CHECK(run_child(xbe_path, "native", "--native", "native-scale"),
           "run native-scale Vulkan fixture");
+    CHECK(_putenv_s("RECOMP_GPU_SCALE_RATIO", "2") == 0 &&
+          _putenv_s("RECOMP_GPU_MIPS", "1") == 0 &&
+          _putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "auto") == 0,
+          "select the ratio and the upscaling bias");
+    CHECK(run_child(xbe_path, "native", "--ratio", "scale-ratio"),
+          "run scale-ratio Vulkan fixture");
+    CHECK(_putenv_s("RECOMP_GPU_SCALE_RATIO", "") == 0 &&
+          _putenv_s("RECOMP_GPU_MIPS", "") == 0 &&
+          _putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "") == 0,
+          "clear the ratio and the upscaling bias");
     return 1;
 }
 
@@ -2309,8 +2510,10 @@ int main(int argc, char **argv)
         result = run_scaled_tests(argv[1]);
     else if (argc == 3 && strcmp(argv[2], "--native") == 0)
         result = run_native_tests(argv[1]);
+    else if (argc == 3 && strcmp(argv[2], "--ratio") == 0)
+        result = run_ratio_tests(argv[1]);
     else if (argc != 2) {
-        fprintf(stderr, "usage: vulkan_test <synthetic.xbe> [--scaled|--native]\n");
+        fprintf(stderr, "usage: vulkan_test <synthetic.xbe> [--scaled|--native|--ratio]\n");
         return 2;
     } else
         result = run_tests(argv[1]);

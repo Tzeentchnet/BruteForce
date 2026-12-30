@@ -25,8 +25,20 @@ typedef struct GpuUpscaleConfig {
     float sharpness;            /* RCAS stops: 0 sharpest, each stop halves */
 } GpuUpscaleConfig;
 
+/* Texture LOD bias while the picture is enlarged; none otherwise. */
+#define GPU_UPSCALE_MIP_BIAS_MIN (-4.0f)
+
+typedef struct GpuUpscaleMipBias {
+    int automatic;              /* log2(rendered lines / output lines) */
+    float bias;                 /* otherwise this value; 0 is off */
+} GpuUpscaleMipBias;
+
+/* AMD specifies FSR 1 for enlargements of up to this much per axis. */
+#define GPU_UPSCALE_FSR1_MAX_RATIO 2.0f
+
 typedef struct GpuScaleConfig {
     float scale;
+    float ratio;                /* native only: output lines per rendered line */
     uint32_t width, height;
     int requested, native, fixed_output, valid;
 } GpuScaleConfig;
@@ -41,17 +53,25 @@ typedef struct GpuScaleUpdate {
 
 int gpu_scale_parse_upscale(const char *filter, const char *sharpness,
                             GpuUpscaleConfig *config);
+int gpu_scale_parse_mip_bias(const char *text, GpuUpscaleMipBias *config);
 int gpu_scale_prepare_config(GpuScaleConfig *config);
 int gpu_scale_commit_config(const GpuScaleConfig *config);
 int gpu_scale_configured(void);
 int gpu_scale_requested(void);
 int gpu_scale_native(void);
+float gpu_scale_ratio(void);
 float gpu_scale_value(void);
 unsigned gpu_scale_epoch(void);
 int gpu_scale_fixed_output(uint32_t *width, uint32_t *height);
 int gpu_scale_output_size(uint32_t *width, uint32_t *height);
 int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *update);
 int gpu_scale_commit_output(const GpuScaleUpdate *update);
+/* The bias to add to mipped samplers for a picture of this many lines. */
+float gpu_scale_mip_bias(const GpuUpscaleMipBias *config, uint32_t output_height);
+/* Whether FSR 1 enlarges by more than AMD specifies, one rendered pixel of
+ * rounding allowed. Logs once each time that starts. */
+int gpu_scale_check_fsr1_range(uint32_t source_width, uint32_t source_height,
+                               uint32_t width, uint32_t height);
 int gpu_scale_surface_size_for(float scale, uint32_t width, uint32_t height,
                                uint32_t aa_sx, uint32_t aa_sy,
                                uint32_t *physical_width, uint32_t *physical_height);

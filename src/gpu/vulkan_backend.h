@@ -26,6 +26,7 @@ int bruteforce_vulkan_test_vsh_readback(Nv2aXVsOut *output,
 int bruteforce_vulkan_test_readback(uint32_t color_va);
 int bruteforce_vulkan_test_flip_readback(uint32_t color_va);
 int bruteforce_vulkan_test_native_output(uint32_t width, uint32_t height);
+void bruteforce_vulkan_test_mip_bias(uint32_t output_height);
 int bruteforce_vulkan_test_surface_size(uint32_t color_va, uint32_t *width,
                                         uint32_t *height);
 int bruteforce_vulkan_test_depth_size(uint32_t zeta_va, uint32_t *width,

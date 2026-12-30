@@ -41,9 +41,11 @@ enum {
 unsigned gpu_texture_mip_census(uint32_t filter, uint32_t control0,
                                 unsigned declared_levels, unsigned exposed_levels);
 
+/* upscale_bias is added to the title's own LOD bias, and only where the
+ * sampler selects mip levels; 0 leaves every sampler as the title set it. */
 unsigned gpu_texture_filter_state(GpuTextureFilterState *state,
                                   uint32_t filter, uint32_t control0,
                                   unsigned levels, int enable_mips,
-                                  int enable_aniso);
+                                  int enable_aniso, float upscale_bias);
 
 #endif

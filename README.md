@@ -77,8 +77,9 @@ limits.
   player 1. Remapping hasn't been tried with a real controller yet.
 - **Display:** windowed or borderless fullscreen (Alt+Enter or F11 switches
   while playing), window size, upscaling and VSync.
-- **Graphics:** internal resolution from 480p to 4K (the default), mipmaps and
-  anisotropic filtering. If the game runs slowly, choose a lower resolution.
+- **Graphics:** internal resolution from 480p to 4K (the default) or relative
+  to your window, mipmaps and anisotropic filtering. If the game runs slowly,
+  choose a lower resolution.
   Direct3D 11 is the renderer to use; Vulkan is experimental.
 
 The picture is always 4:3, with black bars in a wider window. Widescreen isn't

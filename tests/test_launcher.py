@@ -358,16 +358,42 @@ def test_fixed_resolution_clears_inherited_native_output(resolution):
     original = {
         "RECOMP_GPU_OUTPUT": "3840x2160",
         "recomp_gpu_output": "1920x1080",
+        "recomp_gpu_scale_ratio": "2",
         "UNRELATED": "keep",
     }
     env = launcher.game_environment({"resolution": resolution}, original)
-    assert not any(key.upper() == "RECOMP_GPU_OUTPUT" for key in env)
+    # The game refuses either with a fixed resolution.
+    assert env["RECOMP_GPU_SCALE"] == resolution
+    assert not any(key.upper() in ("RECOMP_GPU_OUTPUT", "RECOMP_GPU_SCALE_RATIO") for key in env)
     assert env["UNRELATED"] == "keep"
     assert original["RECOMP_GPU_OUTPUT"] == "3840x2160"
     assert original["recomp_gpu_output"] == "1920x1080"
     assert launcher.game_environment(
         {"resolution": "native"}, original
     )["RECOMP_GPU_OUTPUT"] == "3840x2160"
+
+
+@pytest.mark.parametrize("renderer", ["d3d11", "vulkan"])
+def test_quality_modes_follow_the_window_at_amds_ratios(tmp_path, renderer):
+    for mode, ratio in (("native", "1"), ("quality", "1.5"), ("balanced", "1.7"),
+                        ("performance", "2")):
+        env = launcher.game_environment(
+            {"resolution": mode, "renderer": renderer},
+            {"recomp_gpu_scale_ratio": "1.3", "RECOMP_GPU_SCALE": "3"},
+        )
+        assert (env["RECOMP_GPU_SCALE"], env["RECOMP_GPU_SCALE_RATIO"]) == ("native", ratio)
+        assert "recomp_gpu_scale_ratio" not in env
+        assert env["RECOMP_GPU_DIRECT_PRESENT"] == ("1" if renderer == "d3d11" else "0")
+    # The aliases need 480p here as at any other scaled resolution.
+    with pytest.raises(launcher.LauncherError, match="depth or stencil aliases"):
+        launcher.game_environment({"resolution": "quality", "depth_texture": "1"}, {})
+    path = tmp_path / "settings.json"
+    launcher.save_settings(path, {**launcher.DEFAULTS, "resolution": "balanced"})
+    assert launcher.load_settings(path)["resolution"] == "balanced"
+    # Every mode the launcher offers has a label naming its share of the window.
+    labels = dict(launcher.BY_KEY["resolution"].choices)
+    for mode in ("quality", "balanced", "performance"):
+        assert f"{100 / float(launcher.OUTPUT_RATIOS[mode]):.0f}% of native" in labels[mode]
 
 
 def test_program_near_plane_defaults_to_hud_safe_and_can_inherit_or_override():

@@ -2063,6 +2063,9 @@ static int provider_present(void *context, const uint32_t *pixels,
         }
         source_image = &s_present.cpu_image;
     }
+    if (filter == BRUTEFORCE_VULKAN_PRESENT_FILTER_FSR1)
+        gpu_scale_check_fsr1_range(source_width, source_height,
+                                   picture.width, picture.height);
     if (filter_pass(filter))
         record_filter(s_present.command, source_image, filter, sharpness,
                       picture);

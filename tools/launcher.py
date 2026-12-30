@@ -115,7 +115,8 @@ SETTINGS = (
         "the default. Sharp pixels keeps hard pixel edges at 480p and on the CPU renderer. "
         "FSR 1 (AMD FidelityFX Super Resolution) enlarges along edges and sharpens; it "
         "helps only when the game draws below your display's resolution, so it does "
-        "nothing at an internal resolution at or above the window's, such as the 4K default.",
+        "nothing at an internal resolution at or above the window's, such as the 4K default. "
+        "Quality, Balanced and Performance under Internal resolution are made for it.",
         (("linear", "Smooth (default)"), ("point", "Sharp pixels"), ("fsr1", "FSR 1")),
         "linear",
     ),
@@ -152,8 +153,10 @@ SETTINGS = (
     ),
     Setting(
         "resolution", "Graphics", "Internal resolution",
-        "Render the hardware renderer's surfaces at the guest resolution, a fixed picture height, or the window's native 4:3 picture. 4K is the default; choose a lower setting if the game runs slowly. A height above the window's is averaged down, which smooths jagged edges (supersampling).",
-        (("native", "Native (match output)"), ("4.5", "2160p (4K, default)"), ("3", "1440p"),
+        "Render the hardware renderer's surfaces at the guest resolution, a fixed picture height, or the window's native 4:3 picture. 4K is the default; choose a lower setting if the game runs slowly. A height above the window's is averaged down, which smooths jagged edges (supersampling). Quality, Balanced and Performance follow the window as Native does but draw fewer pixels, never below 480p, and enlarge the picture with the Upscaling choice; they are made for FSR 1.",
+        (("native", "Native (match output)"), ("quality", "Quality (67% of native)"),
+         ("balanced", "Balanced (59% of native)"), ("performance", "Performance (50% of native)"),
+         ("4.5", "2160p (4K, default)"), ("3", "1440p"),
          ("2.25", "1080p"), ("1.5", "720p"), ("1", "480p (guest)")), "4.5", HARDWARE,
     ),
     Setting(
@@ -211,6 +214,9 @@ SETTINGS = (
     ),
 )
 BY_KEY = {setting.key: setting for setting in SETTINGS}
+# The internal resolutions that follow the window, with the ratio of the output
+# to the rendered picture per axis: AMD's for the FSR 1 quality modes.
+OUTPUT_RATIOS = {"native": "1", "quality": "1.5", "balanced": "1.7", "performance": "2"}
 # Why a setting is disabled for a renderer that does not use it
 # (docs/RENDERING.md, Vulkan option support).
 UNUSED_REASONS = {
@@ -674,7 +680,9 @@ def game_environment(values, base_env=None):
             "1" if "1" in (settings["depth_texture"], settings["stencil_alias"]) else "0"
         ),
         "RECOMP_GPU_STENCIL_ALIAS": settings["stencil_alias"],
-        "RECOMP_GPU_SCALE": settings["resolution"],
+        "RECOMP_GPU_SCALE": (
+            "native" if settings["resolution"] in OUTPUT_RATIOS else settings["resolution"]
+        ),
         "RECOMP_GPU_MIPS": "0" if settings["texture_filtering"] == "0" else "1",
         "RECOMP_GPU_ANISO": "1" if settings["texture_filtering"] == "aniso" else "0",
         "RECOMP_GPU_DIRECT_PRESENT": (
@@ -684,10 +692,14 @@ def game_environment(values, base_env=None):
     if vulkan:
         # Native Vulkan presentation; 0 is the CPU-presented diagnostic.
         env["RECOMP_VULKAN_PRESENT"] = "1"
-    if settings["resolution"] != "native":
-        for key in tuple(env):
-            if key.upper() == "RECOMP_GPU_OUTPUT":
-                del env[key]
+    # The game refuses a fixed output or a ratio with a fixed resolution.
+    for key in tuple(env):
+        if key.upper() == "RECOMP_GPU_SCALE_RATIO" or (
+            key.upper() == "RECOMP_GPU_OUTPUT" and settings["resolution"] not in OUTPUT_RATIOS
+        ):
+            del env[key]
+    if settings["resolution"] in OUTPUT_RATIOS:
+        env["RECOMP_GPU_SCALE_RATIO"] = OUTPUT_RATIOS[settings["resolution"]]
     # The Controls tab decides every control it lists: a variable inherited
     # from the environment for one of them would apply over the defaults.
     for key in tuple(env):

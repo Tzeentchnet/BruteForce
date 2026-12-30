@@ -3798,6 +3798,7 @@ static int s_nsamp;
 /* Added to mipped samplers while the picture is enlarged. */
 static GpuUpscaleMipBias s_mip_bias_config;
 static float s_mip_bias;
+static float s_presented_mip_bias;  /* the one the frame being presented was drawn with */
 
 static ID3D11BlendState *get_blend(const Nv2aRenderState *rs)
 {
@@ -3946,7 +3947,8 @@ static ID3D11SamplerState *get_sampler(uint32_t addr_u, uint32_t addr_v, uint32_
  * window cannot fill the cache. The context keeps the ones it has bound. */
 static void update_mip_bias(uint32_t output_height)
 {
-    float bias = s_tex_mips ? gpu_scale_mip_bias(&s_mip_bias_config, output_height) : 0.0f;
+    float bias = s_tex_mips && !gpu_upscale_diag_bias_off()
+                 ? gpu_scale_mip_bias(&s_mip_bias_config, output_height) : 0.0f;
     int i;
 
     if (bias == s_mip_bias)
@@ -6012,7 +6014,8 @@ static void publish_shared_present(Surf *sf)
                                      width, height, s_upscale.sharpness,
                                      mode == GPU_SCALE_BLIT_FSR1 ? GPU_UPSCALE_DIAG_FSR1
                                                                  : GPU_UPSCALE_DIAG_CATMULL,
-                                     xbox_FramebufferWindowNextFrameId());
+                                     xbox_FramebufferWindowNextFrameId(),
+                                     s_presented_mip_bias);
     }
     ID3D11DeviceContext_Flush(s_ctx);
     hr = IDXGIKeyedMutex_ReleaseSync(s_present_mutex, 1);
@@ -6317,6 +6320,7 @@ static int d3d_readback(uint32_t color_va)
         return 0;
     gpu_work_begin();
     s_last_presented = sf;
+    s_presented_mip_bias = s_mip_bias;
     update_native_output(sf);
     counting = query_suspend_clear();
     if (!sync_guest_surface(sf, 1))
@@ -6937,5 +6941,9 @@ int bruteforce_d3d11_install(void)
                 s_upscale.sharpness);
     if (gpu_upscale_diag_capture_enabled() && !scale.requested)
         fprintf(stderr, "[GPU-SCALE] upscale capture is inactive: it needs RECOMP_GPU_SCALE\n");
+    if (gpu_upscale_diag_compares_bias() &&
+        (!s_tex_mips || (!upscale_mip_bias.automatic && upscale_mip_bias.bias == 0.0f)))
+        fprintf(stderr, "[GPU-SCALE] the captures have no mip bias to compare: they need"
+                        " RECOMP_GPU_MIPS=1 and RECOMP_GPU_UPSCALE_MIP_BIAS\n");
     return 1;
 }

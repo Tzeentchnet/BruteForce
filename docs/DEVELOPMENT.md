@@ -723,6 +723,9 @@ must sample the levels of a full-size render. On hardware, a hidden live
 window changes from 1200 to 900 lines and must change both the scale and the
 bias. The Vulkan fixture's `--ratio` child covers the same rules there. None
 of this judges shimmer or picture quality.
+`upscale_capture_compares_the_mip_bias` (hardware) checks that
+`RECOMP_GPU_UPSCALE_CAPTURE_BIAS` switches the bias off and on again at the
+right frames, and that each captured image matches the bias in its row.
 `python -m pytest -q tests\test_build.py -k fsr1` checks that
 `tools/embed_fsr1.py` embeds the vendored headers and refuses modified ones.
 

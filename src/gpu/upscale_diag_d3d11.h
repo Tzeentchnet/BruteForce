@@ -11,6 +11,14 @@
  * that same source upscaled by Catmull-Rom and by FSR 1, as 24-bit BMPs, and
  * appends a row to index.csv. Both filters run on one frame, so the pair is
  * matched by construction. A capture waits for the GPU and perturbs timing.
+ *
+ * RECOMP_GPU_UPSCALE_CAPTURE_BIAS=<n> makes each capture point n consecutive
+ * frames drawn with RECOMP_GPU_UPSCALE_MIP_BIAS and then n drawn without it.
+ * index.csv names the bias each frame was drawn with. Unlike the rest, this
+ * changes the frames that are presented meanwhile.
+ *
+ * RECOMP_GPU_UPSCALE_CAPTURE_GATE=<file> starts captures, and counts publishes
+ * towards the next, only while that file exists. A started comparison finishes.
  */
 #ifndef BRUTEFORCE_UPSCALE_DIAG_D3D11_H
 #define BRUTEFORCE_UPSCALE_DIAG_D3D11_H
@@ -32,6 +40,10 @@ enum GpuUpscaleDiagPass {
 int gpu_upscale_diag_parse(void);
 int gpu_upscale_diag_capture_enabled(void);
 int gpu_upscale_diag_timing_enabled(void);
+/* Whether captures compare the upscaling mip bias, and whether the next frame
+ * is to be drawn without it. */
+int gpu_upscale_diag_compares_bias(void);
+int gpu_upscale_diag_bias_off(void);
 
 /* Bracket one resolve. end() also collects finished earlier measurements. */
 void gpu_upscale_diag_begin(ID3D11Device *device, ID3D11DeviceContext *context);
@@ -44,14 +56,14 @@ void gpu_upscale_diag_report(void);
  * Called for each upscaled publish while the producer owns the shared frame.
  * When a capture is due, runs both filters into private targets and writes
  * them. Failures are reported and stop further captures; they never change
- * the presented frame.
+ * the presented frame. mip_bias is the upscaling bias the frame was drawn with.
  */
 void gpu_upscale_diag_capture(ID3D11Device *device, ID3D11DeviceContext *context,
                               ID3D11Texture2D *source, ID3D11ShaderResourceView *source_srv,
                               UINT source_width, UINT source_height,
                               UINT target_width, UINT target_height,
                               float sharpness, enum GpuUpscaleDiagPass presented,
-                              uint64_t frame_id);
+                              uint64_t frame_id, float mip_bias);
 
 #ifdef BRUTEFORCE_D3D11_TESTING
 typedef struct GpuUpscaleDiagTestStats {

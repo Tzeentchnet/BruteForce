@@ -110,8 +110,11 @@ North American executable.
   environment-only option, `RECOMP_GPU_UPSCALE_MIP_BIAS`, picks sharper
   texture levels while the picture is enlarged; it is off until its effect
   in motion has been reviewed. Both have passed synthetic tests on NVIDIA
-  and, with Vulkan, AMD, but neither has been run in the game, and what a
-  lower resolution saves has not been measured
+  and, with Vulkan, AMD. One Direct3D 11 run of the game used Performance
+  and captured that option on and off: textures are visibly sharper with it,
+  and shimmer has not been judged
+  ([captures](FINDINGS.md#2026-12-30-upscaling-mip-bias-on-and-off-retail-captures)).
+  What a lower resolution saves has not been measured
   ([FINDINGS](FINDINGS.md#2026-12-30-fsr-1-quality-modes-and-upscaling-mip-bias-synthetic)). With
   Windows display scaling above 100%, the game used not to be DPI-aware: its
   picture was sized to the scaled-down desktop, and Windows stretched it to

@@ -15,6 +15,9 @@
 #define TIMING_SLOTS 8
 #define DEFAULT_CAPTURE_EVERY 600u
 #define DEFAULT_CAPTURE_MAX 16u
+/* Frames left out after the bias changes: the first may still be drawn with
+ * the old one, and the next may use pictures made from it. */
+#define BIAS_SETTLE 2u
 
 static const char *const s_pass_names[GPU_UPSCALE_DIAG_PASSES] = {
     "copy", "box", "catmull", "fsr1"
@@ -33,10 +36,12 @@ typedef struct {
 } PassStats;
 
 static int s_timing, s_capture;
-static char s_capture_dir[MAX_PATH];
+static char s_capture_dir[MAX_PATH], s_capture_gate[MAX_PATH];
 static unsigned s_capture_every = DEFAULT_CAPTURE_EVERY, s_capture_max = DEFAULT_CAPTURE_MAX;
 static unsigned s_capture_seen, s_capture_done;
 static int s_capture_failed;
+static unsigned s_bias_frames;      /* per side of a comparison, or 0 for none */
+static unsigned s_bias_step;        /* publishes into the current comparison */
 
 static ID3D11Device *s_device;
 static ID3D11DeviceContext *s_context;
@@ -74,7 +79,8 @@ int gpu_upscale_diag_parse(void)
 {
     const char *timing = getenv("RECOMP_GPU_UPSCALE_TIMING");
     const char *capture = getenv("RECOMP_GPU_UPSCALE_CAPTURE");
-    unsigned every = DEFAULT_CAPTURE_EVERY, max = DEFAULT_CAPTURE_MAX;
+    const char *gate = getenv("RECOMP_GPU_UPSCALE_CAPTURE_GATE");
+    unsigned every = DEFAULT_CAPTURE_EVERY, max = DEFAULT_CAPTURE_MAX, bias_frames = 0;
     DWORD attributes;
 
     if (timing && *timing && strcmp(timing, "0") != 0 && strcmp(timing, "1") != 0) {
@@ -82,8 +88,14 @@ int gpu_upscale_diag_parse(void)
         return 0;
     }
     if (!parse_count("RECOMP_GPU_UPSCALE_CAPTURE_EVERY", 1, 1000000, &every) ||
-        !parse_count("RECOMP_GPU_UPSCALE_CAPTURE_MAX", 1, 1000, &max))
+        !parse_count("RECOMP_GPU_UPSCALE_CAPTURE_MAX", 1, 1000, &max) ||
+        !parse_count("RECOMP_GPU_UPSCALE_CAPTURE_BIAS", 1, 60, &bias_frames))
         return 0;
+    if (gate && strlen(gate) >= sizeof s_capture_gate) {
+        fprintf(stderr, "[GPU-SCALE] RECOMP_GPU_UPSCALE_CAPTURE_GATE is too long\n");
+        return 0;
+    }
+    strcpy(s_capture_gate, gate ? gate : "");
     if (capture && *capture) {
         attributes = GetFileAttributesA(capture);
         if (strlen(capture) >= sizeof s_capture_dir - 64 ||
@@ -99,17 +111,30 @@ int gpu_upscale_diag_parse(void)
     s_capture = capture && *capture;
     s_capture_every = every;
     s_capture_max = max;
+    s_bias_frames = s_capture ? bias_frames : 0;
     if (s_timing)
         fprintf(stderr, "[GPU-SCALE] presented resolve GPU timing enabled\n");
     if (s_capture)
         fprintf(stderr, "[GPU-SCALE] upscale capture enabled: every %u upscaled publishes,"
                         " at most %u, into %s; captures wait for the GPU\n",
                 s_capture_every, s_capture_max, s_capture_dir);
+    if (s_capture && s_capture_gate[0])
+        fprintf(stderr, "[GPU-SCALE] captures start only while %s exists\n", s_capture_gate);
+    if (s_bias_frames)
+        fprintf(stderr, "[GPU-SCALE] each capture point is %u frames with the upscaling mip"
+                        " bias, then %u without it\n", s_bias_frames, s_bias_frames);
     return 1;
 }
 
 int gpu_upscale_diag_capture_enabled(void) { return s_capture; }
 int gpu_upscale_diag_timing_enabled(void) { return s_timing; }
+int gpu_upscale_diag_compares_bias(void) { return s_bias_frames != 0; }
+
+int gpu_upscale_diag_bias_off(void)
+{
+    return s_bias_frames && !s_capture_failed && s_capture_done < s_capture_max &&
+           s_bias_step >= s_bias_frames && s_bias_step < 2 * s_bias_frames + BIAS_SETTLE;
+}
 
 /* ---- timing -------------------------------------------------------------- */
 
@@ -430,7 +455,7 @@ static int write_bmp(const char *path, ID3D11Device *device, ID3D11DeviceContext
 
 static int append_index(unsigned index, uint64_t frame_id, UINT sw, UINT sh, UINT tw, UINT th,
                         float sharpness, enum GpuUpscaleDiagPass presented,
-                        double catmull_us, double fsr_us)
+                        double catmull_us, double fsr_us, float mip_bias)
 {
     char path[MAX_PATH];
     DWORD attributes;
@@ -444,10 +469,10 @@ static int append_index(unsigned index, uint64_t frame_id, UINT sw, UINT sh, UIN
         return 0;
     if (attributes == INVALID_FILE_ATTRIBUTES)
         fputs("capture,frame_id,source_width,source_height,output_width,output_height,"
-              "presented,fsr_sharpness,catmull_us,fsr1_us\n", file);
-    fprintf(file, "%u,%llu,%u,%u,%u,%u,%s,%.2f,%.1f,%.1f\n", index,
+              "presented,fsr_sharpness,catmull_us,fsr1_us,mip_bias\n", file);
+    fprintf(file, "%u,%llu,%u,%u,%u,%u,%s,%.2f,%.1f,%.1f,%.3f\n", index,
             (unsigned long long)frame_id, sw, sh, tw, th, s_pass_names[presented], sharpness,
-            catmull_us, fsr_us);
+            catmull_us, fsr_us, mip_bias);
     ok = !ferror(file);
     return fclose(file) == 0 && ok;
 }
@@ -455,7 +480,7 @@ static int append_index(unsigned index, uint64_t frame_id, UINT sw, UINT sh, UIN
 static int capture_once(ID3D11Device *device, ID3D11DeviceContext *context,
                         ID3D11Texture2D *source, ID3D11ShaderResourceView *source_srv,
                         UINT sw, UINT sh, UINT tw, UINT th, float sharpness,
-                        enum GpuUpscaleDiagPass presented, uint64_t frame_id)
+                        enum GpuUpscaleDiagPass presented, uint64_t frame_id, float mip_bias)
 {
     D3D11_TEXTURE2D_DESC sd;
     CaptureTarget catmull, fsr, mid;
@@ -527,11 +552,11 @@ static int capture_once(ID3D11Device *device, ID3D11DeviceContext *context,
              (unsigned long long)frame_id);
     ok = ok && write_bmp(path, device, context, fsr.staging, tw, th);
     ok = ok && append_index(index, frame_id, sw, sh, tw, th, sharpness, presented,
-                            catmull_us, fsr_us);
+                            catmull_us, fsr_us, mip_bias);
     if (ok)
         fprintf(stderr, "[GPU-SCALE] upscale capture %u: frame %llu, %ux%u -> %ux%u,"
-                        " Catmull-Rom %.1f us, FSR 1 %.1f us\n", index,
-                (unsigned long long)frame_id, sw, sh, tw, th, catmull_us, fsr_us);
+                        " Catmull-Rom %.1f us, FSR 1 %.1f us, mip bias %.3f\n", index,
+                (unsigned long long)frame_id, sw, sh, tw, th, catmull_us, fsr_us, mip_bias);
 done:
     if (stamps[2]) ID3D11Query_Release(stamps[2]);
     if (stamps[1]) ID3D11Query_Release(stamps[1]);
@@ -544,20 +569,42 @@ done:
     return ok;
 }
 
+/* Whether this publish is captured. A bias comparison runs from the due publish:
+ * n frames with the bias, the settling frames, n without, and settling again. */
+static int capture_due(void)
+{
+    unsigned step;
+
+    if (!s_bias_step) {
+        if (s_capture_gate[0] &&
+            GetFileAttributesA(s_capture_gate) == INVALID_FILE_ATTRIBUTES)
+            return 0;
+        if (++s_capture_seen % s_capture_every)
+            return 0;
+    }
+    if (!s_bias_frames)
+        return 1;
+    step = s_bias_step++;
+    if (step + 1 == 2 * (s_bias_frames + BIAS_SETTLE))
+        s_bias_step = 0;
+    return step < s_bias_frames ||
+           (step >= s_bias_frames + BIAS_SETTLE && step < 2 * s_bias_frames + BIAS_SETTLE);
+}
+
 void gpu_upscale_diag_capture(ID3D11Device *device, ID3D11DeviceContext *context,
                               ID3D11Texture2D *source, ID3D11ShaderResourceView *source_srv,
                               UINT source_width, UINT source_height,
                               UINT target_width, UINT target_height,
                               float sharpness, enum GpuUpscaleDiagPass presented,
-                              uint64_t frame_id)
+                              uint64_t frame_id, float mip_bias)
 {
     if (!s_capture || s_capture_failed || s_capture_done >= s_capture_max ||
         !device || !context || !source || !source_srv)
         return;
-    if (++s_capture_seen % s_capture_every)
+    if (!capture_due())
         return;
     if (capture_once(device, context, source, source_srv, source_width, source_height,
-                     target_width, target_height, sharpness, presented, frame_id)) {
+                     target_width, target_height, sharpness, presented, frame_id, mip_bias)) {
         s_capture_done++;
 #ifdef BRUTEFORCE_D3D11_TESTING
         s_test.captures++;

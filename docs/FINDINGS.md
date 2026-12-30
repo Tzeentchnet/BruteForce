@@ -10,6 +10,47 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-30 Upscaling mip bias on and off, retail captures
+
+**One retail run, for [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)
+steps U2 and U3.** Release build of `fb803ee` plus the capture options below
+(executable `119a0ca9…`), generation `20261230-033017-f6343b67`, toolkit tree
+`72fca064`, an RTX 5070 and D3D11 fullscreen on the 3440x1440 panel. It used
+the Performance mode (`RECOMP_GPU_SCALE=native`, ratio 2), FSR 1 at 0.2
+stops, mipmaps on and the mip bias at `auto`, in the `bench.py` tutorial
+movement scene. The user has not reviewed the images. They are local, in
+`analysis\upscale-bias-capture-20261230` (open `compare.html`) and
+`analysis\bench\20261230-bias-capture`.
+
+- **How one run shows both.** `RECOMP_GPU_UPSCALE_CAPTURE_BIAS=6` draws six
+  frames with the bias, leaves out two, and draws six without it.
+  `RECOMP_GPU_UPSCALE_CAPTURE_GATE` let a script start each set in the game
+  world. There are 16 sets, 192 frames.
+- **First retail use of a quality mode (observed).** The game rendered
+  960x720 for a 1920x1440 picture with a bias of -1.000, and the run
+  completed with no renderer error. FSR 1 averaged 108.5-114.2 us in the 15
+  reports, as in the earlier 2x run.
+- **Control.** In the tutorial's static hold the six frames with the bias are
+  identical, and so are the first five without it (the sixth came after the
+  help panel closed). The two halves differ from each other, so the bias
+  causes the difference. That scene is mostly covered by the panel, whose
+  text is pixel-identical in both halves.
+- **Sharper (observed).** In the five sets whose camera is still throughout,
+  in the open world, fine detail (the mean absolute Laplacian of the rendered
+  picture's luminance) is 31-53% higher with the bias. The ground and rock
+  textures look visibly crisper. HUD parts drawn over the moving world could
+  not be compared exactly.
+- **Shimmer: not settled.** With a still camera, almost all change between
+  consecutive frames is the character's idle animation and birds, in both
+  halves. One set shows slightly more single-pixel flicker in distant grass
+  with the bias. More detail can also mean more aliasing: the title has no
+  anti-aliasing. The sets with a moving camera need a person to judge them,
+  and capturing slows the game, so their steps are larger than in play.
+- **Tests.** The full `test_d3d11.py` suite passes 450 tests with hardware
+  enabled, including the new capture options.
+- **Not a benchmark.** The captures stall the game; no frame rate from this
+  run is meaningful.
+
 ## 2026-12-30 FSR 1 quality modes and upscaling mip bias (synthetic)
 
 **Synthetic only: no game build or run.** These results are for

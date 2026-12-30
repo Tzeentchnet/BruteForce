@@ -3299,6 +3299,66 @@ static int test_scale_upscale_diag(void)
     return 1;
 }
 
+/* RECOMP_GPU_UPSCALE_CAPTURE_BIAS=2 (set by the test, with CAPTURE_EVERY=3,
+ * CAPTURE_MAX=6 and a bias of -1): publishes 3 and 4 are captured with the
+ * bias, 7 and 8 without it, and after two more the count starts again. The
+ * quad samples level 2 (blue), or with the bias level 1 (green). */
+static int test_scale_diag_bias(void)
+{
+    static const uint32_t colors[] = {
+        0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFF00u, 0xFFFF00FFu
+    };
+    static const unsigned texels[] = {256, 64, 16, 4, 1};
+    uint32_t color = xbox_ContiguousAlloc(64 * 64 * 4, 4096);
+    uint32_t depth = xbox_ContiguousAlloc(64 * 64 * 4, 4096);
+    uint32_t tex = xbox_ContiguousAlloc(0x1000, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    GpuUpscaleDiagTestStats stats;
+    uint32_t *pixels;
+    unsigned level, i, offset = 0;
+    HWND window;
+
+    REQUIRE(color && depth && tex && vb && _putenv_s("RECOMP_PRESENT_VSYNC", "0") == 0 &&
+            gpu_upscale_diag_compares_bias(), "prepare the bias comparison fixture");
+    window = CreateWindowExA(0, "STATIC", "bias comparison fixture", WS_POPUP,
+                             0, 0, 800, 600, NULL, NULL, GetModuleHandleA(NULL), NULL);
+    REQUIRE(window != NULL && gpu_present_init(window, 64, 64),
+            "initialize synthetic hidden D3D11 presenter");
+    pixels = (uint32_t *)guest(tex);
+    for (level = 0; level < 5; ++level)
+        for (i = 0; i < texels[level]; ++i)
+            pixels[offset++] = colors[level];
+    identity_matrix();
+    surface(color, 64, depth);
+    method(0x1B00, tex - XBOX_CONTIG_BASE);
+    method(0x1B04, 2u << 4 | 0x06u << 8 | 5u << 16 | 4u << 20 | 4u << 24);
+    method(0x1B08, 3u | 3u << 8);
+    method(0x1B0C, 0x40000000u | 0xFFFu << 6);
+    method(0x1B14, 1u << 24 | 3u << 16);
+    printf("bias comparison frames:");
+    for (i = 1; i <= 16; ++i) {
+        const char *gate = getenv("RECOMP_GPU_UPSCALE_CAPTURE_GATE");
+        if (gate && (i == 3 || i == 5)) {       /* open for publishes 3 and 4 */
+            FILE *f = i == 3 ? fopen(gate, "w") : NULL;
+            REQUIRE(i == 3 ? f && fclose(f) == 0 : remove(gate) == 0, "move the capture gate");
+        }
+        clear(0xF3, 0xFF000000u, 0xFFFFFF00u);
+        combiners(1);
+        mip_quad(2, 2, 0, vb);
+        REQUIRE(bruteforce_d3d11_test_readback(color), "present a bias comparison frame");
+        printf(" %06X", ((uint32_t *)guest(color))[3 * 64 + 4] & 0xFFFFFFu);
+        REQUIRE(consume_scale_window_frame(color), "consume the published frame");
+    }
+    putchar('\n');
+    gpu_upscale_diag_test_stats(&stats);
+    REQUIRE(stats.captures == (getenv("RECOMP_GPU_UPSCALE_CAPTURE_GATE") ? 4u : 6u) &&
+            !stats.capture_failed, "the limit or the gate ends the comparison");
+    gpu_present_shutdown();
+    DestroyWindow(window);
+    puts("bias comparison verified");
+    return 1;
+}
+
 static int test_scale_window_fallback(void)
 {
     BruteforceD3D11TestSnapshot before, after;
@@ -4617,6 +4677,8 @@ int main(int argc, char **argv)
         return test_scale_transaction(argv[2]) ? 0 : 1;
     if (strstr(argv[2], "scale-small"))
         return test_scale_small_change() ? 0 : 1;
+    if (strstr(argv[2], "scale-diag-bias"))
+        return test_scale_diag_bias() ? 0 : 1;
     if (strstr(argv[2], "scale-diag"))
         return test_scale_upscale_diag() ? 0 : 1;
     if (strstr(argv[2], "scale-publish-"))

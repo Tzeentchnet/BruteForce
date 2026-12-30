@@ -1244,6 +1244,17 @@ It stops after `RECOMP_GPU_UPSCALE_CAPTURE_MAX` captures (default 16). Each
 capture waits for the GPU, so a capturing run is not a benchmark. Keep the
 images local.
 
+`RECOMP_GPU_UPSCALE_CAPTURE_BIAS=<n>` (1 to 60) makes those captures compare
+`RECOMP_GPU_UPSCALE_MIP_BIAS`, which cannot be done on one frame because it
+changes how the frame is drawn. Each capture point then becomes `n`
+consecutive frames drawn with the bias, two frames left out while it changes,
+and `n` frames drawn without it. The last column of `index.csv` gives each
+frame's bias. In a scene that does not move, the two halves match exactly
+apart from the bias; in motion they are a few frames apart. Every image set
+counts towards `RECOMP_GPU_UPSCALE_CAPTURE_MAX`. With
+`RECOMP_GPU_UPSCALE_CAPTURE_GATE=<file>`, captures of either kind start only
+while that file exists, so a script can choose the moments.
+
 Bink opening movies write decoded pixels directly into the guest colour
 surface rather than using PVIDEO or D3D11 draws. Keep `RECOMP_AUDIO=1` when
 validating them: disabling the runtime APU caused this title to skip the

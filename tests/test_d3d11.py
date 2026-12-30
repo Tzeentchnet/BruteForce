@@ -1979,7 +1979,46 @@ def test_upscale_timing_and_matched_capture(tmp_path, upscale):
         assert outputs[0] != outputs[1]
 
 
+@pytest.mark.skipif(
+    not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device"
+)
+@pytest.mark.parametrize("gated", [False, True])
+def test_upscale_capture_compares_the_mip_bias(tmp_path, gated):
+    captures = tmp_path / "captures"
+    captures.mkdir()
+    # Open for two publishes, the gate still lets the started comparison finish.
+    gate = {"RECOMP_GPU_UPSCALE_CAPTURE_GATE": str(tmp_path / "gate"),
+            "RECOMP_GPU_UPSCALE_CAPTURE_EVERY": "1"} if gated else {
+            "RECOMP_GPU_UPSCALE_CAPTURE_EVERY": "3"}
+    result = render_compatibility_fixture(
+        "gpu-hardware-scale-diag-bias", tmp_path / "unused.raw", RECOMP_GPU_UPSCALE="fsr1",
+        RECOMP_GPU_SCALE="native", RECOMP_GPU_SCALE_RATIO="2", RECOMP_GPU_MIPS="1",
+        RECOMP_GPU_UPSCALE_MIP_BIAS="-1", RECOMP_GPU_UPSCALE_CAPTURE=str(captures),
+        RECOMP_GPU_UPSCALE_CAPTURE_BIAS="2", RECOMP_GPU_UPSCALE_CAPTURE_MAX="6", **gate,
+    )
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "bias comparison verified" in result.stdout
+    assert "each capture point is 2 frames with the upscaling mip bias, then 2" in result.stderr
+    with_bias, without = "00FF00", "0000FF"
+    # The picture's size is first known at the first flip, so that frame has no
+    # bias; a change made at a flip then shows one frame later.
+    frames = re.search(r"bias comparison frames:(.*)", result.stdout).group(1).split()
+    assert frames == [without] + [with_bias] * 4 + [without] * 4 + [with_bias] * 7
+    rows = [line.split(",") for line in (captures / "index.csv").read_text().splitlines()]
+    assert rows[0][-1] == "mip_bias"
+    assert [row[-1] for row in rows[1:]] == (
+        ["-1.000"] * 2 + ["0.000"] * 2 + ([] if gated else ["-1.000"] * 2))
+    for row in rows[1:]:
+        (source,) = captures.glob(f"up{int(row[0]):04d}-f*-source.bmp")
+        width, height, pixels = read_bmp24(source)
+        assert (width, height) == (64, 64)
+        # Bottom-up rows of (B, G, R).
+        assert pixels[60][4] == ((0, 255, 0) if row[-1] == "-1.000" else (255, 0, 0))
+
+
 @pytest.mark.parametrize(("options", "diagnostic"), [
+    ({"RECOMP_GPU_UPSCALE_CAPTURE_BIAS": "61"},
+     "RECOMP_GPU_UPSCALE_CAPTURE_BIAS must be a whole number from 1 to 60"),
     ({"RECOMP_GPU_UPSCALE_TIMING": "2"}, "RECOMP_GPU_UPSCALE_TIMING must be 0 or 1"),
     ({"RECOMP_GPU_UPSCALE_CAPTURE": "Z:\\no\\such\\directory"},
      "RECOMP_GPU_UPSCALE_CAPTURE must name an existing directory"),

@@ -1003,7 +1003,9 @@ surface into private targets and write them out
 keyed-mutex hold, after the presented resolve and before the flush. It
 never writes the shared frame, and a capture failure only stops further
 captures. With capture enabled, the FSR shaders are compiled even when
-Catmull-Rom is presented.
+Catmull-Rom is presented. `RECOMP_GPU_UPSCALE_CAPTURE_BIAS` is the exception
+to leaving the picture alone: it draws, and so presents, some frames without
+the upscaling mip bias, to capture both on consecutive frames.
 
 The framework presenter's own stretch (the CPU renderer, 480p, and pinned or
 PVIDEO frames) takes FSR 1 separately. With `RECOMP_PRESENT_FILTER=fsr1`
@@ -1626,8 +1628,10 @@ the output, and only with `RECOMP_GPU_MIPS=1`. On Vulkan it also needs
 `RECOMP_VULKAN_PRESENT=1`, because the output size comes from the presenter;
 otherwise it logs that it is inactive. Because it changes what is sampled,
 guest readback at that resolution changes slightly too. Sharper levels can
-also shimmer in motion. That has not been reviewed, so the launchers do not
-set it. Synthetic evidence for both options is in
+also shimmer in motion. One retail run captured it on and off
+([FINDINGS](FINDINGS.md#2026-12-30-upscaling-mip-bias-on-and-off-retail-captures)),
+but shimmer has not been judged, so the launchers do not set it. Synthetic
+evidence for both options is in
 [FINDINGS](FINDINGS.md#2026-12-30-fsr-1-quality-modes-and-upscaling-mip-bias-synthetic).
 
 ### Proposed temporal upscaling: inputs

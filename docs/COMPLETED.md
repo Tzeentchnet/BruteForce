@@ -768,6 +768,19 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
       driver had kept the shaders, and all 69 took 12 ms
       ([FINDINGS](FINDINGS.md#a-seventh-radeon-launch-the-driver-kept-the-shaders)).
 
+20. **GPU fences no longer check guest memory every time (2026-12-30; synthetic,
+    and one launch each way on AMD).** The title's fence hook checked six
+    pointers per fence with `VirtualQuery`, about 60 microseconds each. It now
+    checks them once and compares their values afterwards. Scripted play on the
+    integrated Radeon went from 64.7 to 78.6 flips per second, and the still view
+    from 38.5 to 42.4 ([FINDINGS](FINDINGS.md#2026-12-30-cpu-cost-the-fence-hook-checked-memory-on-every-fence)).
+    - *Synthetic:* `bruteforce_fence_test` shows that later fences make no
+      queries, and that a device, miniport, interrupt or semaphore that changes
+      later still stops the game. This fixture and three others had not linked
+      since 2026-12-15, because they lacked a stand-in for `sub_00068020`.
+    - *Reference kept:* `BRUTEFORCE_FENCE_RECHECK=1`.
+    - *Remaining:* alternating runs, and a measurement with D3D11.
+
 ## C. Game audio
 
 **Implemented and verified**

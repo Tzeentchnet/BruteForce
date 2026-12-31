@@ -1086,9 +1086,11 @@ are followed by interval reports for:
 Vulkan additionally reports per-300-flip wall time and, with this switch,
 draw setup, uploads, descriptor updates, command recording, mandatory
 readback, queue/fence waits, asynchronous report submission, completion scans
-and fence-status polling. The caller attribution used by the detailed switch
-performs checked guest reads and can make `NtQueryVirtualMemory` prominent in
-profiles. Instrumented rates are diagnostic only.
+and fence-status polling. Instrumented rates are diagnostic only.
+
+`BRUTEFORCE_FENCE_RECHECK=1` checks the game's fence pointers in guest memory on
+every GPU fence, as versions before 2026-12-30 did, instead of only when they
+change. It is slower and only useful for comparison.
 
 The switch accepts only `0` or `1` and is off by default. It adds QPC reads
 and atomic aggregation in the measured paths, so use it to identify work in

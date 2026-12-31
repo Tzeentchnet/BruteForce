@@ -460,8 +460,8 @@ one run per GPU and version, with nothing else using the GPU.
   values is unknown.
 - **Small textured draws are still slow for their size.** A quad of 2x2 guest
   pixels takes 14 to 61 microseconds per draw with 1 to 4 textures, on both
-  GPUs. The likely reason is the CPU's check of each texture for changes; this
-  has not been verified.
+  GPUs. The reason is the CPU's check of each texture for changes, mostly the
+  copy that it makes ([measured in the game](#2026-12-30-cpu-cost-the-fence-hook-checked-memory-on-every-fence)).
 
 ### A sixth Radeon launch: 35 to 63 flips per second
 
@@ -547,6 +547,80 @@ script. Local results: `analysis\bench\20261230-play-radeon-window-5`.
   seconds. No shader was slow to create then.
 - **No display driver errors were logged**, and the pictures of the window look
   right. From the tutorial on, every refresh again showed the scaled picture.
+
+### 2026-12-30 CPU cost: the fence hook checked memory on every fence
+
+**One title hook used most of the game thread's time. Fixed: scripted play went
+from 64.7 to 78.6 flips per second.** Three launches with Vulkan on the
+integrated Radeon, 12 raster threads, a 960x720 window, with sound: one profiled
+and two to compare. North American version.
+
+**What the profile showed (observed).** Generation `20261230-033017-f6343b67`,
+executable `b0f48a91e069`, 40 seconds of scripted play, 18,018 samples, with
+`BRUTEFORCE_PERF_COUNTERS=1` and caller attribution.
+
+- The game thread spent 63.3% of its samples in `NtQueryVirtualMemory`, called by
+  `guest_word`, and 25.7% in the PFB flush poll `sub_00372180`, waiting for the
+  renderer. Only about 11% was left for everything else, the game included.
+- `sub_00371AB0_enter` runs for every GPU fence. It checked six pointers with
+  `guest_word` each time, although the game never moves them.
+- **`VirtualQuery` is not cheap on guest memory.** To report a region's size,
+  Windows walks its used pages. In a synthetic test with a 64 MB mapping, one
+  call took 0.9 microseconds with nothing used, 31 with 16 MB used, 62 with 32 MB
+  and 166 with 64 MB. The game's own counters from 2026-10-30 give 60.6.
+- **Normal play had this cost too.** Those counters recorded 154 calls and 9.3 ms
+  per flip, when the fence hook was the only frequent caller. The step timers
+  added since then call `guest_word` as well, up to three times per flush wait.
+  This is why older entries here call the cost an effect of profiling. That was
+  only partly right.
+
+**The fix.** The first fence checks everything. Later fences compare the pointers'
+values, and any change takes the complete check, which accepts it or stops as
+before. A page that becomes unreadable later now ends in an access violation
+instead of a message. `BRUTEFORCE_FENCE_RECHECK=1` checks on every fence again.
+The step timers now read the caller with `ReadProcessMemory`, about 1.4
+microseconds.
+
+**The result (one launch each).** Generation `20261230-230818-9602b677`, whose
+generated code equals the one above, executable `b6689ca56fa1` for both, no
+profiler or step timers. Local results: `analysis\bench\20261230-fence-recheck-ab`.
+
+| | Check on every fence | Fixed |
+|---|---|---|
+| Scripted play, flips per second | 64.7 | 78.6 |
+| Scripted play, median and 99th percentile | 15.2 and 24.2 ms | 12.1 and 21.0 ms |
+| Still view, flips per second | 38.5 | 42.4 |
+| Still view, median | 25.8 ms | 23.4 ms |
+
+- These are flips. Every flip in play changed the picture, but no labels were
+  reviewed, so they are not a count of distinct world frames.
+- The old behaviour matches the sixth launch above (63). Other programs used
+  slightly more of the CPU during the fixed run, including four Blender processes
+  for a few seconds.
+- One launch each is not the three alternating runs that the plan asks for. The
+  gain is far larger than the 1.7 flips per second between the two quiet launches
+  with the old behaviour.
+- The gain is smaller than the time saved on the game thread, because the
+  renderer thread is now the limit (inferred).
+- Every renderer uses this hook. D3D11 and other GPUs have not been measured.
+
+**What the renderer thread does (observed, same profile).** It was busy 70.9% of
+the time. The largest parts:
+
+| Share of the thread | Work |
+|---|---|
+| 13.1% | `ReadProcessMemory`: copying each texture to check it for changes |
+| 11.8% | writing the finished picture back to guest memory |
+| 10.9% | polling fences for visibility reports |
+| 9.4% | looking up which allocation a texture belongs to, before and after the copy |
+| 4.5% | `sync_surface_guest`, mostly counting changed bytes for a report that is printed 16 times at most |
+| 10.0% | the measurement itself: step timers and GPU timing |
+
+- **The copy is the cost of a texture check, not the comparison.** In play, 750
+  checks per flip read 41 MB. The checked copy took 6.1 microseconds per texture
+  and the comparison 0.7. Together they took 5.1 of 21.0 ms per flip, with the
+  timers and other programs slowing this run. This confirms the earlier guess
+  about small textured draws.
 
 ### The screens before the tutorial, by draw count
 
@@ -1362,8 +1436,9 @@ flips per 10 s.
   `probe_depth_guest`.
 - The guest main thread was 82.4% busy, 67.1% of it in the PFB flush poll
   `sub_00372180_gen`, waiting for the renderer. Its 10.6%
-  `NtQueryVirtualMemory` from `guest_word` is the known cost of caller
-  attribution.
+  `NtQueryVirtualMemory` from `guest_word` was put down to caller attribution.
+  Most of it was the fence hook, which also ran in normal play
+  ([fixed 2026-12-30](#2026-12-30-cpu-cost-the-fence-hook-checked-memory-on-every-fence)).
 
 `begin()` runs for every clear and draw (`d3d_clear`, `d3d_draw`, the
 extended draw path). With either depth-view option on, it calls
@@ -3328,7 +3403,9 @@ not distinct world frames, and none is an A/B/A comparison.
   `fetch_attr` remained at 2.092%, `gpu_vsh_batch` at 1.608% and
   `vulkan_xdraw_vsh` at 0.515%. The game thread still spent 59.069% in
   `sub_00372180_gen`; caller profiling made `NtQueryVirtualMemory` account
-  for another 29.858%, so the profiled cadence is diagnostic.
+  for another 29.858%, so the profiled cadence is diagnostic. (Corrected
+  2026-12-30: normal play had part of this cost too,
+  [from the fence hook](#2026-12-30-cpu-cost-the-fence-hook-checked-memory-on-every-fence).)
 
 The immediate 3-11-flip/s Vulkan gameplay blocker is therefore resolved well
 enough to resume correctness work, not to claim renderer performance parity.

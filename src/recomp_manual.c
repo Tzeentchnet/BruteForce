@@ -41,10 +41,24 @@ extern RECOMP_TLS uint32_t g_eflags;
 
 static RECOMP_TLS int xpp_interrupts_masked;
 
-static volatile uint32_t *guest_word(uint32_t va, int writable)
+static int guest_word_host(uint32_t va, uintptr_t *host)
 {
     const uint64_t end = (uint64_t)va + sizeof(uint32_t);
     const uintptr_t offset = (uintptr_t)xbox_GetMemoryOffset();
+
+    if (!va || (va & 3u) ||
+        !(end <= XBOX_CONTIG_SIZE ||
+          (va >= XBOX_CONTIG_BASE && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)) ||
+        offset > UINTPTR_MAX - va)
+        return 0;
+    *host = offset + va;
+    return 1;
+}
+
+/* Not for code that runs often: to find the region's size, VirtualQuery walks
+ * every used page of guest memory, about 60 us per call in the game (FINDINGS). */
+static volatile uint32_t *guest_word(uint32_t va, int writable)
+{
     const DWORD readable = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
                            PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     const DWORD writeable = PAGE_READWRITE | PAGE_WRITECOPY |
@@ -59,12 +73,8 @@ static volatile uint32_t *guest_word(uint32_t va, int writable)
 
     if (perf)
         total_start = bruteforce_perf_clock();
-    if (!va || (va & 3u) ||
-        !(end <= XBOX_CONTIG_SIZE ||
-          (va >= XBOX_CONTIG_BASE && end <= (uint64_t)XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE)) ||
-        offset > UINTPTR_MAX - va)
+    if (!guest_word_host(va, &host))
         goto done;
-    host = offset + va;
     if (perf)
         query_start = bruteforce_perf_clock();
     queries = 1;
@@ -631,7 +641,42 @@ static int env_is_one(const char *name)
     return value && *value == '1';              /* as the framework reads them */
 }
 
-static void register_fence_interrupt(uint32_t device_va, int legacy_trap)
+/* The fence's pointers as the first complete check found them. The game never
+ * moves them, so later fences compare the values instead of checking the pages
+ * again. A changed value takes the complete check, which accepts it or stops as
+ * before. BRUTEFORCE_FENCE_RECHECK=1 checks everything on every fence. */
+typedef struct {
+    volatile uint32_t *device_global, *semaphore_field, *miniport_field;
+    uint32_t device, semaphore, interrupt, miniport;
+} FencePointers;
+
+enum { FENCE_UNCHECKED, FENCE_KEEPS_NONE, FENCE_CHECKED };
+static FencePointers fence_pointers;            /* constant once FENCE_CHECKED */
+static volatile LONG fence_state;
+
+static int fence_pointers_unchanged(void)
+{
+    const FencePointers *known = &fence_pointers;
+
+    return ReadAcquire(&fence_state) == FENCE_CHECKED &&
+           *known->device_global == known->device &&
+           *known->semaphore_field == known->semaphore &&
+           (!known->miniport_field ||
+            (xbox_GetConnectedInterrupt(BRUTEFORCE_GPU_VECTOR) == known->interrupt &&
+             *known->miniport_field == known->miniport));
+}
+
+static void keep_fence_pointers(const FencePointers *found)
+{
+    if (InterlockedCompareExchange(&fence_state, FENCE_KEEPS_NONE, FENCE_UNCHECKED) !=
+            FENCE_UNCHECKED || env_is_one("BRUTEFORCE_FENCE_RECHECK"))
+        return;
+    fence_pointers = *found;
+    WriteRelease(&fence_state, FENCE_CHECKED);
+}
+
+static void register_fence_interrupt(uint32_t device_va, int legacy_trap,
+                                     FencePointers *found)
 {
     static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
     volatile uint32_t *field;
@@ -664,6 +709,9 @@ static void register_fence_interrupt(uint32_t device_va, int legacy_trap)
                 registered_miniport, miniport);
         abort();
     }
+    found->interrupt = interrupt;
+    found->miniport_field = field;
+    found->miniport = miniport;
 }
 
 void sub_00371AB0_enter(void)
@@ -672,10 +720,15 @@ void sub_00371AB0_enter(void)
     volatile uint32_t *global;
     volatile uint32_t *device;
     volatile uint32_t *semaphore;
+    FencePointers found = {0};
     uint32_t device_va;
     uint32_t semaphore_va;
     LONG previous;
 
+    if (fence_pointers_unchanged()) {
+        nv2a_pb_set_semaphore_target(fence_pointers.semaphore);
+        return;
+    }
     if (getenv("RECOMP_PB_EXEC") == NULL)
         return;
     global = guest_word(BRUTEFORCE_DEVICE_GLOBAL, 0);
@@ -704,9 +757,14 @@ void sub_00371AB0_enter(void)
     if (previous == 0)
         fprintf(stderr, "[GPU] Registered guest semaphore 0x%08X\n", semaphore_va);
     if (env_is_one("RECOMP_PGRAPH_IRQ"))
-        register_fence_interrupt(device_va, 1);
+        register_fence_interrupt(device_va, 1, &found);
     else if (env_is_one("RECOMP_PGRAPH_TRAP"))
-        register_fence_interrupt(device_va, 0);
+        register_fence_interrupt(device_va, 0, &found);
+    found.device_global = global;
+    found.device = device_va;
+    found.semaphore_field = device;
+    found.semaphore = semaphore_va;
+    keep_fence_pointers(&found);
 }
 
 static volatile uint32_t *pfb_device_global;
@@ -717,11 +775,17 @@ static int pfb_idle_enabled;
 
 static uint32_t submit_caller(uint32_t stack_offset)
 {
-    volatile uint32_t *word;
-    if (g_esp > UINT32_MAX - stack_offset)
+    uintptr_t host;
+    uint32_t caller = 0;
+    SIZE_T copied = 0;
+
+    /* A checked copy, because guest_word would distort what is being timed. */
+    if (g_esp > UINT32_MAX - stack_offset ||
+        !guest_word_host(g_esp + stack_offset, &host) ||
+        !ReadProcessMemory(GetCurrentProcess(), (const void *)host, &caller,
+                           sizeof(caller), &copied) || copied != sizeof(caller))
         return 0;
-    word = guest_word(g_esp + stack_offset, 0);
-    return word ? *word : 0;
+    return caller;
 }
 
 static void store32(uint32_t address, uint32_t value, uint32_t site,

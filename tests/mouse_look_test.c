@@ -48,6 +48,7 @@ static int direct_on, takes;
 static double take_dx, take_dy;
 
 void sub_0011E570_enter(void);
+void sub_00068020_gen(void) {}
 void sub_0006EE30_gen(void) {}
 void sub_00372180_gen(void) {}
 void sub_00377F80_gen(void) {}

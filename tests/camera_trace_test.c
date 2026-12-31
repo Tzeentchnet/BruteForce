@@ -89,6 +89,8 @@ static void put32(uint32_t va, uint32_t value)
     memcpy(guest + va, &value, sizeof(value));
 }
 
+void sub_00068020_gen(void) {}
+
 void sub_0006EE30_gen(void)
 {
     static const uint32_t perspective[16] = {

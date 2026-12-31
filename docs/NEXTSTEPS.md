@@ -687,9 +687,17 @@ changes slightly. Every new option is off by default.
      removes it from the second launch on ([FINDINGS](FINDINGS.md#a-seventh-radeon-launch-the-driver-kept-the-shaders)).
      Two ways: make the clipping step of the vertex shaders cheaper to create,
      or create several at once on other threads.
-   - The CPU now limits the frame rate on both GPUs. For Vulkan, look at the
-     texture checks of small draws first
-     ([FINDINGS](FINDINGS.md#2026-12-30-why-vulkan-was-slow-two-shader-interpreters)).
+   - **CPU cost (in progress).** The CPU limits the frame rate on both GPUs. The
+     largest cost, on the game thread, is fixed
+     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 20). The renderer
+     thread is now the likely limit ([profile](FINDINGS.md#2026-12-30-cpu-cost-the-fence-hook-checked-memory-on-every-fence)). In this order:
+     1. Count changed surface bytes only when the report will be printed.
+     2. Make the exact texture check cheaper, without skipping it: avoid the
+        copy when nothing changed, and look up each allocation fewer times. Keep
+        the rules for guarded and freed pages
+        ([RENDERING](RENDERING.md#textures-and-caching)).
+     3. Then look at the write-back of the picture and the fence polls.
+     Afterwards, profile again and compare in alternating runs, once with D3D11.
    - Decide about vertices with w = +infinity. The CPU path draws them at w = 1,
      and both GPU renderers drop their triangles
      ([RENDERING](RENDERING.md#vertex-processing-and-pixel-combiners)). Count

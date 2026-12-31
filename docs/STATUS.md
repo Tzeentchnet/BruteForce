@@ -125,6 +125,11 @@ North American executable.
   38 flips per second from 480 to 1440 lines, and scripted play at 63. The CPU is
   the limit there too
   ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)).
+  **Faster since 2026-12-30:** a needless memory check on every GPU fence took
+  most of the game thread's time. Without it, scripted play on the Radeon runs at
+  79 flips per second instead of 65, and the still scene at 42 instead of 39, in
+  one launch each. All renderers use this code, but only Vulkan on the Radeon has
+  been measured ([FINDINGS](FINDINGS.md#2026-12-30-cpu-cost-the-fence-hook-checked-memory-on-every-fence)).
   In the first launch, making the shaders stops the game for about 5 seconds when
   the tutorial loads. In a second launch the driver had kept them and this stop
   was gone

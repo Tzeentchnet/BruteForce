@@ -21,7 +21,7 @@ def run_fence(mode):
     ["disabled", "valid", "low-semaphore", "concurrent", "event-valid",
      "event-concurrent", "event-trap", "trap-disabled", "trap-framework",
      "trap-matched", "trap-unmatched",
-     "pfb-disabled", "pfb-enabled", "perf-counters", "store-hook",
+     "pfb-disabled", "pfb-enabled", "perf-counters", "kept-pointers", "store-hook",
      "pfb-attribution"],
 )
 def test_fence_registration(mode):
@@ -42,9 +42,12 @@ def test_fence_registration(mode):
         ("unmapped-semaphore", "Invalid GPU semaphore"),
         ("readonly-semaphore", "Invalid GPU semaphore"),
         ("changed-semaphore", "device reset with pending releases is unsupported"),
+        ("later-null-device", "Invalid graphics device"),
         ("event-wrong-walk", "requires RECOMP_PB_WALK=staged"),
         ("event-no-interrupt", "Invalid graphics interrupt"),
         ("event-wrong-miniport", "Fence event does not match"),
+        ("event-later-miniport", "Fence event does not match"),
+        ("event-later-interrupt", "Invalid graphics interrupt"),
         ("trap-bad-stack", "Invalid software-trap stack"),
     ],
 )

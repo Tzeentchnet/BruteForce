@@ -110,6 +110,7 @@ void sub_00372180_gen(void)
     g_esp += 4;
 }
 
+void sub_00068020_gen(void) {}
 void sub_0006EE30_gen(void) {}
 
 int xbox_Nv2aPfbFlushWaitEnabled(void)
@@ -303,6 +304,7 @@ int main(int argc, char **argv)
     if (strcmp(mode, "perf-counters") == 0) {
         const uint64_t expected_calls = (uint64_t)THREADS * ITERATIONS * 4;
         if (_putenv_s("BRUTEFORCE_PERF_COUNTERS", "1") != 0 ||
+            _putenv_s("BRUTEFORCE_FENCE_RECHECK", "1") != 0 ||
             _putenv_s("RECOMP_PB_EXEC", "1") != 0 ||
             !bruteforce_perf_counters_init())
             return 2;
@@ -337,6 +339,26 @@ int main(int argc, char **argv)
                (unsigned long long)expected_calls);
         return 0;
     }
+    if (strcmp(mode, "kept-pointers") == 0) {
+        /* Only the first fence checks pages: four for the semaphore, two for
+         * the miniport and two for its event. */
+        if (_putenv_s("BRUTEFORCE_PERF_COUNTERS", "1") != 0 ||
+            _putenv_s("RECOMP_PB_EXEC", "1") != 0 ||
+            _putenv_s("RECOMP_PGRAPH_TRAP", "1") != 0 ||
+            !bruteforce_perf_counters_init())
+            return 2;
+        connected_interrupt = INTERRUPT;
+        put32(INTERRUPT + 4, MINIPORT);
+        sub_00371AB0_enter();
+        bruteforce_perf_counters_take(&perf_counters);
+        for (i = 0; i < ITERATIONS; ++i)
+            sub_00371AB0_enter();
+        bruteforce_perf_counters_take(&reset_counters);
+        return perf_counters.guest_word.virtual_queries != 8 ||
+               reset_counters.guest_word.calls != 0 ||
+               calls != ITERATIONS + 1 || event_calls != 1 ||
+               (uint32_t)target != SEMAPHORE_A;
+    }
     if (strncmp(mode, "gamma-", 6) == 0)
         return gamma_test(mode);
     if (strcmp(mode, "store-hook") == 0) {
@@ -354,9 +376,14 @@ int main(int argc, char **argv)
             published_caller != 0x22222222u)
             return 1;
         sub_00372050_store32(0xFD800040u, 0x200u);
+        if (publish_calls != 2 || published_put != 0x200u ||
+            published_caller != 0x11111111u)
+            return 1;
+        g_esp = 0x01000000u;            /* unreadable: the site stands in */
+        sub_00372050_store32(0xFD800040u, 0x300u);
         bruteforce_perf_counters_take(&perf_counters);
-        return publish_calls != 2 || published_put != 0x200u ||
-               published_caller != 0x11111111u ||
+        return publish_calls != 3 || published_put != 0x300u ||
+               published_caller != 0x00372050u ||
                perf_counters.put[0].site != 0x00371FA0u ||
                perf_counters.put[0].caller != 0x22222222u ||
                perf_counters.put[0].calls != 1 ||
@@ -462,6 +489,13 @@ int main(int argc, char **argv)
         sub_00371AB0_enter();
         if (strcmp(mode, "event-valid") == 0 || framework)
             return event_calls != 1;
+        if (strcmp(mode, "event-later-miniport") == 0) {
+            put32(INTERRUPT + 4, MINIPORT + 4);
+            sub_00371AB0_enter();
+        } else if (strcmp(mode, "event-later-interrupt") == 0) {
+            connected_interrupt = 0;
+            sub_00371AB0_enter();
+        }
         fprintf(stderr, "Expected event test mode to abort\n");
         return 2;
     }
@@ -508,6 +542,9 @@ int main(int argc, char **argv)
     else if (strcmp(mode, "readonly-semaphore") == 0) {
         if (!VirtualProtect(guest + XBOX_CONTIG_BASE, 0x10000u, PAGE_READONLY, &old_protection))
             return 2;
+    } else if (strcmp(mode, "later-null-device") == 0) {
+        sub_00371AB0_enter();
+        put32(DEVICE_GLOBAL, 0);
     } else if (strcmp(mode, "changed-semaphore") == 0) {
         sub_00371AB0_enter();
         put32(DEVICE_A + 0x30u, SEMAPHORE_B);

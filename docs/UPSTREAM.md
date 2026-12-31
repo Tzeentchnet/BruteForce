@@ -44,8 +44,8 @@ PR.
 A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
-and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patch
-0062 has since changed the tree; see NEXTSTEPS.)
+and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patches
+0062 and 0063 have since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -3794,6 +3794,38 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     and request explicit user approval before any issue, pull request or
     comment.
     *Status:* planned; not patched or filed.
+
+68. **Say in the log why the host refused a file read or write.**
+    *Problem:* `xbox_NtReadFile` and `xbox_NtWriteFile` turn every host error
+    except the end of a file into `STATUS_UNSUCCESSFUL`. The error itself went
+    only to `XBOX_TRACE`, which is compiled out by default. A closed handle, a
+    refused buffer and a failing disk therefore look the same, in the title and
+    in the log. A failed open already logs its error as a warning.
+    *Evidence:* Brute Force sometimes stops drawing while a level loads, right
+    after such a read. Three logs of it, from 2026-12-11 and 2026-12-30, do not
+    say what the error was
+    ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
+    *Change:*
+    [0063-log-failed-file-io.patch](../patches/xboxrecomp/0063-log-failed-file-io.patch),
+    generic, in `src/kernel/kernel_file.c`. A failed read or write logs one
+    warning with the host error, handle, length, position and size, and on
+    Windows the path the handle names now. The status the title gets, the last
+    error and reads at the end of a file are unchanged. It has no switch: it
+    only adds a line where something already failed, as a failed open does.
+    *Tests:* new `tests/kernel_file_io_log`: a read and a write refused by the
+    handle's access, a read from a closed handle, and reads at the end of a
+    file, which must log nothing. Its eight log checks fail without the change.
+    Eight neighbouring file fixtures still pass. Windows only so far: the POSIX
+    half has not been compiled.
+    *Overlap:* checked 2026-12-30. No title among the 502 pull requests returned
+    (through #521) and no search for "NtReadFile", "STATUS_UNSUCCESSFUL" or
+    "dirty disc" logs this error. Open #465 changes what a failed read
+    completes and open #507 changes the POSIX read and write calls; both touch
+    neighbouring lines.
+    *Before filing:* build and run the fixture on Linux, and rebase on #507 if
+    it merges first. Request explicit user approval before any issue, pull
+    request or comment.
+    *Status:* local framework patch; synthetic validation passes. Not filed.
 
 ### Open upstream work to select or coordinate with
 

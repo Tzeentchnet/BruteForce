@@ -4,19 +4,21 @@ The rendering architecture is in [RENDERING.md](RENDERING.md),
 the performance plan is in [PERFPLAN.md](PERFPLAN.md), measured
 results are in [FINDINGS.md](FINDINGS.md), and framework work is
 tracked in [UPSTREAM.md](UPSTREAM.md). The current framework pin is xboxrecomp
-v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 56 local patches
+v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 57 local patches
 and two selected upstream pull requests: open PR #405 (keyboard rebinding)
 and open PR #406 (mouse-layer fixes, aim-only mode and smoothing, three
 commits). Its reconstructed tree is
-`483fedfc61221c770368126eb9f362ddc4ebfc0c`: the rebase's tree
+`01be0658a16d5f33d2bb93b05fb32dfdf1c82830`: the rebase's tree
 `9575e4dbf5a410d0553bb2a40f35268203062118` plus patches 0053 (CPU clear
 rectangle), 0054 (EEPROM defaults comment), 0055 (controller remapping),
 0056-0058 (mouse aim), 0059 (the presenter's FSR 1), 0060 (a
-DPI-aware framebuffer window), 0061 (null handles in a wait-any) and 0062
-(repeated refreshes keep the shared frame), with
-presenter-capture fixture stubs added to 0052 and 0057. 0059-0062 change
+DPI-aware framebuffer window), 0061 (null handles in a wait-any), 0062
+(repeated refreshes keep the shared frame) and 0063 (the host error behind a
+failed file read or write), with
+presenter-capture fixture stubs added to 0052 and 0057. 0059-0063 change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0062 was
+regeneration. The tree before 0063 was
+`483fedfc61221c770368126eb9f362ddc4ebfc0c`, before 0062
 `72fca06403b68db74f1fe2976728fa10b49b71c6`, and before 0061
 `2a98872c74c3f2754cba08d9ffd571c58b89b5c1`. The tree after each of those patches, the rebase's
 retired and reduced patches and its test counts are in
@@ -676,11 +678,10 @@ changes slightly. Every new option is off by default.
      was limited by the GPU in the menus and never reached the tutorial
      ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)).
      The timed menu script needs a slower or state-driven version there.
-   - Confirm the repeated-refresh fix in gameplay
+   - Have the user review the picture with the repeated-refresh fix
      ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17). The D3D11
-     counters confirm it in the menus and movies, but that run stalled before
-     the tutorial. Remaining: the user reviews the picture, and the counters
-     show almost no CPU frames in play. Review U3 only after this, because the defect hid part of
+     counters confirm the fix in play; Vulkan has not been run in the game with
+     it. Review U3 only with the fix in place, because the defect hid part of
      its effect. Then measure again: timings made before the fix include an
      extra upload and filter pass per repeated refresh.
    - Consider switching the render size during one static scene, so that one
@@ -863,8 +864,9 @@ From the 2026-12-26 review of the open issues:
 - **Tutorial load stall (seen locally 2026-12-11 and 2026-12-30).** A file
   read fails with an unknown Windows error and the game stops drawing
   ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
-  Next: log the Windows error and the handle whenever a guest read fails, a
-  small framework patch, then wait for it to happen again.
+  Patch 0063 now logs the Windows error, handle and file in the launch's
+  `xbox_kernel.log`. Next: read that log when it happens again, in a benchmark
+  or in play.
 - **Tutorial freeze (#11).** Flips stop while interrupts and kernel calls
   continue ([FINDINGS](FINDINGS.md#2026-12-26-crash-when-mission-1s-reinforcements-arrive)).
   Next: a diagnostic that logs each guest thread's state when flips stop for

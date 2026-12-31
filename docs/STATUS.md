@@ -120,13 +120,14 @@ North American executable.
   resolution should gain little speed on a card like that; slower GPUs have
   not been timed in play
   ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)).
-  **Fixed 2026-12-30, confirmed in the menus and movies on D3D11 only:** at any resolution above
+  **Fixed 2026-12-30, confirmed in the game on D3D11:** at any resolution above
   480p, both hardware renderers showed each frame at that resolution for one
   screen refresh, then its 640x480 copy until the next frame. In a synthetic
   test at 30 frames per second on a 143 Hz screen, the scaled picture is now on
-  screen for all refreshes instead of 21% of them. In the game's menus and
-  movies it was on screen for 97% of them; gameplay is not checked, and how
-  visible the defect was has not been reviewed
+  screen for all refreshes instead of 21% of them. In the tutorial at the 4K
+  preset it was on screen for all of the 6,000 refreshes checked. The Vulkan
+  fix is only tested synthetically, and how visible the defect was has not
+  been reviewed
   ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)). With
   Windows display scaling above 100%, the game used not to be DPI-aware: its
   picture was sized to the scaled-down desktop, and Windows stretched it to
@@ -246,7 +247,9 @@ North American executable.
   issue #6 ([FINDINGS](FINDINGS.md#2026-12-26-crash-when-mission-1s-reinforcements-arrive)).
 - Open: the game sometimes stops drawing while the tutorial loads, and it
   had not recovered when the benchmark stopped it minutes later. Benchmark
-  launches showed it on 2026-12-11 and 2026-12-30; the cause is unknown
+  launches showed it on 2026-12-11 and 2026-12-30, and another launch on
+  2026-12-30 did not. The cause is unknown; `xbox_kernel.log` now records the
+  Windows error if it happens again
   ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
 - Reported and still open: a freeze at a tutorial prompt (#11), a black
   screen that Synchronous visibility avoids (#8), heavy depth-of-field blur

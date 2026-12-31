@@ -713,7 +713,7 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     The table of what a lower size saves stays in
     [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
 17. **Repeated refreshes keep the scaled frame (2026-12-30; synthetic, and in
-    the menus of one D3D11 run).** At
+    play on D3D11).** At
     any internal resolution above 480p, both hardware renderers showed each
     frame at that resolution for one refresh and then its 640x480 copy until
     the next flip. Framework patch
@@ -723,9 +723,11 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     [vulkan_present.c](../src/gpu/vulkan_present.c) fixes Vulkan and reuses
     the upscaled picture. The numbers are in
     [FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run).
-    The one retail run with it stalled before gameplay, in the way two runs
-    from before the fix did
+    A retail run at the 4K preset showed no CPU frame in its last 6,000
+    presents, all in the tutorial after the first input. An earlier one
+    stalled while the tutorial loaded, as two runs from before the fix did
     ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
+    Vulkan has not been run in the game with it.
 
 ## C. Game audio
 

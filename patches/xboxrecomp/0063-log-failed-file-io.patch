@@ -1,0 +1,324 @@
+diff --git a/src/kernel/kernel_file.c b/src/kernel/kernel_file.c
+index 7d3fd2b..d50a511 100644
+--- a/src/kernel/kernel_file.c
++++ b/src/kernel/kernel_file.c
+@@ -483,12 +483,41 @@ NTSTATUS __stdcall xbox_NtCreateFile(
+     return STATUS_SUCCESS;
+ }
+ 
++/* A read or write the host refuses is a warning, not a compiled-out trace: the
++ * title gets STATUS_UNSUCCESSFUL for every error, which does not say whether
++ * the handle was closed, the buffer was refused or the disk failed. The path
++ * comes last because a character the C locale lacks ends the line. */
++static void log_io_failed(const char *what, HANDLE h, ULONG length,
++                          const LARGE_INTEGER *offset, DWORD err)
++{
++    WCHAR path[MAX_PATH] = L"";
++    LARGE_INTEGER zero = {0}, pos, size;
++
++    pos.QuadPart = size.QuadPart = -1;
++    if (GetFileType(h) == FILE_TYPE_DISK) {
++        DWORD n = GetFinalPathNameByHandleW(h, path, MAX_PATH, FILE_NAME_NORMALIZED);
++        if (n == 0 || n >= MAX_PATH)
++            path[0] = 0;
++        if (!SetFilePointerEx(h, zero, &pos, FILE_CURRENT))
++            pos.QuadPart = -1;
++        if (!GetFileSizeEx(h, &size))
++            size.QuadPart = -1;
++    }
++    if (offset && offset->QuadPart >= 0)
++        pos = *offset;
++    xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE,
++             "%s FAILED: err=%u handle=%p len=%u at %lld of %lld %S",
++             what, err, h, length, (long long)pos.QuadPart,
++             (long long)size.QuadPart, path[0] ? path : L"(no file)");
++    SetLastError(err);
++}
++
+ NTSTATUS __stdcall xbox_NtReadFile(
+     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
+     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
+     PLARGE_INTEGER ByteOffset)
+ {
+-    DWORD bytes_read = 0;
++    DWORD bytes_read = 0, err;
+     BOOL result;
+     OVERLAPPED ov;
+     (void)ApcRoutine; (void)ApcContext;
+@@ -506,7 +535,8 @@ NTSTATUS __stdcall xbox_NtReadFile(
+         result = ReadFile(FileHandle, Buffer, Length, &bytes_read, NULL);
+     }
+ 
+-    if (result || GetLastError() == ERROR_HANDLE_EOF) {
++    err = result ? ERROR_SUCCESS : GetLastError();
++    if (result || err == ERROR_HANDLE_EOF) {
+         IoStatusBlock->Information = bytes_read;
+         if (bytes_read == 0 && Length > 0) {
+             IoStatusBlock->Status = STATUS_END_OF_FILE;
+@@ -517,8 +547,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
+         return STATUS_SUCCESS;
+     }
+ 
+-    XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p, len=%u) failed err=%u",
+-               FileHandle, Length, GetLastError());
++    log_io_failed("NtReadFile", FileHandle, Length, ByteOffset, err);
+     IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
+     IoStatusBlock->Information = 0;
+     return STATUS_UNSUCCESSFUL;
+@@ -554,8 +583,7 @@ NTSTATUS __stdcall xbox_NtWriteFile(
+         return STATUS_SUCCESS;
+     }
+ 
+-    XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p, len=%u) failed err=%u",
+-               FileHandle, Length, GetLastError());
++    log_io_failed("NtWriteFile", FileHandle, Length, ByteOffset, GetLastError());
+     IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
+     IoStatusBlock->Information = 0;
+     return STATUS_UNSUCCESSFUL;
+@@ -1394,6 +1422,23 @@ NTSTATUS __stdcall xbox_NtCreateFile(
+     return STATUS_SUCCESS;
+ }
+ 
++/* A read or write the host refuses is a warning, not a compiled-out trace: the
++ * title's status does not say what the host's error was. */
++static void log_io_failed(const char *what, HANDLE h, ULONG length, int fd,
++                          const LARGE_INTEGER *offset, int err)
++{
++    struct stat st;
++    long long pos = fd < 0 ? -1 : (long long)lseek(fd, 0, SEEK_CUR);
++    long long size = fd < 0 || fstat(fd, &st) != 0 ? -1 : (long long)st.st_size;
++
++    if (offset && offset->QuadPart >= 0)
++        pos = (long long)offset->QuadPart;
++    xbox_log(XBOX_LOG_WARN, XBOX_LOG_FILE,
++             "%s FAILED: err=%d handle=%p len=%u at %lld of %lld",
++             what, err, h, (unsigned)length, pos, size);
++    errno = err;
++}
++
+ NTSTATUS __stdcall xbox_NtReadFile(
+     HANDLE FileHandle, HANDLE Event, PIO_APC_ROUTINE ApcRoutine, PVOID ApcContext,
+     PXBOX_IO_STATUS_BLOCK IoStatusBlock, PVOID Buffer, ULONG Length,
+@@ -1415,7 +1460,7 @@ NTSTATUS __stdcall xbox_NtReadFile(
+ 
+     ssize_t n = read(fd, Buffer, Length);
+     if (n < 0) {
+-        XBOX_TRACE(XBOX_LOG_FILE, "NtReadFile(handle=%p) errno=%d", FileHandle, errno);
++        log_io_failed("NtReadFile", FileHandle, Length, fd, ByteOffset, errno);
+         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
+         IoStatusBlock->Information = 0;
+         return STATUS_UNSUCCESSFUL;
+@@ -1452,7 +1497,7 @@ NTSTATUS __stdcall xbox_NtWriteFile(
+ 
+     ssize_t n = write(fd, Buffer, Length);
+     if (n < 0) {
+-        XBOX_TRACE(XBOX_LOG_FILE, "NtWriteFile(handle=%p) errno=%d", FileHandle, errno);
++        log_io_failed("NtWriteFile", FileHandle, Length, fd, ByteOffset, errno);
+         IoStatusBlock->Status = STATUS_UNSUCCESSFUL;
+         IoStatusBlock->Information = 0;
+         return STATUS_UNSUCCESSFUL;
+diff --git a/tests/kernel_file_io_log/CMakeLists.txt b/tests/kernel_file_io_log/CMakeLists.txt
+new file mode 100644
+index 0000000..df51f4d
+--- /dev/null
++++ b/tests/kernel_file_io_log/CMakeLists.txt
+@@ -0,0 +1,11 @@
++cmake_minimum_required(VERSION 3.20)
++project(kernel_file_io_log_test C)
++# Cross-platform: the xbox_Nt* file functions called directly, so it covers
++# the Win32 backend on Windows/Proton and the POSIX one elsewhere.
++set(CMAKE_C_STANDARD 11)
++add_subdirectory(../.. runtime)
++add_executable(kernel_file_io_log_test test_main.c)
++target_include_directories(kernel_file_io_log_test PRIVATE ../../src/kernel)
++target_link_libraries(kernel_file_io_log_test PRIVATE xboxrecomp)
++enable_testing()
++add_test(NAME kernel_file_io_log_test COMMAND kernel_file_io_log_test)
+diff --git a/tests/kernel_file_io_log/test_main.c b/tests/kernel_file_io_log/test_main.c
+new file mode 100644
+index 0000000..36b2e65
+--- /dev/null
++++ b/tests/kernel_file_io_log/test_main.c
+@@ -0,0 +1,182 @@
++/*
++ * A read or write the host refuses says why in the log.
++ *
++ * The title gets one status for every host error, so a closed handle, a
++ * refused buffer and a failing disk look alike. Each failure writes one line
++ * at the default log level with the host's error, the handle, the length, the
++ * position and, where the handle still names one, the file. Reading at the
++ * end of a file is normal and writes nothing.
++ *
++ * Cross-platform: it calls the xbox_Nt* file functions directly, which are the
++ * Win32 backend on Windows and the POSIX one elsewhere.
++ */
++#include "kernel.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#if !defined(_WIN32)
++#include <unistd.h>
++#include <sys/stat.h>
++#endif
++
++/* Provided by the generated title; nothing here calls a guest function. */
++typedef void (*recomp_func_t)(void);
++recomp_func_t recomp_lookup(uint32_t xbox_va);
++recomp_func_t recomp_lookup(uint32_t xbox_va) { (void)xbox_va; return NULL; }
++recomp_func_t recomp_lookup_manual(uint32_t xbox_va);
++recomp_func_t recomp_lookup_manual(uint32_t xbox_va) { (void)xbox_va; return NULL; }
++
++#define READ_ONLY  0x80100000u  /* GENERIC_READ  | SYNCHRONIZE */
++#define WRITE_ONLY 0x40100000u  /* GENERIC_WRITE | SYNCHRONIZE */
++
++static int failures;
++
++static void check(int ok, const char *what)
++{
++    printf("  %-62s %s\n", what, ok ? "PASS" : "FAIL");
++    if (!ok) failures++;
++}
++
++static HANDLE open_file(const char *path, ULONG access, ULONG disposition)
++{
++    XBOX_ANSI_STRING name;
++    XBOX_OBJECT_ATTRIBUTES oa;
++    XBOX_IO_STATUS_BLOCK ios;
++    HANDLE h = NULL;
++    name.Length = (USHORT)strlen(path);
++    name.MaximumLength = (USHORT)(name.Length + 1);
++    name.Buffer = (PCHAR)path;
++    oa.RootDirectory = NULL;
++    oa.ObjectName = &name;
++    oa.Attributes = 0x40;
++    if (xbox_NtCreateFile(&h, access, &oa, &ios, NULL, 0x80, 0x7 /* share all */,
++                          disposition, 0x60) != STATUS_SUCCESS)
++        return NULL;
++    return h;
++}
++
++static NTSTATUS read_at(HANDLE h, void *buf, ULONG len, LONGLONG at)
++{
++    XBOX_IO_STATUS_BLOCK ios;
++    LARGE_INTEGER off;
++    off.QuadPart = at;
++    return xbox_NtReadFile(h, NULL, NULL, NULL, &ios, buf, len, at < 0 ? NULL : &off);
++}
++
++static NTSTATUS write_next(HANDLE h, const void *buf, ULONG len)
++{
++    XBOX_IO_STATUS_BLOCK ios;
++    return xbox_NtWriteFile(h, NULL, NULL, NULL, &ios, (PVOID)buf, len, NULL);
++}
++
++/* Copy the nth line that contains `needle` to `line`; return how many do. */
++static int find_lines(const char *log, const char *needle, int nth, char *line, size_t cap)
++{
++    int n = 0;
++    line[0] = 0;
++    while (*log) {
++        size_t len = strcspn(log, "\n"), keep;
++        char text[1024];
++        keep = len < sizeof text ? len : sizeof text - 1;
++        memcpy(text, log, keep);
++        text[keep] = 0;
++        if (strstr(text, needle) && n++ == nth)
++            snprintf(line, cap, "%s", text);
++        log += len + (log[len] == '\n');
++    }
++    return n;
++}
++
++int main(void)
++{
++    const char *logpath = "io_log_test.stderr";
++    char root[512], cache[600], log[8192], line[1024], buf[16];
++    size_t got;
++    FILE *f;
++    HANDLE h;
++    int reads = 1;
++
++#if defined(_WIN32)
++    {
++        char tmp[MAX_PATH];
++        GetTempPathA(MAX_PATH, tmp);
++        snprintf(root, sizeof root, "%siolog-%lu", tmp, (unsigned long)GetCurrentProcessId());
++        if (!CreateDirectoryA(root, NULL)) return 2;
++        snprintf(cache, sizeof cache, "%s\\Cache", root);
++        CreateDirectoryA(cache, NULL);
++    }
++#else
++    {
++        char tmpl[] = "/tmp/iologXXXXXX";
++        if (!mkdtemp(tmpl)) return 2;
++        snprintf(root, sizeof root, "%s", tmpl);
++        snprintf(cache, sizeof cache, "%s/Cache", root);
++        mkdir(cache, 0755);
++    }
++#endif
++    xbox_path_init(root, root);
++
++    /* The log goes to stderr; read it back from a file. */
++    if (!freopen(logpath, "w", stderr)) return 2;
++
++    /* A file read to its end is not a failure. */
++    h = open_file("z:\\whole.dat", WRITE_ONLY, XBOX_FILE_CREATE);
++    check(h && write_next(h, "data", 4) == STATUS_SUCCESS, "a write that succeeds");
++    xbox_NtClose(h);
++    h = open_file("z:\\whole.dat", READ_ONLY, XBOX_FILE_OPEN);
++    check(h && read_at(h, buf, 16, -1) == STATUS_SUCCESS, "a short read succeeds");
++    check(read_at(h, buf, 16, -1) == STATUS_END_OF_FILE, "the next read is at the end of the file");
++    check(read_at(h, buf, 16, 4) == STATUS_END_OF_FILE, "so is one with an offset");
++
++    /* The access the handle was opened with refuses these. */
++    check(write_next(h, "more", 4) == STATUS_UNSUCCESSFUL, "a write to a read-only handle fails");
++    xbox_NtClose(h);
++    h = open_file("z:\\refused.dat", WRITE_ONLY, XBOX_FILE_CREATE);
++    check(h && write_next(h, "abc", 3) == STATUS_SUCCESS, "a second file is written");
++    check(read_at(h, buf, 9, 1) == STATUS_UNSUCCESSFUL, "a read from a write-only handle fails");
++    xbox_NtClose(h);
++
++#if defined(_WIN32)
++    /* What a reader sees when another thread closes the file under it. */
++    check(read_at(h, buf, 7, -1) == STATUS_UNSUCCESSFUL, "a read from a closed handle fails");
++    check(GetLastError() == ERROR_INVALID_HANDLE, "logging keeps the last error");
++    reads = 2;
++#endif
++
++    fflush(stderr);
++    f = fopen(logpath, "r");
++    got = f ? fread(log, 1, sizeof log - 1, f) : 0;
++    log[got] = 0;
++    if (f) fclose(f);
++
++    check(find_lines(log, "NtWriteFile FAILED", 0, line, sizeof line) == 1, "one line for the failed write");
++    check(strstr(line, " len=4 at 4 of 4") != NULL, "it has the length, position and size");
++#if defined(_WIN32)
++    check(strstr(line, "err=5 ") && strstr(line, "whole.dat"), "it has the error and the file");
++#endif
++    check(find_lines(log, "NtReadFile FAILED", 0, line, sizeof line) == reads, "one line for each failed read, none for an end");
++    check(strstr(line, " len=9 at 1 of 3") != NULL, "it has the length, the offset asked for and the size");
++#if defined(_WIN32)
++    check(strstr(line, "err=5 ") && strstr(line, "refused.dat"), "it has the error and the file");
++    find_lines(log, "NtReadFile FAILED", 1, line, sizeof line);
++    check(strstr(line, "err=6 ") && strstr(line, " len=7 at -1 of -1"), "the closed handle's line has its error");
++    {
++        char want[40];
++        snprintf(want, sizeof want, "handle=%p", h);
++        check(strstr(line, want) != NULL, "and the handle's value");
++    }
++#endif
++
++    {
++        char cmd[700];
++#if defined(_WIN32)
++        snprintf(cmd, sizeof cmd, "cmd /c rmdir /s /q \"%s\"", root);
++#else
++        snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
++#endif
++        (void)system(cmd);
++    }
++    printf("%d failure(s)\n", failures);
++    return failures ? 1 : 0;
++}

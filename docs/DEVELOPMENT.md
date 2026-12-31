@@ -293,6 +293,12 @@ slot: with the option off it must fail and exit, with it on it must survive,
 be woken through its wake slot and see the job. The default case takes
 about 2 seconds because it waits out the worker that never wakes.
 
+`kernel_file_io_log` (patch 0063) checks that a file read or write the host
+refuses logs one line with the host error, handle, length, position, size and
+file, and that reading at the end of a file logs nothing. In the game these
+lines are in `xbox_kernel.log`, which each launch writes in its own folder
+under `analysis\runs\<generation>\boots`.
+
 For the v0.19 framework rebase, these focused groups cover the fixtures v0.19
 added or changed, and those the rebase touched:
 - method runs, ring wrap and segment control flow (#365, #368, #369);
@@ -480,6 +486,7 @@ $fixtures = @(
   "kernel_eeprom_settings",
   "kernel_zero_delay",
   "kernel_wait_null",
+  "kernel_file_io_log",
   "kernel_events",
   "kernel_symlink_query",
   "apu_mmio_detach",

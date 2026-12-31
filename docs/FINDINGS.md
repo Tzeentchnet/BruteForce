@@ -624,11 +624,11 @@ the time. The largest parts:
 
 ### 2026-12-30 The renderer thread: uncached readback and copied textures
 
-**The Vulkan renderer spent most of its thread on copying memory. Fixed: the
-first scenes of the tutorial ran 1.7 to 2.4 times as fast on the integrated
-Radeon. That launch then locked up, for another reason
-([below](#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)),
-so the still view and scripted play have not been measured.**
+**The Vulkan renderer spent most of its thread on copying memory. Fixed: on the
+integrated Radeon, scripted play went from 76 to 146 flips per second and the still
+view from 42 to 99.** The first launch with the fix locked up early, for another
+reason ([below](#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)).
+A second one, with that fixed too, was complete.
 
 **Causes (observed, profile above).**
 
@@ -659,10 +659,23 @@ seven, two runs each:
 | One 640x480 readback, before | 2.46 to 2.66 ms | 3.13 to 3.27 ms |
 | The same, after | 0.26 to 0.27 ms | 0.51 to 0.56 ms |
 
-**In the game (observed, one launch each).** Vulkan on the Radeon, 12 raster
-threads, 960x720 window, with sound, generation `20261230-230818-9602b677`,
-executables `24eeb37b6dea` and `f13ad51366c5`. Other programs used 1 to 3.5 cores
-in both. The same introduction scenes, found by their draw counts:
+**In the game (observed, one complete launch each).** Vulkan on the Radeon, 12
+raster threads, 960x720 window, with sound, generation
+`20261230-230818-9602b677`, executables `24eeb37b6dea` before and `7fb7bb00ed4a`
+(commit `8de8858`) after. Other programs used 1 to 3.5 cores in both.
+
+| | Before | After |
+|---|---|---|
+| Scripted play, flips per second | 76.1 | 145.7 |
+| Scripted play, median and 99th percentile | 12.5 and 20.2 ms | 6.8 and 9.8 ms |
+| Scripted play, GPU per flip | 6.2 ms | 4.7 ms |
+| Still view, flips per second | 42.3 | 99.2 |
+| Still view, median and 99th percentile | 23.4 and 29.2 ms | 10.1 and 11.0 ms |
+| Still view, GPU per flip | 9.3 ms | 6.9 ms |
+
+The introduction scenes, found by their draw counts. "After" is the launch that
+locked up later (`f13ad51366c5`); the complete one gave 108.5, 134.3, 211.9 and
+220.1:
 
 | Seconds after the world appears | Draws | Flips per second, before | After | GPU per flip, before | After |
 |---|---|---|---|---|---|
@@ -673,33 +686,42 @@ in both. The same introduction scenes, found by their draw counts:
 
 - These are flips. Every flip changed the picture, but no labels were reviewed, so
   they are not a count of distinct world frames.
-- The "before" launch was complete: 76.1 flips per second in scripted play and a
-  23.4 ms median in the still view. There is no "after" for either.
+- The renderer thread was busy 68% of the time in scripted play, before 90%. It
+  waited for the GPU for most of the rest (inferred from the system call), and the
+  GPU was busy 69% of the time. On this GPU the two are now close.
+- One flip in play took 72 ms and two more over 25 ms; before, the longest took 29.
+  No shader was made then. Not explained.
+- The still picture looks right next to the one from before. The two show slightly
+  different moments, so they were not compared pixel by pixel.
 - One launch each is not the three alternating runs that the plan asks for.
 
 ### 2026-12-31 A D3D11 launch: two needless calls per draw
 
-**D3D11 on the RTX 5070 ran scripted play at 115 flips per second. A third of the
-renderer thread went to two calls that the renderer did not need. Both are fixed;
-the game has not been run with the fixes.**
+**A third of the D3D11 renderer thread went to two calls that it did not need.
+Fixed: on the RTX 5070, scripted play went from 115 to 156 flips per second and the
+still view from 52 to 89.**
 
-**The launch (observed, one, complete).** Same generation and settings as above,
-executable `074c1e038e20` with the changes above and framework patch 0065, and
-the sampling profiler. There is no earlier launch with these settings to compare.
+**The launches (observed, one each, both complete).** Same generation and settings
+as above, with the sampling profiler. Executable `074c1e038e20` had the changes
+above and framework patch 0065; `7fb7bb00ed4a` also has the two fixes here.
 
-| | Scripted play | Still view |
+| | Before | After |
 |---|---|---|
-| Flips per second | 115.3 | 51.7 |
-| Median and 99th percentile | 8.4 and 17.3 ms | 19.6 and 25.0 ms |
-| GPU time per flip | 1.8 ms | 4.2 ms |
+| Scripted play, flips per second | 115.3 | 156.2 |
+| Scripted play, median and 99th percentile | 8.4 and 17.3 ms | 5.8 and 13.6 ms |
+| Scripted play, GPU per flip | 1.8 ms | 1.8 ms |
+| Still view, flips per second | 51.7 | 88.9 |
+| Still view, median and 99th percentile | 19.6 and 25.0 ms | 10.6 and 17.3 ms |
+| Still view, GPU per flip | 4.2 ms | 4.0 ms |
 
-- These are flips, as above. The longest took 50 ms.
-- The renderer thread was busy 90% of the time, and the game thread spent 66% of
-  its time waiting for it. The renderer thread is still the limit.
-- Another program used the GPU for part of the introduction, and had ended before
-  the measured parts.
+- These are flips, as above. The longest in play took 50 ms before and 20 after.
+- The renderer thread is still the limit: it was busy 90% of the time before and 88%
+  after, and the game thread waited for it 66% of the time in both.
+- In the first launch another program used the GPU for part of the introduction. It
+  had ended before the measured parts.
+- One launch each is not the three alternating runs that the plan asks for.
 
-**What the renderer thread did (16,533 samples).**
+**What the renderer thread did before the fixes (16,533 samples).**
 
 | Share | Work | |
 |---|---|---|
@@ -727,6 +749,10 @@ the sampling profiler. There is no earlier launch with these settings to compare
   times per flip, at about 0.12 ms each on this PC. That is about 1.2 ms of the
   8.7 ms per flip here. Every launch with GPU timing has this cost, so
   comparisons between them hold, but the game runs faster without it.
+- **What is left (second launch, 16,972 samples).** GPU timing is now the largest
+  part, 16.3%. Comparing textures in place takes 10.3%, other comparisons and copies
+  9.0%, and checked copies 5.5%. The device question still takes 7.9%, probably
+  where the thread waits for the GPU and asks each time it looks (inferred).
 
 ### 2026-12-30 A lockup in play: the pushbuffer walk could lose a wake-up
 
@@ -780,8 +806,8 @@ between looking at the fence and changing the commands.
 - A launch makes about 600 to 900 such waits, so a rare stop fits.
 
 **The fix.** Framework patch 0065 writes `DMA_GET` before every command in the
-staged walk. The D3D11 launch above ran to its end with it, but so did most
-launches without it. The optional segment queue (`RECOMP_NV2A_SEGMENTS=1`) still
+staged walk. Three launches ran to their end with it, two with D3D11 and one with
+Vulkan on the Radeon, but so did most launches without it. The optional segment queue (`RECOMP_NV2A_SEGMENTS=1`) still
 writes the register late.
 
 **What would prove it.** At the next stop, read the fence's time, the GPU's

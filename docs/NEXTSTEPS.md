@@ -696,17 +696,13 @@ changes slightly. Every new option is off by default.
      ([COMPLETED](COMPLETED.md#b-internal-upscaling) items 20 to 22). The renderer
      thread is still the limit
      ([profile](FINDINGS.md#2026-12-31-a-d3d11-launch-two-needless-calls-per-draw)).
-     In this order:
-     1. Run the Radeon once more with Vulkan. The launch with the faster renderer
-        thread locked up before the still view and scripted play, so neither has
-        an "after" ([FINDINGS](FINDINGS.md#2026-12-30-the-renderer-thread-uncached-readback-and-copied-textures)).
-     2. Run D3D11 once more, to measure its two fixes against the launch of
-        2026-12-31.
-     3. Then make the benchmark's GPU timing cheaper, for example by asking ten
-        times per second instead of on every flip. It takes about 1.2 ms per flip
-        on the RTX 5070. Not before steps 1 and 2, which compare with launches
-        that had this cost.
-     4. On D3D11, compare the finished picture in place during the write-back, as
+     Scripted play now runs at 146 flips per second with Vulkan on the Radeon and at
+     156 with D3D11 on the RTX 5070, in one launch each. In this order:
+     1. Make the benchmark's GPU timing cheaper, for example by asking ten times per
+        second instead of on every flip. It is now the largest part of the D3D11
+        renderer thread, about 1 ms per flip. Later launches will then not compare
+        directly with the ones up to here.
+     2. On D3D11, compare the finished picture in place during the write-back, as
         Vulkan does for surfaces. It is copied twice per flip now.
      Alternating runs, as the plan asks for, need the user's approval for more
      launches.

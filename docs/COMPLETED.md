@@ -789,11 +789,11 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     - *Remaining:* alternating runs, and a measurement with D3D11.
 
 21. **The Vulkan renderer thread copies much less memory (2026-12-30; synthetic,
-    and part of one launch on AMD).** Readback memory is cached. Textures and
+    and one launch each way on AMD).** Readback memory is cached. Textures and
     surfaces are compared where they lie, and only copied when something differs.
     An allocation is looked up again only after one has changed (framework patch
-    0064). In the first scenes of the tutorial, the Radeon went from 45 to 110 and
-    from 120 to 222 flips per second
+    0064). On the integrated Radeon, scripted play went from 76.1 to 145.7 flips per
+    second and the still view from 42.3 to 99.2
     ([FINDINGS](FINDINGS.md#2026-12-30-the-renderer-thread-uncached-readback-and-copied-textures)).
     - *Synthetic:* the texture check takes 1.2 to 1.5 microseconds instead of 9, and
       a readback 0.3 to 0.6 ms instead of 2.5 to 3.3. The new
@@ -802,19 +802,21 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
       Vulkan fixture passes on NVIDIA and AMD with validation.
     - *D3D11* uses the same check for textures.
     - *Reference kept:* `RECOMP_GPU_COMPARE_IN_PLACE=0`.
-    - *Remaining:* the still view and scripted play. That launch locked up before
-      them, for a reason of its own (section D).
+    - *Remaining:* alternating runs. The first launch with it locked up, for a
+      reason of its own (section D).
 
-22. **D3D11 no longer makes two needless calls per draw (2026-12-31; synthetic
-    only).** It asked Windows whether the device was lost about 23 times per
+22. **D3D11 no longer makes two needless calls per draw (2026-12-31; synthetic, and
+    one launch each way on NVIDIA).** It asked Windows whether the device was lost about 23 times per
     counted draw, and looked up an environment variable for every draw with a
-    vertex program. Together that was a third of its renderer thread
+    vertex program. Together that was a third of its renderer thread. On the RTX 5070,
+    scripted play went from 115.3 to 156.2 flips per second and the still view from
+    51.7 to 88.9
     ([FINDINGS](FINDINGS.md#2026-12-31-a-d3d11-launch-two-needless-calls-per-draw)).
     - *Synthetic:* on an RTX 5070 a draw takes 2.3 microseconds instead of 4.6, and
       a counted draw with its report 3.2 instead of 7.4. New tests count the
       questions, and show that a lost device writes no report and stops within
       one batch of 128 operations.
-    - *Remaining:* a launch of the game with the fix.
+    - *Remaining:* alternating runs.
 
 ## C. Game audio
 

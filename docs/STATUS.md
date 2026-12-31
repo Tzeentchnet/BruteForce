@@ -56,12 +56,12 @@ North American executable.
   (texture decode, depth and stencil aliases) now stop Vulkan startup with
   a readable reason instead of being ignored. Vulkan now implements 8x
   anisotropic filtering with mipmaps, checked in synthetic tests on NVIDIA
-  and AMD but not yet in a retail run. Vulkan
+  and AMD and used in the reviewed sessions below. Vulkan
   presentation now draws FSR 1, Catmull-Rom and box scaling by the same
   rules as D3D11, matching it within 2/255 in synthetic tests on NVIDIA and
   AMD. Two older presentation synchronization defects were fixed in that
-  work; one left black blocks on the AMD iGPU. None of this has been
-  reviewed in play yet. Both launchers now offer Vulkan as an experimental
+  work; one left black blocks on the AMD iGPU. The user has reviewed box and FSR 1 in
+  play, on the RTX 5070 only, but not Catmull-Rom. Both launchers now offer Vulkan as an experimental
   renderer with native presentation, disable the options it does not use
   with the reason shown, and report a failed Vulkan start with its stage
   and reason (exit code 122 from `--play`). This is covered by launcher
@@ -71,8 +71,14 @@ North American executable.
   game. That is fixed: a second session of five minutes zoomed, went to
   fullscreen and back, restarted from the menu and quit normally, without errors, and
   the user saw no visual issues ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
+  A third session enlarged a 1280x960 picture with FSR 1 and resized the window, also without
+  errors, and the user found the picture, the sound and the resizing fine. The logs showed
+  that now and then a single frame appeared in 640x480. That is fixed and tested, but the
+  fix has not run in the game yet
+  ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)).
   **Vulkan is still marked experimental.** What is left before that
-  can go is a reviewed window resize and enlarged picture, a comparison of matched frames
+  can go is a look at the default Smooth filter on an enlarged picture, a start from each
+  launcher's window, a comparison of matched frames
   with Direct3D 11 and the CPU renderer, and a speed comparison, where Vulkan must come
   within 10% of Direct3D 11 (user decision, 2026-12-31). Direct3D 11 remains the default.
 - A Vulkan-first default with D3D12 startup fallback remains the gated design

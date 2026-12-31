@@ -2758,6 +2758,11 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     fatal. Pinned frames, PVIDEO and presenter-source capture require the CPU
     route. Provider errors fail closed rather than silently selecting GDI or
     D3D11; no registered provider leaves existing behavior unchanged. The
+    window copies the published frame and its ID before it calls the provider, so a
+    provider with a bounded queue may by then have reused that frame's image for a
+    later one (2026-12-31, seen as single CPU frames in two retail runs). The project's
+    provider shows the newest published image instead, using the ID of the next flip.
+    The contract should say that a provider may do this. The
     actual Vulkan image/synchronization descriptor stays downstream and out
     of the executor contract.
     Vulkan's eight fence-backed command slots, 128-operation batches,

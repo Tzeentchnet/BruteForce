@@ -5501,7 +5501,7 @@ static int vulkan_readback_internal(uint32_t color_va, int publish_source,
         else
             present_source = bruteforce_vulkan_present_begin_source(
                 surface->pw, surface->ph,
-                xbox_FramebufferWindowNextFrameId());
+                bruteforce_vulkan_present_next_frame_id());
     }
     if (!surface->gpu_dirty && !store) {
         if (present_source) {

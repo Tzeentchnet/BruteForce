@@ -1409,10 +1409,8 @@ for live backend switching is outside this workstream.
    enter/restore, fail-stop surface loss and test-only final-image readback.
    A native retail run reached visible Basic Controls. See
    [COMPLETED](COMPLETED.md#f-vulkan-default-renderer-migration). Open:
-   - physical fullscreen review, physical compositor scanout and real device
-     loss;
-   - physical movie review, folded into a later required audio-on run (the
-     benchmark rejects audio-off movie readiness);
+   - physical compositor scanout and real device loss. The user reviewed the movies with
+     sound on, and fullscreen, on 2026-12-31 (F-V2);
    - do not require D3D11 keyed-mutex interop, and do not start the deferred
      M5 comparison campaign;
    - coordinate any upstream proposal with the unanswered presentation part
@@ -1428,16 +1426,14 @@ for live backend switching is outside this workstream.
      the generic color-DMA/lifetime gap; do not change the conservative
      GPU-wins policy. In the 2026-11-23 native runs it grows by about one
      per flip once movement starts, with or without resizes.
-   - Attribute the movement-phase rise in WSI CPU presentations with no
-     exact native source (from about one third to over half), seen in every
-     native run with or without resizes. Use the bounded counters, not
-     continuous capture.
-   - Confirm that native mode follows physical pixels on scaled displays.
-     Patch 0060 (2026-12-12) makes the framebuffer window per-monitor DPI
-     aware, and D3D11 then gave a true 2x at 150% (see B6). The Vulkan
-     provider runs on that window's thread but has not been rerun since
-     (UPSTREAM items 51 and 63); verify it in the first F-V2 run rather than
-     scheduling a separate one.
+   - *Attributed 2026-12-31:* the movement-phase rise in WSI CPU presentations with no
+     exact native source. It is gone since repeated refreshes keep their picture, and the
+     single frames that were left had lost their picture to a later one, which is fixed
+     ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)). A session in the
+     game is to confirm it.
+   - *Confirmed 2026-12-31:* native mode follows physical pixels on scaled displays.
+     At 150% the window and Vulkan's swap chain both had 960x720 pixels
+     ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)).
    - Compare a scaled Vulkan capture with a same-scale D3D11 capture at a
      reviewed matched state. The scale-2 run has a reviewed hold capture but
      no D3D11 scale-2 counterpart.
@@ -1522,7 +1518,7 @@ Steps, in order:
    past the stale loader entry. See
    [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice).
 2. **F-V2: Make native presentation the Vulkan default.** *Code done 2026-12-31,
-   gate open:* `RECOMP_VULKAN_PRESENT` is on unless set to `0`, and the
+   one review left:* `RECOMP_VULKAN_PRESENT` is on unless set to `0`, and the
    cross-vendor fixtures pass with validation
    ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 5).
    The run reviewed by the operator was started on 2026-12-31 and ended early.
@@ -1530,12 +1526,13 @@ Steps, in order:
    zooming closed the game. That stop is fixed and tested
    ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 6).
    A second run the same day lasted five minutes with no errors and covered zooming,
-   fullscreen and a restart from the menu; the user saw no visual issues. Not
-   covered yet: a resize, and FSR 1 on an enlarged picture, which needs a
-   resolution below the window's. Close F6's open
-   physical fullscreen and audio-on movie review, the F7 DPI check under
-   patch 0060, and the movement-phase rise in no-exact-source CPU
-   presentations, using bounded counters. Mandatory readback, PFB, semaphore and flip
+   fullscreen and a restart from the menu; the user saw no visual issues. A third
+   ran for 221 seconds without errors, with FSR 1 enlarging 1280x960 to 1920x1440 and the
+   window resized by dragging, at 150% display scaling; the user found the picture, the sound and
+   the resizing fine. It also led to the fix of single 640x480 frames
+   ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 7).
+   *Left:* the user's look at Smooth (Catmull-Rom), the default, on an enlarged picture. The
+   next session can show it, and confirm that fix. Mandatory readback, PFB, semaphore and flip
    ordering are unchanged. *Gate:* cross-vendor WSI fixtures pass with
    validation; one audio-on retail run, reviewed by the operator, covers
    movies, menus, Basic Controls, fullscreen and a resize on a 150% display.
@@ -1546,15 +1543,13 @@ Steps, in order:
       Vulkan presenter, matching D3D11 within 2/255 on NVIDIA and AMD,
       plus two fixed presenter synchronization defects. See
       [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice).
-      Still open: retail review of the presenter's filters, folded into
-      F-V2's operator-reviewed run, because scaled native frames are now
-      drawn with Catmull-Rom or box, where they were drawn linear.
+      The user reviewed box (4.5x, larger than the window) and FSR 1 (Quality) in
+      the game on 2026-12-31 and found both fine. Catmull-Rom is still open (F-V2).
    2. *Done 2026-12-14 (synthetic).* Anisotropic filtering behind
       `RECOMP_GPU_ANISO`, with `samplerAnisotropy` required at startup
       only when the option is active. See
       [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice).
-      Still open: the retail look, folded into F-V2's operator-reviewed
-      run alongside the presenter filters.
+      The sessions of 2026-12-31 used 8x, and the user saw no visual issues.
    3. *Closed 2026-12-31 as not needed.* The driver already keeps the pipelines
       on disk, so a persistent `VkPipelineCache` would not shorten the first
       launch, the only slow one. See

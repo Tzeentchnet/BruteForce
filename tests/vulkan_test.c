@@ -1334,6 +1334,46 @@ static int run_repeated_present_test(void)
     for (i = 0; i < 2; ++i)
         CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id + 1) >= 0 &&
               shows_color(cpu_color), "a newer CPU frame wins");
+
+    /*
+     * The window copied frame `base`, and the renderer went on: base + 1 is
+     * published and base + 2, still waiting for its flip, took base's source.
+     */
+    {
+        const uint64_t base = frame_id + 10;
+        const uint32_t pictures[4] = { 0xFF102030, 0xFF405060, 0xFF708090, 0xFFA0B0C0 };
+
+        for (i = 0; i < 4; ++i) {
+            bruteforce_vulkan_present_test_next_frame(base - 1 + i);
+            bruteforce_vulkan_test_clear(&surface, &state, 0xF0, pictures[i], 0);
+            CHECK(bruteforce_vulkan_test_flip_readback(color_va), "publish a run of frames");
+            if (!i)
+                CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, base - 1) >= 0 &&
+                      shows_color(pictures[0]), "show the frame before the run");
+        }
+        CHECK(bruteforce_vulkan_present_test_advanced() == 0, "nothing was dropped so far");
+        CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, base) >= 0 &&
+              shows_color(pictures[2]),
+              "a dropped frame gives way to the newest published one");
+        CHECK(bruteforce_vulkan_present_test_advanced() == 1, "count the dropped frame");
+        CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, base + 1) >= 0 &&
+              shows_color(pictures[2]), "the later frame stays for its own number");
+        bruteforce_vulkan_present_test_next_frame(base + 3);
+        CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, base + 2) >= 0 &&
+              shows_color(pictures[3]), "the last frame shows after its flip");
+
+        /* base + 3 never had a picture from the renderer, as a movie's frame. */
+        bruteforce_vulkan_present_test_next_frame(base + 4);
+        bruteforce_vulkan_test_clear(&surface, &state, 0xF0, first, 0);
+        CHECK(bruteforce_vulkan_test_flip_readback(color_va), "publish the frame after it");
+        bruteforce_vulkan_present_test_next_frame(base + 5);
+        CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, base + 3) >= 0 &&
+              shows_color(cpu_color), "a CPU frame is not passed over");
+        CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, base + 4) >= 0 &&
+              shows_color(first), "the next frame is still there");
+        CHECK(bruteforce_vulkan_present_test_advanced() == 1, "only one frame was dropped");
+        bruteforce_vulkan_present_test_next_frame(0);
+    }
     CHECK(bruteforce_vulkan_test_validation_errors() == 0,
           "repeated presents reported no validation errors");
     bruteforce_vulkan_present_test_force_scaled(0);

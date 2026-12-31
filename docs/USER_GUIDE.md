@@ -672,7 +672,8 @@ outside 0 to 2 stops Vulkan startup, where Direct3D 11's presenter logs it
 and uses 0.2. With `RECOMP_VULKAN_PRESENT=0`, frames reach the window
 through the framework's presenter, where `RECOMP_PRESENT_FILTER` applies
 and `RECOMP_GPU_UPSCALE` does not. This is synthetic-tested on NVIDIA and
-AMD but has not yet been reviewed in play.
+AMD. In play, FSR 1 and the reduction of a larger picture have been reviewed on an
+RTX 5070; Catmull-Rom has not.
 
 The current Vulkan milestone supports base clears/draws, CPU-transformed
 extended batches, and gathered-input GPU execution of eligible NV2A vertex
@@ -718,7 +719,8 @@ the retail `0x80000000` range also overlaps staged pushbuffer traffic, and the
 executor does not yet resolve the programmed color-DMA object base.
 
 Every 300 successful native presentations, `[GPU-Vulkan-WSI]` reports native
-frames (and how many of those repeat the frame on screen), forced CPU frames, CPU frames with no exact source, and coalesced,
+frames (how many of those repeat the frame on screen, and how many stand in for a frame
+whose picture was reused), forced CPU frames, CPU frames with no exact source, and coalesced,
 forced or stale source drops. The normal 300-flip `[GPU-Vulkan]` line also
 reports how many native sources were suppressed because clean guest pixels
 were pending upload. Use these bounded counters rather than continuous

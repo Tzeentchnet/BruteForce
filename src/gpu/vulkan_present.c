@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "video/gpu_present.h"
 #include "video/present_provider.h"
 #include "render_scale.h"
 #include "vulkan_present.h"
@@ -225,6 +226,9 @@ typedef struct VulkanPresentState {
     uint64_t coalesced_sources;
     uint64_t forced_sources;
     uint64_t stale_sources;
+    /* The newest frame whose unshown source made room for a later one. */
+    uint64_t last_coalesced_id;
+    uint64_t advanced_frames;
     uint64_t last_frame_id;
     uint64_t swapchain_generations;
     int registered;
@@ -237,6 +241,7 @@ typedef struct VulkanPresentState {
 #ifdef BRUTEFORCE_VULKAN_TESTING
     int test_force_scaled;
     uint64_t test_filter_passes;
+    uint64_t test_next_frame_id;
 #endif
 } VulkanPresentState;
 
@@ -1035,6 +1040,15 @@ static int source_busy(void)
     return 0;
 }
 
+uint64_t bruteforce_vulkan_present_next_frame_id(void)
+{
+#ifdef BRUTEFORCE_VULKAN_TESTING
+    if (s_present.test_next_frame_id)
+        return s_present.test_next_frame_id;
+#endif
+    return xbox_FramebufferWindowNextFrameId();
+}
+
 BruteforceVulkanPresentSource *bruteforce_vulkan_present_begin_source(
     uint32_t width, uint32_t height, uint64_t frame_id)
 {
@@ -1060,6 +1074,8 @@ BruteforceVulkanPresentSource *bruteforce_vulkan_present_begin_source(
             if (source) {
                 s_present.dropped_sources++;
                 s_present.coalesced_sources++;
+                if (s_present.last_coalesced_id < source->frame_id)
+                    s_present.last_coalesced_id = source->frame_id;
             }
         }
         if (source) {
@@ -1156,12 +1172,19 @@ void bruteforce_vulkan_present_cancel_source(
  * presents on every refresh, so the frame on screen is asked for again until
  * the next flip. Any other frame, or one that requires the CPU pixels, frees
  * it, so it cannot come back later.
+ *
+ * The window copies a frame and its number before it asks here. When the
+ * renderer finishes two more frames in between, the second takes this frame's
+ * source. The window then gets the newest source whose flip is published, which
+ * it would have copied a moment later, not one frame of the 640x480 CPU pixels.
  */
 static BruteforceVulkanPresentSource *take_source(
     uint64_t frame_id, int allow_source, int *repeated)
 {
     BruteforceVulkanPresentSource *result = NULL;
     BruteforceVulkanPresentSource *shown = NULL;
+    BruteforceVulkanPresentSource *later = NULL;
+    uint64_t next_id = bruteforce_vulkan_present_next_frame_id();
     unsigned i;
     *repeated = 0;
     AcquireSRWLockExclusive(&s_source_lock);
@@ -1182,6 +1205,9 @@ static BruteforceVulkanPresentSource *take_source(
         } else if (source->frame_id == frame_id && !result) {
             source->state = VULKAN_PRESENT_SOURCE_PRESENTING;
             result = source;
+        } else if (source->frame_id > frame_id && source->frame_id < next_id &&
+                   (!later || source->frame_id > later->frame_id)) {
+            later = source;
         }
     }
     if (shown && !result && allow_source && shown->frame_id == frame_id) {
@@ -1191,6 +1217,11 @@ static BruteforceVulkanPresentSource *take_source(
     } else if (shown) {
         shown->state = VULKAN_PRESENT_SOURCE_FREE;
         shown->frame_id = 0;
+    }
+    if (!result && later && frame_id <= s_present.last_coalesced_id) {
+        later->state = VULKAN_PRESENT_SOURCE_PRESENTING;
+        result = later;
+        s_present.advanced_frames++;
     }
     WakeAllConditionVariable(&s_source_available);
     ReleaseSRWLockExclusive(&s_source_lock);
@@ -2227,7 +2258,9 @@ static int provider_present(void *context, const uint32_t *pixels,
         }
         source_image = &s_present.cpu_image;
     }
-    if (filter == BRUTEFORCE_VULKAN_PRESENT_FILTER_FSR1)
+    /* A movie's 640x480 frames are what they are; only a rendered frame can
+     * follow the advice. */
+    if (filter == BRUTEFORCE_VULKAN_PRESENT_FILTER_FSR1 && route_native)
         gpu_scale_check_fsr1_range(source_width, source_height,
                                    picture.width, picture.height);
     /* A repeated refresh finds its filtered picture already made. */
@@ -2431,13 +2464,15 @@ static int provider_present(void *context, const uint32_t *pixels,
         ReleaseSRWLockShared(&s_source_lock);
         fprintf(stderr,
                 "[GPU-Vulkan-WSI] %llu presented frames: %llu native"
-                " (%llu repeated), %llu CPU (%llu forced, %llu no exact source),"
+                " (%llu repeated, %llu for a dropped frame),"
+                " %llu CPU (%llu forced, %llu no exact source),"
                 " %llu dropped sources (%llu coalesced, %llu forced,"
                 " %llu stale), last frame %llu\n",
                 (unsigned long long)(s_present.native_frames +
                                      s_present.cpu_frames),
                 (unsigned long long)s_present.native_frames,
                 (unsigned long long)s_present.repeated_frames,
+                (unsigned long long)s_present.advanced_frames,
                 (unsigned long long)s_present.cpu_frames,
                 (unsigned long long)s_present.cpu_forced_frames,
                 (unsigned long long)s_present.cpu_missing_frames,
@@ -2555,6 +2590,16 @@ void bruteforce_vulkan_present_test_repeats(uint64_t *repeated_frames,
 {
     *repeated_frames = s_present.repeated_frames;
     *filter_passes = s_present.test_filter_passes;
+}
+
+void bruteforce_vulkan_present_test_next_frame(uint64_t next_frame_id)
+{
+    s_present.test_next_frame_id = next_frame_id;
+}
+
+uint64_t bruteforce_vulkan_present_test_advanced(void)
+{
+    return s_present.advanced_frames;
 }
 
 void bruteforce_vulkan_present_test_fail(const char *stage)

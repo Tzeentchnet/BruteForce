@@ -56,6 +56,8 @@ int bruteforce_vulkan_present_unregister(void);
  * and _FSR_SHARPNESS again, for the options menu. Window thread only. */
 int bruteforce_vulkan_present_reload_options(void);
 
+/* The number of the next flip: every smaller one is published. */
+uint64_t bruteforce_vulkan_present_next_frame_id(void);
 BruteforceVulkanPresentSource *bruteforce_vulkan_present_begin_source(
     uint32_t width, uint32_t height, uint64_t frame_id);
 void bruteforce_vulkan_present_record_source(
@@ -81,6 +83,10 @@ void bruteforce_vulkan_present_test_filter_frames(
 /* Presents that showed the frame on screen again, and filter passes run. */
 void bruteforce_vulkan_present_test_repeats(uint64_t *repeated_frames,
                                             uint64_t *filter_passes);
+/* Number the following flips from here; 0 follows the framework's window. */
+void bruteforce_vulkan_present_test_next_frame(uint64_t next_frame_id);
+/* Presents that showed a later published frame for one that was dropped. */
+uint64_t bruteforce_vulkan_present_test_advanced(void);
 void bruteforce_vulkan_present_test_fail(const char *stage);
 int bruteforce_vulkan_present_test_output(
     const uint32_t **pixels, uint32_t *width, uint32_t *height);

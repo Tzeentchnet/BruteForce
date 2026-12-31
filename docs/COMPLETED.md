@@ -1440,7 +1440,9 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
    - *Checked:* the Vulkan fixture leaves the variable unset for its presentation
      tests and checks that `0` still leaves the presenter out. It passes on the
      RTX 5070 and the integrated Radeon with core and synchronization validation.
-   - *Remaining:* F-V2's gate, the run reviewed by the operator, is still open.
+   - *Reviewed in the game (2026-12-31, three sessions):* movies, menus, the tutorial, zooming,
+     fullscreen, resizing, sound, and the box and FSR 1 filters.
+   - *Remaining:* the default Catmull-Rom filter on an enlarged picture.
 6. **Vulkan no longer stops when a surface changes its layout (2026-12-31;
    one game run).** In F-V2's first reviewed run, zooming closed the game: it uses the
    scene's depth buffer for a picture of another layout, and the renderer gave up. Depth
@@ -1453,6 +1455,16 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
      The renderer before the fix stops in it with the game's message.
    - *In the game:* a second session zoomed for 4,375 frames without stopping, and
      the user found no visual issues in it.
+7. **A dropped picture no longer means one 640x480 frame (2026-12-31; synthetic).**
+   While playing, the Vulkan window showed 63 single frames as their 640x480 copy in one
+   session and 13 in the next, because the renderer had just reused their pictures.
+   It now shows the newest published picture instead
+   ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)). The warning about
+   FSR 1's range no longer counts movies.
+   - *Checked:* `run_repeated_present_test` in the Vulkan fixture, on the RTX 5070 and the
+     integrated Radeon with core and synchronization validation. It fails without the fix.
+   - *Remaining:* a session in the game. The log line should then show frames "for a
+     dropped frame" and no single CPU frames while playing.
 
 ## G. Asset formats
 

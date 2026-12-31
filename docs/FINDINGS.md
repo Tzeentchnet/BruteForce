@@ -10,6 +10,55 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 Single 640x480 frames while playing on Vulkan
+
+**Now and then one refresh showed the 640x480 copy of a frame instead of the frame
+at its rendered size. The cause is found and fixed; the fix has not run in the game
+yet.** Found in the presenter's counters of two launches on the RTX 5070, not by eye:
+the user saw nothing wrong in either.
+
+| Launch | Rendered at | Frames shown at full size | Single 640x480 frames while playing | Sources dropped in the same intervals |
+| --- | --- | ---: | ---: | ---: |
+| Second (`af90590`) | 2880x2160 | 33,960 | 63 | 66 |
+| Third (`12c1c8e`) | 1280x960, then 640x480 to 804x603 | 15,897 | 13 | 15, and 257 while the window was being resized |
+
+- *Cause.* The window copies a frame and its number, and then asks the Vulkan presenter
+  for that frame's full-size picture. The presenter has three pictures: one on screen
+  and two for the renderer. When the renderer finishes the next frame and begins the one
+  after it between those two steps, that one takes the oldest waiting picture, which
+  is the one about to be asked for. The window then had only the CPU copy left.
+- *Fix.* In that case the presenter shows the newest picture whose flip is already
+  published. The window would have copied that frame a moment later. A picture still
+  waiting for its flip is never shown early, nothing waits longer, and movies, whose
+  frames have only CPU pixels, are still shown from those
+  ([RENDERING](RENDERING.md#presentation-and-synchronization)).
+- *Synthetic evidence:* the repeated-presents test in the Vulkan fixture recreates the
+  order. Without the fix it shows the CPU copy and fails; with it, it passes on the RTX 5070
+  and the integrated Radeon with core and synchronization validation.
+- *Older observation explained.* The share of CPU frames that rose once movement started
+  ([the first native-scale runs](#vulkan-scaled-and-native-mode-retail-runs-2026-11-23))
+  is gone: in the second launch the count stood still for 23,400 presents in a row. Those runs
+  were before the repeated-refresh fix of 2026-12-30, which is the likely reason.
+- Direct3D 11 hands frames over differently, and its count of such frames has not been
+  looked at.
+
+**The third launch ran 221 seconds without errors and quit through the menu.** Commit
+`12c1c8e`, 3440x1440 fullscreen, Resolution at Quality (67%), FSR 1 for Upscaling, 8x anisotropic
+filtering, sound on, no recorder. It drew 1280x960 and enlarged that to 1920x1440.
+
+- Leaving fullscreen gave a 960x720 window. Dragging its edge made 1348x720, 1348x905, 1948x905 and
+  1895x905. While dragging, the render size followed in 18 steps from 643x482 to 804x603, each
+  resampling five color buffers and clearing two depth buffers.
+- No surface changed its layout, and there were no stops.
+- The user reviewed it: FSR 1 looked fine, and there were no problems with the sound or with
+  resizing. Sharper textures was off, and Upscaling and Resolution stayed as they were, so
+  nothing was compared.
+- Windows' display scaling was 150% (144 dpi). The window opened at 960x720 real pixels and the
+  Vulkan swap chain had the same size, so Vulkan follows real pixels, as D3D11 does.
+- The log said 19 times that FSR 1 enlarges 640x480 by 3x, because movies and loading
+  screens have that size. The message advises a higher render resolution, which cannot help
+  those, so it is now only for rendered frames.
+
 ## 2026-12-31 Zooming stopped the game on Vulkan, and the first draw census
 
 **Pressing the right mouse button (zoom) closed the game on Vulkan. The renderer
@@ -137,7 +186,7 @@ part of the project.
 **What it means for the plan.** FSR 3.1 costs almost nothing on the RTX 5070. On the
 two-unit Radeon it takes about as long as the whole tutorial frame did
 ([10.7 to 15.3 ms](#a-sixth-radeon-launch-35-to-63-flips-per-second)), so there it
-could only make the game slower. Which model a ROG Ally gets is still open; the
+could only make the game slower. What a ROG Ally is offered is still to be seen: the
 probe answers that without the game
 ([USER_GUIDE](USER_GUIDE.md#testing-amds-fsr-library-on-another-pc)).
 

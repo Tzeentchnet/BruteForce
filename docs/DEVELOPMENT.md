@@ -1098,7 +1098,8 @@ back buffer each time: the shared frame stays until a newer frame or a present
 that requires the CPU pixels, and the producer has its texture back after the
 first present. If the presenter's copy cannot be made, the shared frame is
 shown once. The Vulkan fixture has the same checks for the native presenter
-("Vulkan repeated presents"), and also counts its filter passes.
+("Vulkan repeated presents"), counts its filter passes, and checks what the window shows
+when the renderer has reused the picture it asks for.
 
 Project-owned source is MIT-licensed. The linked executable includes xemu's
 GPL-2.0-or-later DSP interpreter and is distributed, if at all, under

@@ -691,8 +691,13 @@ Three device-local source images form the bounded handoff. The renderer may
 claim FREE or oldest READY storage, but never WRITING or PRESENTING storage;
 reusing READY storage records an explicit coalesced source. A source becomes
 READY only after the existing submission fence completes. The provider takes
-only an exact publication-frame ID, and otherwise uploads the stable CPU
-pixels. The window presents on every refresh, so the source on screen keeps its
+the source with the exact publication-frame ID, and otherwise uploads the stable CPU
+pixels, with one exception. The window copies a frame and its ID before it calls the
+provider, and by then the renderer can have reused that frame's source for a later
+one. The provider then takes the newest READY source whose flip is published, never one
+that still waits for its flip. A frame newer than every reused one, such as
+a movie's, still gets its CPU pixels
+([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)). The window presents on every refresh, so the source on screen keeps its
 slot and is shown again, without a new filter pass, until a newer frame ID or a
 present that requires the CPU pixels; the renderer never claims that slot
 ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)).
@@ -705,7 +710,8 @@ remain fatal. D3D12 follows the same ownership split with a future host
 D3D12 module.
 
 Every 300 successful WSI presentations, a cumulative diagnostic separates
-native frames, forced CPU frames, CPU frames with no exact native source, and
+native frames (with repeats, and those shown for a dropped frame), forced CPU frames,
+CPU frames with no exact native source, and
 coalesced, forced or stale source drops. The existing 300-flip backend
 diagnostic also counts native-source publication suppressed for pending clean
 guest uploads. These counters attribute the early movie route without

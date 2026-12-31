@@ -1,0 +1,285 @@
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 93b1379..53572c5 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -1241,7 +1241,16 @@ static void clear_surface(uint32_t param)
+         Nv2aSurface surf;
+         Nv2aRenderState rs;
+ 
+-        if (!s_gpu.color_offset || !s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
++        /* A shadow map is a pass without colour: its colour offset is 0 and
++         * only depth is cleared and drawn. The draws reach the back end, so
++         * the clear has to as well, or the map keeps the nearest depth it
++         * ever held. */
++        if (!s_gpu.color_offset) {
++            if (!s_gpu.zeta_offset || !(param & 3u))
++                return;
++            param &= ~(uint32_t)NV097_CLEAR_COLOR_MASK;
++        }
++        if (!s_gpu.pitch || !s_gpu.clip_h || bpp == 0)
+             return;
+         current_surface(&surf);
+         current_render_state(&rs);
+diff --git a/tests/nv2a_depth_only_clear/CMakeLists.txt b/tests/nv2a_depth_only_clear/CMakeLists.txt
+new file mode 100644
+index 0000000..30c534e
+--- /dev/null
++++ b/tests/nv2a_depth_only_clear/CMakeLists.txt
+@@ -0,0 +1,18 @@
++cmake_minimum_required(VERSION 3.20)
++project(nv2a_depth_only_clear_regression C)
++enable_testing()
++add_executable(nv2a-depth-only-clear-test depth_only_clear_test.c
++    ../../src/kernel/nv2a_pb_exec.c
++    ../../src/kernel/nv2a_frame_stats.c
++    ../../src/kernel/nv2a_census.c
++    ../../src/kernel/nv2a_gpu_audit.c
++    ../../src/kernel/nv2a_vsh_interp.c
++    ../../src/kernel/nv2a_combiner.c
++    ../../src/kernel/nv2a_flip_hold.c)
++target_include_directories(nv2a-depth-only-clear-test PRIVATE ../../src/kernel ../../src)
++if(MSVC)
++    target_compile_definitions(nv2a-depth-only-clear-test PRIVATE _CRT_SECURE_NO_WARNINGS)
++elseif(NOT WIN32)
++    target_link_libraries(nv2a-depth-only-clear-test PRIVATE m pthread)
++endif()
++add_test(NAME nv2a-depth-only-clear COMMAND nv2a-depth-only-clear-test)
+diff --git a/tests/nv2a_depth_only_clear/depth_only_clear_test.c b/tests/nv2a_depth_only_clear/depth_only_clear_test.c
+new file mode 100644
+index 0000000..8e8cbaa
+--- /dev/null
++++ b/tests/nv2a_depth_only_clear/depth_only_clear_test.c
+@@ -0,0 +1,233 @@
++/* A clear without a colour surface still clears depth, on a back end too.
++ *
++ * A shadow map is drawn with no colour: SET_SURFACE_COLOR_OFFSET is 0, the
++ * colour mask is off and CLEAR_SURFACE asks for Z and stencil. The executor
++ * passed such draws to the back end but dropped the clear, because the colour
++ * offset was 0, and the CPU's own depth clear stands back when a back end has
++ * a clear. The map was then never cleared: with LEQUAL it kept the nearest
++ * depth ever drawn, and in Brute Force a character stood completely in the
++ * shadow of where they had been. Checked here:
++ *
++ *   - on the executor's CPU path, a depth-only pass is cleared and drawn, and
++ *     nothing is written at colour offset 0;
++ *   - a back end gets the clear with Z and stencil flags alone, for the same
++ *     surfaces as the draws of that pass, whether or not colour was asked for;
++ *   - it gets no clear when there is nothing to clear: colour alone without a
++ *     colour surface, or neither surface;
++ *   - with a colour surface the flags arrive as they were sent.
++ */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "nv2a_backend.h"
++
++#define W 64
++#define H 64
++#define COLOR_AT  0x10000u
++#define ZETA_AT   0x20000u          /* the picture's own depth */
++#define MAP_AT    0x30000u          /* the shadow map */
++#define POS_AT    0x40000u
++#define DIFF_AT   0x42000u
++#define MEM_BYTES 0x50000u
++static uint8_t s_mem[MEM_BYTES];
++
++/* ---- what the executor expects the runtime to provide ------------------ */
++ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
++uint32_t g_xbox_image_lo, g_xbox_image_hi;
++uint32_t g_xbox_stack_base, g_xbox_stack_size;
++uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
++/* Memory model 2 is off here. */
++int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { (void)pa; (void)va; return 0; }
++int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
++void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
++uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
++int nv2a_pb_dma_walk(void) { return 1; }
++void xbox_FramebufferWindowStart(void) {}
++void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
++void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++#if defined(_WIN32)
++struct RecompPresentTag;
++void xbox_FramebufferWindowPresentTagged(uint32_t va, uint32_t pitch,
++                                         const struct RecompPresentTag *tag)
++{ (void)va; (void)pitch; (void)tag; }
++#endif
++/* The local software trap (RECOMP_PGRAPH_IRQ): never raised here. */
++int xbox_Nv2aGraphSoftwareTrap(uint32_t subch, uint32_t method, uint32_t data)
++{ (void)subch; (void)method; (void)data; return 0; }
++void xbox_Nv2aFrameCounterFlip(void) {}
++int nv2a_pb_scan_in_call(void) { return 0; }
++uint32_t xbox_VblankCount(void) { return 0; }
++uint64_t xbox_HostNowNs(void) { return 0; }
++uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
++void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
++void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
++int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
++int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
++volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
++
++extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
++static void m(uint32_t method, uint32_t param) { nv2a_pb_exec_method(0, method, param); }
++static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
++static void mf(uint32_t method, float f) { m(method, f2u(f)); }
++
++static int s_fail;
++#define CHECK(cond, ...) do { if (!(cond)) { s_fail++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
++
++#define SCENE    0xFF2674A1u
++#define WHITE    0xFFFFFFFFu
++#define ZFAR     0xFFFFFF00u        /* D24S8: depth 0xFFFFFF, stencil 0 */
++#define NEAR_Z   2000000.0f
++#define MID      8388608.0f
++
++static void surface(uint32_t color, uint32_t zeta)
++{
++    m(0x0208, 0x0128u);                           /* SET_SURFACE_FORMAT: Z24S8 */
++    m(0x0200, W << 16);                           /* SET_SURFACE_CLIP_HORIZONTAL */
++    m(0x0204, H << 16);                           /* SET_SURFACE_CLIP_VERTICAL */
++    m(0x020C, ((W * 4u) << 16) | (W * 4u));       /* SET_SURFACE_PITCH: zeta, colour */
++    m(0x0210, color);                             /* SET_SURFACE_COLOR_OFFSET */
++    m(0x0214, zeta);                              /* SET_SURFACE_ZETA_OFFSET */
++}
++
++static void clear(uint32_t flags, uint32_t zs)
++{
++    m(0x1D90, SCENE);                             /* SET_COLOR_CLEAR_VALUE */
++    m(0x1D8C, zs);                                /* SET_ZSTENCIL_CLEAR_VALUE */
++    m(0x1D94, flags);                             /* CLEAR_SURFACE */
++}
++
++/* The whole surface as one white triangle at depth z. */
++static void draw(float z, uint32_t colour, uint32_t func)
++{
++    const float c[3][2] = { {0, 0}, {4096, 0}, {0, 4096} };
++    uint32_t i, white = WHITE;
++
++    for (i = 0; i < 3; i++) {
++        float p[3] = { c[i][0], c[i][1], z };
++        memcpy(s_mem + POS_AT + 12u * i, p, 12);
++        memcpy(s_mem + DIFF_AT + 4u * i, &white, 4);
++    }
++    m(0x0358, colour ? 0x01010101u : 0u);         /* SET_COLOR_MASK */
++    m(0x030C, 1);                                 /* DEPTH_TEST_ENABLE */
++    m(0x0354, func);                              /* DEPTH_FUNC */
++    m(0x035C, 1);                                 /* DEPTH_MASK */
++    m(0x17FC, 5);                                 /* BEGIN_END: triangles */
++    m(0x1810, 2u << 24);                          /* DRAW_ARRAYS: 3 from 0 */
++    m(0x17FC, 0);
++}
++
++/* How many pixels a LEQUAL draw at mid depth reaches over the map's depth. */
++static uint32_t reached(void)
++{
++    uint32_t i, p, n = 0;
++
++    surface(COLOR_AT, MAP_AT);
++    for (i = 0; i < W * H; i++) {
++        p = SCENE;
++        memcpy(s_mem + COLOR_AT + 4u * i, &p, 4);
++    }
++    draw(MID, 1, 0x203);
++    for (i = 0; i < W * H; i++) {
++        memcpy(&p, s_mem + COLOR_AT + 4u * i, 4);
++        n += p == WHITE;
++    }
++    return n;
++}
++
++static void test_cpu(uint32_t flags)
++{
++    uint32_t n, i, kept = 0;
++
++    surface(0, MAP_AT);
++    clear(flags, ZFAR);
++    draw(NEAR_Z, 0, 0x203);                       /* something near the light */
++    n = reached();
++    CHECK(n == 0, "flags %X: the map is drawn: %u pixels reached", flags, n);
++
++    surface(0, MAP_AT);
++    clear(flags, ZFAR);                           /* the next frame, without it */
++    n = reached();
++    CHECK(n == W * H, "flags %X: the map is cleared: %u of %u pixels reached", flags, n, W * H);
++    for (i = 0; i < W * H * 4u; i++)
++        kept |= s_mem[i];
++    CHECK(kept == 0, "flags %X: colour was written at offset 0", flags);
++}
++
++static uint32_t s_clears, s_draws, s_flags, s_zstencil;
++static Nv2aSurface s_clear_surf, s_draw_surf;
++static uint32_t s_clear_zeta, s_draw_zeta;
++static void on_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t flags,
++                     uint32_t argb, uint32_t zstencil)
++{
++    (void)argb;
++    s_clears++; s_flags = flags; s_zstencil = zstencil;
++    s_clear_surf = *s; s_clear_zeta = rs->zeta_va;
++}
++static void on_draw(const Nv2aSurface *s, const Nv2aBatch *b)
++{
++    s_draws++; s_draw_surf = *s; s_draw_zeta = b->state->zeta_va;
++}
++
++static void test_backend(void)
++{
++    static const Nv2aBackend backend = { on_clear, on_draw, NULL };
++    static const struct { uint32_t color, zeta, asked, flags; } cases[] = {
++        { 0, MAP_AT, 0x03, 0x03 },                /* a shadow map's clear */
++        { 0, MAP_AT, 0x01, 0x01 },
++        { 0, MAP_AT, 0xF3, 0x03 },                /* there is no colour to clear */
++        { 0, MAP_AT, 0xF0, 0 },
++        { 0, 0, 0x03, 0 },                        /* no surface at all */
++        { 0, 0, 0xF3, 0 },
++        { COLOR_AT, ZETA_AT, 0xF3, 0xF3 },
++        { COLOR_AT, ZETA_AT, 0x03, 0x03 },
++        { COLOR_AT, 0, 0xF0, 0xF0 },
++    };
++    unsigned i;
++
++    nv2a_backend_register(&backend);
++    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
++        surface(cases[i].color, cases[i].zeta);
++        s_clears = s_flags = s_zstencil = 0;
++        clear(cases[i].asked, 0xABCDEF12u);
++        CHECK(s_clears == (cases[i].flags != 0) && s_flags == cases[i].flags,
++              "case %u: %u clears, flags %X, not %X", i, s_clears, s_flags, cases[i].flags);
++        if (s_clears)
++            CHECK(s_zstencil == 0xABCDEF12u, "case %u: clears to %08X", i, s_zstencil);
++        if (s_clears && cases[i].zeta) {
++            s_draws = 0;
++            draw(NEAR_Z, cases[i].color != 0, 0x203);
++            CHECK(s_draws == 1 && s_clear_zeta && s_clear_zeta == s_draw_zeta &&
++                  s_clear_surf.color_va == s_draw_surf.color_va &&
++                  s_clear_surf.width == s_draw_surf.width &&
++                  s_clear_surf.height == s_draw_surf.height &&
++                  s_clear_surf.pitch == s_draw_surf.pitch,
++                  "case %u: the clear and the draws name different surfaces", i);
++        }
++    }
++    nv2a_backend_register(NULL);
++}
++
++int main(void)
++{
++    static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
++    int x;
++#ifdef _WIN32
++    _putenv("RECOMP_RASTER_THREADS=1");
++#else
++    setenv("RECOMP_RASTER_THREADS", "1", 1);
++#endif
++    for (x = 0; x < 16; x++) mf(0x0680 + 4 * x, I[x]);
++    m(0x1E94, 0);
++    m(0x1720, POS_AT);  m(0x1760, 2 | (3 << 4) | (12 << 8));
++    m(0x172C, DIFF_AT); m(0x176C, 0 | (4 << 4) | (4 << 8));
++    m(0x1E60, 0); m(0x1E70, 0); m(0x0288, 4u); m(0x028C, 0x20u << 8);
++
++    test_cpu(0x03);
++    test_cpu(0xF3);
++    test_backend();
++    printf("%s (%d failure%s)\n", s_fail ? "FAILED" : "passed", s_fail, s_fail == 1 ? "" : "s");
++    return s_fail != 0;
++}

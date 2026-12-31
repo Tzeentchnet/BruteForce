@@ -269,7 +269,8 @@ presentation, broader retail parity, or performance.
 
 Polygon offset is checked on a sloped wall: a mark a little less than the offset behind it
 must show, one a little more behind it must not. It runs in 24-bit and 16-bit depth, for both ways to
-transform vertices, and again at a render scale.
+transform vertices, and again at a render scale. A clear of depth alone must leave the colour, and what is drawn next
+must be compared with the cleared depth.
 
 The Vulkan fixture also rejects an unsupported `RECOMP_GPU_OUTPUT` and an
 out-of-range scale before startup. Because the scale configuration is
@@ -558,6 +559,11 @@ depth must see the scene's. A test that always passes still writes, and a back e
 `depth_write` 0 while the test is off. Without the patch six checks fail. Build it like
 `nv2a_clear_rect`.
 
+`nv2a_depth_only_clear` (patch 0069) draws a shadow map: a pass with colour address 0. On the CPU path the map must be
+drawn and cleared, with nothing written at address 0. A back end must get the clear with the depth and stencil
+flags alone, for the same surfaces as the draws, and no clear when there is nothing to clear. Without the patch three
+checks fail. Build it like `nv2a_clear_rect`.
+
 `xaudio2` (patch 0067 adds the lost device, Windows) compiles the real XAudio2
 output against stand-ins for Windows' audio calls and its clock, so it needs no
 audio device. An output lost to a critical error or to a stall must be closed
@@ -629,6 +635,7 @@ $fixtures = @(
   "nv2a_raster_batch",
   "nv2a_clear_rect",
   "nv2a_depth_test_off",
+  "nv2a_depth_only_clear",
   "nv2a_pb_constants",
   "nv2a_pb_walk"
 )
@@ -740,7 +747,8 @@ allocation that changes in the middle of one comparison.
 The polygon-offset tests (`-k polygon_offset`) run on the CPU renderer, WARP and the hardware device, with both vertex
 paths. A surface that draws its own shadow map with the offset must be lit, and a mark on a sloped wall must
 show in 24-bit and 16-bit depth, at 480p and at twice that. The amount is checked to within 8 depth
-steps.
+steps. `-k without_a_color_surface` draws a shadow map as the game does, with colour address 0: whatever has moved away
+since the last clear must not leave its shadow behind.
 
 The depth-ownership fixture (`test_packed_depth_guest_writes_and_ownership`)
 runs once per depth-probe mode: `pass`, the default, where a pass of the

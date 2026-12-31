@@ -1390,7 +1390,14 @@ Direct3D 11 and Vulkan move filled triangles in depth while `SET_POLY_OFFSET_FIL
 the CPU renderer does (`src/gpu/polygon_offset.h`). The bias is subtracted from the vertex shader's depth origin. The
 slope is the rasterizer's slope-scaled depth bias, multiplied by the render scale because a drawn pixel is
 smaller than a guest pixel. It applies to transformed batches only, again as on the CPU. The game needs it for its
-shadow map and for `ZBIAS` ([FINDINGS](FINDINGS.md#2026-12-31-a-dark-soldier-the-gpu-renderers-ignored-polygon-offset)).
+shadow map and for `ZBIAS` ([FINDINGS](FINDINGS.md#2026-12-31-the-gpu-renderers-ignored-polygon-offset)).
+
+### Passes without colour
+
+The game draws its shadow map with colour address 0 and the colour mask off. The renderers get such draws with the
+surface that address 0 stands for (`0x80000000`), and its clear with the depth and stencil flags only (patch 0069,
+[FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)). Nothing is written to that surface. The
+depth surface is tracked by its own address, as always.
 
 ### Optional depth and stencil aliases
 

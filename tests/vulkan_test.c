@@ -1648,6 +1648,71 @@ static void set_clear_rect(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
  * make every checked guest pixel exact after the box downsample.
  */
 /*
+ * A clear of depth alone, as a shadow map's: the colour stays, and what is
+ * drawn next is compared with the cleared depth and not with the nearest
+ * surface of the pass before.
+ */
+static int run_depth_only_clear_test(void)
+{
+    enum { SIZE = 16 };
+    static const float corners[4][2] = { { 0, 0 }, { SIZE, 0 }, { SIZE, SIZE }, { 0, SIZE } };
+    static const uint32_t order[6] = { 0, 1, 2, 0, 2, 3 };
+    static const float depths[2] = { 2000000.0f, 8000000.0f };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x3A0000;
+    const uint32_t *pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
+    Nv2aRenderState state = default_state();
+    Nv2aSurface surface;
+    Nv2aXVertex quad[6];
+    Nv2aXBatch batch;
+    unsigned cleared, pass, i;
+
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIZE;
+    surface.pitch = SIZE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    set_clear_rect(0, 0, SIZE, SIZE);
+    nv2a_pb_exec_method(0, 0x0208, 0x128);
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &state;
+    state.zeta_va = XBOX_CONTIG_BASE + 0x3A1000;
+    state.depth_test_enable = 1;
+    state.depth_write = 1;
+    state.depth_func = 0x203;
+    for (cleared = 0; cleared < 2; ++cleared) {
+        const uint32_t color_mask = state.color_mask;
+
+        bruteforce_vulkan_test_clear(&surface, &state, 0xF3, 0xFF00FF00, 0xFFFFFF00);
+        for (pass = 0; pass < 2; ++pass) {
+            memset(quad, 0, sizeof quad);
+            for (i = 0; i < 6; ++i) {
+                quad[i].x = corners[order[i]][0];
+                quad[i].y = corners[order[i]][1];
+                quad[i].z = depths[pass];
+                quad[i].rhw = 1.0f;
+                quad[i].d0[0] = quad[i].d0[1] = quad[i].d0[2] = quad[i].d0[3] = 1.0f;
+            }
+            state.color_mask = pass ? color_mask : 0;       /* the first is depth alone */
+            bruteforce_vulkan_test_xdraw(&surface, &batch);
+            if (!pass && cleared)
+                bruteforce_vulkan_test_clear(&surface, &state, 0x03, 0xFFFF0000, 0xFFFFFF00);
+            CHECK(bruteforce_vulkan_test_readback(color_va), "read back a depth-only clear");
+            for (i = 0; i < SIZE * SIZE; ++i)
+                if (pixels[i] != (pass && cleared ? 0xFFFFFFFFu : 0xFF00FF00u)) {
+                    fprintf(stderr, "depth-only clear %u, pass %u: pixel %u is %08X\n",
+                            cleared, pass, i, pixels[i]);
+                    CHECK(0, "a clear of depth alone clears depth alone");
+                }
+        }
+        state.color_mask = color_mask;
+    }
+    return 1;
+}
+
+/*
  * Polygon offset on a wall that slopes 1000 depth steps per pixel in x and 300
  * in y (10 and 3 in Z16). Either the mark drawn on it is moved nearer, or the
  * wall itself is moved back, as a shadow map's caster. `past` is how far the
@@ -2297,6 +2362,7 @@ static int run_scaled_tests(const char *xbe_path)
     CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
     CHECK(run_scaled_render_test(), "run scaled Vulkan rendering fixture");
     CHECK(run_polygon_offset_test(), "offset scaled polygons");
+    CHECK(run_depth_only_clear_test(), "clear depth alone");
     CHECK(run_layout_change_test(1), "run scaled surface layout changes");
     CHECK(run_presentation_test(),
           "run Vulkan presentation fixture with physical sources");
@@ -4369,6 +4435,7 @@ static int run_tests(const char *xbe_path)
     CHECK(run_render_test(), "run Vulkan rendering fixture");
     CHECK(run_layout_change_test(0), "run surface layout changes");
     CHECK(run_polygon_offset_test(), "offset polygons");
+    CHECK(run_depth_only_clear_test(), "clear depth alone");
     CHECK(!bruteforce_vulkan_test_texture_aniso(),
           "RECOMP_GPU_ANISO=0 leaves anisotropy off");
     CHECK(run_aniso_probe_test(0), "run the isotropic mip probe");

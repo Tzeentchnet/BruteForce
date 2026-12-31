@@ -1727,6 +1727,80 @@ static int scene_offset_shadow_map(const char *out_path, int program)
     return 1;
 }
 
+/* A shadow map as the game sets it up: the depth buffer alone is drawn, so the
+ * colour address is 0 and no colour is written. Its clear has to arrive all the
+ * same: a map that is never cleared keeps the nearest surface it has ever seen,
+ * and whatever stands further away is in shadow for good. */
+static int scene_depth_only_map(const char *out_path, int program)
+{
+    static const struct { uint32_t flags; float caster, ref; } cases[] = {
+        { 0x03, 2000000.0f, 4000000.0f },     /* something in front: shadow */
+        { 0x03, 6000000.0f, 4000000.0f },     /* it has moved behind: lit */
+        { 0x03, 2000000.0f, 4000000.0f },
+        { 0x03, 0.0f, 16000000.0f },          /* it is gone: lit */
+        { 0x03, 2000000.0f, 4000000.0f },
+        { 0xF3, 0.0f, 16000000.0f },          /* asked with colour: still cleared */
+    };
+    static const uint32_t white[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    static const uint32_t kept = 0x5AC31E07u;
+    /* The surface at address 0 has these bytes to itself. */
+    uint32_t low = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t b = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t map = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t z = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    FILE *f = fopen(out_path, "wb");
+    Pos plane[4];
+    unsigned i, v;
+
+    REQUIRE(low && b && map && z && vb && f, "initialize depth-only map fixture");
+    REQUIRE(b >= XBOX_CONTIG_BASE + B_SIZE * B_SIZE * 4, "keep address 0 for the map's pass");
+    memcpy(guest(XBOX_CONTIG_BASE), &kept, sizeof kept);
+    identity_matrix();
+    if (program)
+        load_program();
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        float tc[4][4];
+
+        surface(XBOX_CONTIG_BASE, B_SIZE, map);
+        method(0x1B0C, 0);
+        combiners(0);
+        method(0x0358, 0);                           /* COLOR_MASK: none */
+        clear(cases[i].flags, 0xFF00FF00u, 0xFFFFFF00u);
+        method(0x030C, 1);
+        method(0x0354, 0x203);                       /* LEQUAL */
+        method(0x035C, 1);
+        if (cases[i].caster) {
+            sloped_plane(plane, cases[i].caster, 0.0f, 0.0f);
+            draw(8, plane, white, plane_uv, 4, vb);
+        }
+
+        surface(b, B_SIZE, z);
+        method(0x0358, 0x01010101u);
+        method(0x030C, 0);
+        method(0x035C, 0);
+        clear(0xF0, 0xFF000000u, 0);
+        combiners(1);
+        texture_depth(map, B_SIZE, B_SIZE, B_SIZE * 4);
+        method(0x1E70, 2);                           /* PROJECT3D */
+        method(0x1E6C, 6);                           /* lit where the map is not nearer */
+        sloped_plane(plane, 0.0f, 0.0f, 0.0f);
+        for (v = 0; v < 4; ++v) {
+            tc[v][0] = plane[v].x;
+            tc[v][1] = plane[v].y;
+            tc[v][2] = cases[i].ref;
+            tc[v][3] = 1.0f;
+        }
+        draw_with_texcoords(8, plane, white, &tc[0][0], 4, 4, vb);
+        REQUIRE(save_frame(f, b), "save depth-only map frame");
+    }
+    REQUIRE(memcmp(guest(XBOX_CONTIG_BASE), &kept, sizeof kept) == 0,
+            "a pass without colour leaves address 0 alone");
+    REQUIRE(fclose(f) == 0, "close depth-only map frames");
+    puts("depth-only map frames 6");
+    return 1;
+}
+
 /* A mark on a wall: the same sloped plane drawn again with a negative offset
  * and LEQUAL. Moved back by a little less than the offset it still shows, by
  * a little more it does not. In Z24S8 and Z16, whose steps differ, and with
@@ -5567,6 +5641,8 @@ int main(int argc, char **argv)
         strstr(argv[2], "unsupported-cache") ? !scene_unsupported_cache(argv[3]) :
         strstr(argv[2], "failed-upload-cache") ? !scene_failed_upload_cache(argv[3]) :
         strstr(argv[2], "cache-rewrite") ? !scene_cache_rewrite(argv[3]) :
+        strstr(argv[2], "depth-only-map") ?
+        !scene_depth_only_map(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "depth-offset-map") ?
         !scene_offset_shadow_map(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "offset-decal") ?

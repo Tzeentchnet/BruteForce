@@ -10,12 +10,13 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
-## 2026-12-31 A dark soldier: the GPU renderers ignored polygon offset
+## 2026-12-31 The dark soldier: his shadow map was never cleared
 
-**With the shadow map in use, the soldier in the opening cutscene of the tutorial stood completely in his
-own shadow. Direct3D 11 and Vulkan ignored the game's polygon offset. Both now apply it as the CPU
-renderer does; tested, not yet seen in the game.** Retail executable, commit `5420c14`, generation
-`20261230-230818-9602b677`, RTX 5070, Direct3D 11 at 480p with Depth/stencil aliases on.
+**With the shadow map in use, the soldier in the opening cutscene of the tutorial was dark from head to foot. The
+framework never passed the clear of the shadow map on to the GPU renderers, so the map kept the nearest surface that
+it had ever seen. Fixed in patch 0069 and reproduced in a test; not yet seen in the game.** Retail executable,
+commits `5420c14` and `3492be2`, generation `20261230-230818-9602b677`, RTX 5070, Direct3D 11 at 480p with
+Depth/stencil aliases on.
 
 *Observed.* The user's picture shows the soldier evenly dark from head to foot, in a scene that is otherwise lit
 as before. Saved captures of the same shot show him brightly lit in all three references:
@@ -33,11 +34,51 @@ as before. Saved captures of the same shot show him brightly lit in all three re
   was in use both times. With both off, Direct3D 11 cannot read it (`cannot decode texture format 0x2E at
   0x81754080`), and he is lit, as the user first reported.
 
+*First explanation, wrong.* We took the missing [polygon offset](#2026-12-31-the-gpu-renderers-ignored-polygon-offset) for the cause, because a surface in a test
+looked the same without it. That was a fault too, but the user played with it fixed (`3492be2`) and the soldier was just
+as dark.
+
 *Cause.* The game draws the soldier into a 512x512 depth buffer as seen from the light, and then asks for each
-pixel whether it is nearer to the light than that. For the same surface the two depths are equal, so the
+pixel whether something in that buffer is nearer to the light. This pass has no colour: its colour address is 0, its
+colour mask is off, and its clear asks for depth and stencil alone. For a GPU renderer the framework's `clear_surface`
+returned at once when the colour address was 0. The draws of the pass did arrive. With the depth test `LEQUAL` a
+map that is never cleared can only get nearer, so a character that has moved away from the light stands in the shadow of
+where he has been. The CPU renderer clears its depth separately, and its soldier is lit.
+
+*Evidence from saved runs and from the user's session:*
+
+- A saved trace of a cutscene frame (`analysis/bench/cpu-briefing-trace-20261211/run02-d3d11`, flip 8784) has four
+  clears: three of the 640x480 screen and one of the 512x512 map, with flags `3` and colour address 0.
+- In the user's session with `3492be2`, the interval in which the two shaders of the shadow map were compiled has exactly 3
+  clears a frame: 6,492 in 2,164 frames. None of the map's clears arrived.
+- Those two shaders are in the session's shader cache. They compare as the CPU renderer does: lit where the map's depth is not
+  smaller than the coordinate divided by `q`. The comparison was not at fault.
+- A saved trace with all commands (`analysis/bench/depth-clear-offload-census-diagnostic`) shows face culling off, a scale of
+  1.0 and a bias of 40,000 depth steps for the casters. Culling was not at fault either.
+
+*Fix.* Patch 0069 passes such a clear on, without the colour part. xemu likewise decides from the flags of the command
+alone. Upstream `main` still has the fault.
+
+| Test | Before | After |
+| --- | --- | --- |
+| A map without colour that is drawn, cleared and drawn again, Direct3D 11: WARP and RTX 5070, both vertex paths | 3,600 of 3,600 pixels dark, 4 of 4 fail | pass, as on the CPU |
+| The framework's own fixture, `nv2a_depth_only_clear` | 3 checks fail | pass |
+| A clear of depth alone on Vulkan, RTX 5070 and Radeon, normal and scaled | not covered | pass, no validation errors |
+
+*Not covered:* Vulkan does not read the shadow map at all, so nothing changes there that a player would see. Direct3D 11
+filters the depths and then compares, while the CPU renderer compares four texels and then filters. The edges of shadows
+can therefore differ.
+
+## 2026-12-31 The GPU renderers ignored polygon offset
+
+**Direct3D 11 and Vulkan ignored the game's polygon offset. Both now apply it as the CPU renderer does; tested, not yet
+compared in the game.** Found while looking for the cause of
+[the dark soldier](#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared), which it did not cure.
+
+*What it is for.* A model in a shadow map is compared with its own depth. The two are equal, so the
 game moves the first one back a little: polygon offset (`SET_POLY_OFFSET_FILL_ENABLE`, `0x0338`, with a scale at
 `0x0384` and a bias at `0x0388`). The framework's CPU renderer does this. Our Direct3D 11 and Vulkan renderers never
-did, so the soldier's lit side failed the comparison against itself.
+did, so a lit side could fail the comparison against itself.
 
 *How much the game uses it.* A saved register census of a tutorial run
 (`analysis/bench/depth-clear-offload-census-diagnostic`):
@@ -79,7 +120,7 @@ and tested. The user confirmed it in the game: "zoom looked fine".** Retail exec
 - On: the upper-left quarter is much more blurred than the rest, near and far alike. Its edges run exactly
   through the crosshair. The user reports no such fault with the option off.
 - On, in a cutscene: a character is very dark, and an odd square of rock texture stands behind it. That has
-  [another cause](#2026-12-31-a-dark-soldier-the-gpu-renderers-ignored-polygon-offset).
+  [another cause](#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared).
 - The log of the first session has no rejected depth texture, and 6 render-to-texture samples per flip while
   zoomed. So the zoom does read the depth buffer as color, which had been a hypothesis.
 

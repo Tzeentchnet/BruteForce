@@ -45,7 +45,7 @@ A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
 and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patches
-0062 to 0068 have since changed the tree; see NEXTSTEPS.)
+0062 to 0069 have since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -4028,8 +4028,10 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     [#375](https://github.com/sp00nznet/xboxrecomp/pull/375), but `Nv2aRenderState` does not carry it, and
     neither `nv2a_backend.h` nor `nv2a_backend_ext.h` mentions it. A back end that uses all the fields it is given still draws
     a shadow map without the offset, with no message.
-    *Evidence:* both of this project's back ends had the fault. A character stood completely in his own shadow
-    ([FINDINGS](FINDINGS.md#2026-12-31-a-dark-soldier-the-gpu-renderers-ignored-polygon-offset)).
+    *Evidence:* both of this project's back ends had the fault. In a test, a surface that draws its own shadow map stands
+    completely in its own shadow ([FINDINGS](FINDINGS.md#2026-12-31-the-gpu-renderers-ignored-polygon-offset)).
+    Brute Force enables the offset for its shadow casters and for `ZBIAS`; a visible fault in the
+    game has not been tied to it. The dark character first blamed on it had another cause (item 75).
     *Change:* none in the framework yet. The back ends read `0x0338`, `0x0384` and `0x0388` with
     `nv2a_backend_reg` (`src/gpu/polygon_offset.h`). Upstream could add the three values to the state, or
     name them in the contract's comment as registers to read.
@@ -4040,6 +4042,29 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     *Before filing:* settle the form with #306, search again, and request explicit user approval before any issue, pull
     request or comment.
     *Status:* recorded gap; worked around in this project. Not filed.
+
+75. **Pass a clear of depth on when there is no colour surface.**
+    *Problem:* `clear_surface` in `nv2a_pb_exec.c` returns before it calls a back end's `clear` when
+    `SET_SURFACE_COLOR_OFFSET` is 0, whatever the flags ask for. The draws of the same pass do reach the back end, with
+    the surface that offset 0 resolves to. `zbuf_clear` does not run either, because the back end has a
+    `clear`. So a shadow map drawn without colour is never cleared on a GPU, with no message.
+    *Evidence:* Brute Force clears and draws a 512x512 `Z24S8` map at colour offset 0 with the colour mask off. On this
+    project's D3D11 back end the map kept the nearest depth it ever held, and a character was dark from head to
+    foot; on the CPU path he is lit
+    ([FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)). xemu decides from the flags alone
+    (`pgraph_gl_clear_surface`).
+    *Change:* [0069-depth-clear-without-color-surface.patch](../patches/xboxrecomp/0069-depth-clear-without-color-surface.patch).
+    With colour offset 0 and a depth surface, the clear goes to the back end without its colour flags. With neither
+    surface, or with nothing but colour to clear, it is still dropped. As a plain bug fix it has no switch.
+    *Tests:* the new `tests/nv2a_depth_only_clear` checks the CPU path and which flags and surfaces a back end receives. It
+    fails three checks on the framework without the patch. This project's
+    `test_shadow_map_without_a_color_surface_is_cleared` compares D3D11 with the CPU rasterizer.
+    *Overlap:* checked 2026-12-31 in the titles of the newest 500 pull requests and 300 issues. None covers it, and upstream
+    `main` (`e71693bb38`) has the same line. Merged [#212](https://github.com/sp00nznet/xboxrecomp/pull/212) brought the
+    clear rectangle, and open [#411](https://github.com/sp00nznet/xboxrecomp/pull/411) adds fields to the surface that a back end gets.
+    *Before filing:* confirm it in the game, search upstream again, and request explicit user approval before any
+    issue, pull request or comment.
+    *Status:* local framework patch; tested outside the game only. Not filed.
 
 ### Open upstream work to select or coordinate with
 

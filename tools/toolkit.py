@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLKIT_DIR = ROOT / ".deps" / "xboxrecomp"
 TOOLKIT_URL = "https://github.com/sp00nznet/xboxrecomp.git"
 TOOLKIT_BASE = "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2"
-TOOLKIT_TREE = "4440f8b133173143d70e0849791a47c9c89d5640"
+TOOLKIT_TREE = "c8656d4eabdb9ee90b17940280048cb4d5d1439e"
 LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0002-model-wbinvd.patch",
     ROOT / "patches" / "xboxrecomp" / "0003-synchronize-semaphore-target.patch",
@@ -77,6 +77,7 @@ LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0066-window-overlay.patch",
     ROOT / "patches" / "xboxrecomp" / "0067-reopen-lost-audio-device.patch",
     ROOT / "patches" / "xboxrecomp" / "0068-no-depth-writes-without-the-test.patch",
+    ROOT / "patches" / "xboxrecomp" / "0069-depth-clear-without-color-surface.patch",
 )
 
 # v0.19.0 includes #371 and #365, which retired local patches 0037 and 0046.

@@ -4,11 +4,11 @@ The rendering architecture is in [RENDERING.md](RENDERING.md),
 the performance plan is in [PERFPLAN.md](PERFPLAN.md), measured
 results are in [FINDINGS.md](FINDINGS.md), and framework work is
 tracked in [UPSTREAM.md](UPSTREAM.md). The current framework pin is xboxrecomp
-v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 62 local patches
+v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 63 local patches
 and two selected upstream pull requests: open PR #405 (keyboard rebinding)
 and open PR #406 (mouse-layer fixes, aim-only mode and smoothing, three
 commits). Its reconstructed tree is
-`4440f8b133173143d70e0849791a47c9c89d5640`: the rebase's tree
+`c8656d4eabdb9ee90b17940280048cb4d5d1439e`: the rebase's tree
 `9575e4dbf5a410d0553bb2a40f35268203062118` plus patches 0053 (CPU clear
 rectangle), 0054 (EEPROM defaults comment), 0055 (controller remapping),
 0056-0058 (mouse aim), 0059 (the presenter's FSR 1), 0060 (a
@@ -17,11 +17,12 @@ DPI-aware framebuffer window), 0061 (null handles in a wait-any), 0062
 failed file read or write), 0064 (a counter that moves when an allocation
 changes), 0065 (the staged walk reports its position before every command),
 0066 (a window overlay, with options that change while the game runs),
-0067 (the audio output opens again after the device is lost) and 0068 (no depth is
-written while the depth test is off),
-with presenter-capture fixture stubs added to 0052 and 0057. 0059-0068 change
+0067 (the audio output opens again after the device is lost), 0068 (no depth is
+written while the depth test is off) and 0069 (a clear of depth alone reaches the GPU renderers),
+with presenter-capture fixture stubs added to 0052 and 0057. 0059-0069 change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0068 was
+regeneration. The tree before 0069 was
+`4440f8b133173143d70e0849791a47c9c89d5640`, before 0068
 `555a11b6461a9b78ba9b1b5a10328e39d801e9f1`, before 0067
 `74c3765a37f194cb7815f3c747c68f39fc5d1ac5`, before 0066
 `c38022a4422f733c54aa4170f873bf18416a4a95`, before 0065
@@ -1018,10 +1019,12 @@ is their observation until checked here:
   with every setting: in the vignette after Brutus is freed no characters
   appear and the heat-vision effect shows nothing; with the aliases on, the
   vision-mode demonstration also had missing square blocks. The aliases
-  stay default-off. On 2026-12-31 a soldier who shadowed himself was traced to missing polygon offset in
-  both GPU renderers and fixed ([FINDINGS](FINDINGS.md#2026-12-31-a-dark-soldier-the-gpu-renderers-ignored-polygon-offset)).
+  stay default-off. On 2026-12-31 a dark soldier in the tutorial was traced to a shadow map that was never
+  cleared, and fixed ([FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)). Missing polygon offset, found on the way, is fixed
+  too ([FINDINGS](FINDINGS.md#2026-12-31-the-gpu-renderers-ignored-polygon-offset)), but did not cure him.
   *Next:* look at the opening cutscene of the tutorial again with the aliases on, and at bullet marks on walls with
-  the default settings on Direct3D 11 and Vulkan. Then repeat the M01_b run: its shadow map has the same address.
+  the default settings on Direct3D 11 and Vulkan. Then repeat the M01_b run: its shadow map has the same address, so
+  its missing characters may have the same cause.
 - **Rescue Brutus depth of field.** Check whether the "and Brutus" cutscene
   shot goes dark on D3D11: it reads the depth buffer as colour format `0x12`,
   which the stencil alias does not cover. Static check done 2026-12-15: the

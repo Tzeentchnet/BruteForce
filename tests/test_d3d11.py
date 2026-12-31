@@ -1551,6 +1551,16 @@ def test_polygon_offset_keeps_a_shadow_caster_out_of_its_own_shadow(device, tmp_
     assert_flat_frames(frames, (lit, lit, dark, dark, lit, dark, lit, lit), device)
 
 
+@pytest.mark.parametrize("device", OFFSET_DEVICES)
+def test_shadow_map_without_a_color_surface_is_cleared(device, tmp_path):
+    kind, rest = device.split("-", 1) if "-" in device else (device, "")
+    frames, result = render_frames(
+        f"{kind}-depth-only-map-{rest}", tmp_path / "depth-only-map.raw", 6)
+    assert "depth-only map frames 6" in result.stdout
+    lit, dark = (255, 255, 255), (0, 0, 0)
+    assert_flat_frames(frames, (dark, lit, dark, lit, dark, lit), device)
+
+
 @pytest.mark.parametrize("scale", ["", "-scale2"])
 @pytest.mark.parametrize("device", OFFSET_DEVICES)
 def test_polygon_offset_shows_a_mark_on_a_sloped_wall(device, scale, tmp_path):

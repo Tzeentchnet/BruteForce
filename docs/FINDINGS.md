@@ -369,7 +369,41 @@ results: `analysis\bench\20261230-play-radeon-window-2`.
 - **Fix.** A batch is now also submitted once it has used 128 sets, and has 64
   sets in reserve, one for each surface a change of size can enlarge. The test
   draws 300 times over a CPU-written picture at scale 2 and passes on both GPUs
-  with validation. The fix has not run in the game.
+  with validation. In the [next launch](#a-fifth-radeon-launch-1-to-2-flips-per-second-limited-by-pixels)
+  the game passed this point.
+
+### A fifth Radeon launch: 1 to 2 flips per second, limited by pixels
+
+**One launch, stopped by the user during the size comparison.** The first Vulkan
+gameplay on an AMD GPU: commit `ce0b667` (executable `b7b4ba14b3e6`), the
+integrated Radeon, a 960x720 window, with sound. The Vulkan fix above held: the
+game went from the movie into the tutorial. It was stopped after one complete
+pass over the four sizes. The benchmark asks for two, so these figures were
+taken from its log by hand, without the first 5 flips after each change. Local
+results: `analysis\bench\20261230-play-radeon-window-3`.
+
+| Lines drawn | GPU per flip | Range over 15 flips | Against 720 lines |
+|---|---|---|---|
+| 1440 | 3,201 ms | 3,029-3,780 | 3.63 |
+| 1080 | 1,864 ms | 1,764-2,195 | 2.12 |
+| 720 (the window) | 881 ms | 832-1,033 | 1.00 |
+| 480 | 433 ms | 407-505 | 0.49 |
+
+- **This GPU is the limit, and the pixels are (observed).** Each size drew the
+  same still view with about 1,609 draws and 132,000 vertices. The GPU was busy
+  all the time, nothing else used it, and the renderer waited for it. A straight
+  line fits all four sizes within 3%: 99 ms plus 1.12 microseconds per pixel of
+  the picture. On the RTX 5070 with D3D11, the size made no difference.
+- **That is far too much per pixel (inferred).** It is as if every one of the
+  1,609 draws cost 0.7 ns for each pixel of the whole picture. Two suspects in
+  the Vulkan renderer: one pixel shader interprets the register combiners for
+  every pixel, and every draw begins and ends its own render pass. Neither has
+  been measured separately. D3D11 compiles a shader for each combiner setup and
+  has not been measured on this GPU.
+- **The game slows down below 10 flips per second (observed).** The opening
+  lasts 32 seconds at 13 flips per second or more. In slower launches it took at
+  least 314 flips, whatever the time: 214 seconds here. Counting each flip as at
+  most 0.1 seconds gives 31.5 to 32.2 seconds for nearly all launches.
 
 ### The screens before the tutorial, by draw count
 
@@ -393,7 +427,7 @@ screen instead of at a fixed time.
   presses) starts the longer route through more menus instead.
 - **The rules replayed over recorded launches.** They found the tutorial and the
   same still view in all 114 launches that took this route. A replay cannot test
-  the presses. One launch has: each was needed once
+  the presses. Two launches have: each was needed once
   ([above](#a-fourth-radeon-launch-vulkan-ran-out-of-descriptor-sets-fixed)).
 - **Other menus.** Down on the main menu opens a menu of 299 draws, and A there
   leads to one of 385. B goes back one screen in both (observed in the launch

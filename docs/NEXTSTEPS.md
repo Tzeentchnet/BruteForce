@@ -676,17 +676,20 @@ changes slightly. Every new option is off by default.
      2160, and a 30 ms flip interval at each, because the CPU is the limit
      ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
      This PC's integrated Radeon is a slower one, through Vulkan
-     (`RECOMP_VULKAN_DEVICE`). None of its four launches measured the
-     tutorial. The first three stopped in the menus. In the fourth, the
-     corrected menu steps (`--readiness screens`) worked, and the Vulkan
-     renderer quit at the tutorial's first frame. That is fixed, but only
-     tested synthetically
-     ([FINDINGS](FINDINGS.md#a-fourth-radeon-launch-vulkan-ran-out-of-descriptor-sets-fixed)).
-     Next: the same launch with the fix, in a window, where the picture is
-     720 lines high. Compare 1440, 1080, 720 and 480 lines (ratios 0.5,
-     0.6667, 1 and 1.5) on the still view, then measure the scripted play
-     (`--scene movement`). The tester's ROG Ally is another slower GPU. Each
-     launch needs approval.
+     (`RECOMP_VULKAN_DEVICE`). Its fifth launch reached the tutorial and
+     recorded one pass: 433, 881, 1,864 and 3,201 ms per flip at 480, 720,
+     1080 and 1440 lines. Here the GPU is the limit, and a lower size saves
+     nearly in proportion to its pixels
+     ([FINDINGS](FINDINGS.md#a-fifth-radeon-launch-1-to-2-flips-per-second-limited-by-pixels)).
+   - **First, make Vulkan's pixels cheaper on slow GPUs.** 1 to 2 flips per
+     second is not playable at any size, and upscaling cannot fix that.
+     Measure the two suspects separately with a synthetic scene on the
+     Radeon, without launching the game: the pixel shader that interprets the
+     combiners, and one render pass per draw. Then fix what costs most, keep
+     the pictures identical, and measure one launch. D3D11 on the same GPU
+     would show how much is Vulkan's own; today D3D11 uses the default
+     adapter only. The tester's ROG Ally is another slower GPU. Each launch
+     needs approval.
    - Consider not drawing a refresh that would show the same picture again, on
      both renderers. On a slow GPU that may save more than a lower render size.
      Measure the cost of a repeated refresh first.

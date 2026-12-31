@@ -736,14 +736,14 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
     On Vulkan the fix has been seen working on the title screen, not in play.
 18. **Vulkan no longer stops when a movie ends at a scaled size (2026-12-30;
-    synthetic).** Enlarging a picture that the CPU drew uses a descriptor set
+    synthetic, and in the game on AMD).** Enlarging a picture that the CPU drew uses a descriptor set
     that the batch limit did not count, so the first tutorial frame after a
     movie could need one more than there were
     ([vulkan_backend.c](../src/gpu/vulkan_backend.c)). A retail launch on the
     Radeon stopped there. A synthetic test reproduced it on NVIDIA and AMD and
     passes with the fix
     ([FINDINGS](FINDINGS.md#a-fourth-radeon-launch-vulkan-ran-out-of-descriptor-sets-fixed)).
-    The fixed renderer has not run in the game.
+    In the next launch on the Radeon, the game went on into the tutorial.
 
 ## C. Game audio
 

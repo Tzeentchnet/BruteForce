@@ -605,7 +605,7 @@ clock. It recognises the title screen, the main menu and the campaign menu by
 the number of draws in each frame, presses what each one needs, and repeats a
 press that changed nothing. Use it on a slow GPU, where the timed presses arrive
 before the menus do. At a screen it does not know, it goes back with B, and
-after 10 such presses it stops with an error. It has passed the menus once in the
+after 10 such presses it stops with an error. It has passed the menus twice in the
 game. The draw counts are those of the North American version in English
 ([FINDINGS](FINDINGS.md#the-screens-before-the-tutorial-by-draw-count)).
 

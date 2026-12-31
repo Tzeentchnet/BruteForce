@@ -116,9 +116,13 @@ North American executable.
   ([captures](FINDINGS.md#2026-12-30-upscaling-mip-bias-on-and-off-retail-captures)).
   On a fast GPU a lower resolution does not make the game faster. In one still
   tutorial scene, an RTX 5070 needed 5.0 ms per frame at 720, 960 and 1440
-  lines and 5.1 ms at 2160, while each frame took 30 ms because of the CPU.
-  Slower GPUs, where a lower resolution might help, have not been timed in play
-  ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
+  lines and 5.1 ms at 2160, while each frame took 30 ms because of the CPU
+  ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)). A slow GPU
+  is the opposite. An integrated Radeon with Vulkan needed 433 ms per frame at
+  480 lines and 881 ms at 720, about 1 to 2 frames per second, which is not
+  playable
+  ([FINDINGS](FINDINGS.md#a-fifth-radeon-launch-1-to-2-flips-per-second-limited-by-pixels)).
+  The cause is being worked on. D3D11 has not been timed on a slow GPU.
   **Fixed 2026-12-30, confirmed in the game on D3D11:** at any resolution above
   480p, both hardware renderers showed each frame at that resolution for one
   screen refresh, then its 640x480 copy until the next frame. In a synthetic
@@ -128,7 +132,7 @@ North American executable.
   fix is tested synthetically and on the title screen, and how visible the
   defect was has not been reviewed. Vulkan could also quit when a movie ended
   and the tutorial began, at any resolution above 480p; that is fixed
-  (2026-12-30) but only tested synthetically
+  (2026-12-30), and the game has passed that point on AMD
   ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)). With
   Windows display scaling above 100%, the game used not to be DPI-aware: its
   picture was sized to the scaled-down desktop, and Windows stretched it to

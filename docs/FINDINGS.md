@@ -308,11 +308,80 @@ Local results: `analysis\bench\20261230-scale-steps-radeon`.
 - **So a fullscreen comparison here would mostly measure the display path.** At
   6 ms each, four refreshes are up to 24 of those 40 ms. That is an upper
   estimate: a repeated scaled frame skips the upload and the filter, and its
-  own cost was not measured. The time also includes handing a 3440x1440 picture
+  own cost was not measured. (The launch [below](#a-third-radeon-launch-in-a-window-stopped-in-the-menus)
+  shows that it was much too high.) The time also includes handing a 3440x1440 picture
   to the other GPU, which a handheld driving its own screen does not do.
 - **What follows.** Compare sizes on this GPU in a small window instead.
   Skipping a refresh that would show the same picture again might save a slow
   GPU more than a lower render size does; that is untested.
+
+### A third Radeon launch, in a window: stopped in the menus
+
+**One launch, no table: the new menu steps pressed Down one screen too early.**
+The same executable on Vulkan and the integrated Radeon, for the first time in a
+window. `bench.py --readiness screens` had Down on the main menu, which opens
+another menu. It went back and tried again until its limit. Two extra presses
+added by hand during the launch (the right stick button and Down) did not help.
+The cause was the test's clock: the timed script counts from the first USB
+report, which comes 5.5 to 7.4 seconds after the first flip, and the press times
+had been read as if both started together. The order is corrected
+[below](#the-screens-before-the-tutorial-by-draw-count). Local results:
+`analysis\bench\20261230-play-radeon-window`.
+
+The window and the earlier fullscreen launches drew the same screens at 960x720,
+so they compare what showing them costs. Nothing else used the GPU.
+
+| Screen | Draws | Fullscreen, GPU per flip | Window, GPU per flip |
+|---|---|---|---|
+| Loading and movies | 0 | 7.1 and 9.8 ms (90 and 96% busy) | 4.0 ms (45% busy) |
+| Title screen | 145 | 40.4 and 42.6 ms | 32.3 ms |
+| Main menu | 421 | 76.4 ms | 55.3 ms |
+
+- **The window is cheaper, but the menus stay slow (observed).** The main menu
+  still flipped only every 63 ms. The GPU was 88% busy and reported a mean clock
+  of 1,323 MHz instead of 2,200, so the GPU times are not at equal speed.
+- **So the display path is not most of the time on a drawn screen.** It is while
+  the game draws nothing. On the title screen, the window saved about 9 ms of 41.
+  The upper estimate of 24 ms above was too high.
+- **The window was smaller than its setting.** The launcher's 2x window is
+  1280x960 before Windows' display scaling. At 150% it does not fit this screen,
+  so the picture is 960x720. Render sizes below 480 lines are not used, so the
+  ratios 1.5 and 2 would have been the same size.
+
+### The screens before the tutorial, by draw count
+
+**Each menu draws a constant number of batches while it waits (observed in local
+benchmark runs from 2026-10-29 to 2026-12-30, North American version, English).**
+`bench.py --readiness screens` uses this to press the right button on each
+screen instead of at a fixed time.
+
+| Screen | Draws per flip | Press | Recorded presses that led on |
+|---|---|---|---|
+| Logos, movies, loading | 0, 18 or 36, below 100 | A | |
+| Title screen | 145 (144 in one run) | A | 80 of 80 |
+| Main menu | 421 (420 in one run) | A | 80 of 80 |
+| Campaign menu | 437 to 449 while its entries move in, then 445 or 449 | Down | 60 of 60 |
+| The same, quick campaign selected | 333 | A | 60 of 60 |
+| Tutorial world | first above 400 after loading | none | |
+
+- **How the table was checked.** In the launches whose log holds live presses,
+  the two clocks can be aligned. Each scripted press was then matched with the
+  screen it was made on and the screen that followed. A on the campaign menu (20
+  presses) starts the longer route through more menus instead.
+- **The rules replayed over recorded launches.** They found the tutorial and the
+  same still view in all 114 launches that took this route. A replay cannot test
+  the presses, and no launch has been made with the corrected order.
+- **Other menus.** Down on the main menu opens a menu of 299 draws, and A there
+  leads to one of 385. B goes back one screen in both (observed in the launch
+  above). At a screen it does not know, the benchmark presses B, and it gives up
+  after 10 such presses.
+- **Not every still picture is the still view.** Some launches show a still
+  briefing or fade earlier, with at most 720 draws; the still view itself drew
+  1,492 or more. One older launch had been measured at a picture of 122 draws,
+  which was not the still view. The new rule asks for 1,000 draws.
+- **Why the first Radeon launch went wrong.** The title screen came later than
+  the timed script expected, so every press fell one screen early. Down met the
+  main menu instead of the campaign menu.
 
 ## 2026-12-30 Upscaling mip bias on and off, retail captures
 

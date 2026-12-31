@@ -676,14 +676,17 @@ changes slightly. Every new option is off by default.
      2160, and a 30 ms flip interval at each, because the CPU is the limit
      ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
      This PC's integrated Radeon is a slower one, through Vulkan
-     (`RECOMP_VULKAN_DEVICE`). Neither of its two launches reached the
-     tutorial: the timed menu script fell out of step in the first, and no
-     input took effect in the second. Showing the picture fullscreen also takes
-     most of that GPU's time
-     ([FINDINGS](FINDINGS.md#the-radeon-again-showing-the-picture-takes-most-of-its-time)).
-     Before another launch there: make the menu script follow the screens
-     instead of the clock, and use a small window. The tester's ROG Ally is
-     another slower GPU. Each launch needs approval.
+     (`RECOMP_VULKAN_DEVICE`). None of its three launches reached the
+     tutorial. The timed menu script fell out of step in the first, no input
+     took effect in the second, and the new menu steps pressed Down one screen
+     too early in the third
+     ([FINDINGS](FINDINGS.md#a-third-radeon-launch-in-a-window-stopped-in-the-menus)).
+     The steps (`--readiness screens`) are corrected and agree with every
+     recorded press, but have not run in the game. Next: the same launch in a
+     window, where the picture is 720 lines high. Compare 1440, 1080, 720 and
+     480 lines (ratios 0.5, 0.6667, 1 and 1.5) on the still view, then measure
+     the scripted play (`--scene movement`). The tester's ROG Ally is another
+     slower GPU. Each launch needs approval.
    - Consider not drawing a refresh that would show the same picture again, on
      both renderers. On a slow GPU that may save more than a lower render size.
      Measure the cost of a repeated refresh first.

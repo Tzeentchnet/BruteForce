@@ -6,7 +6,9 @@ script and draw-count threshold are heuristics, not verified state signals.
 For matched audio experiments use --readiness manual: an operator navigates
 to the requested visible state and acknowledges each attempt. Timeouts still
 apply. Movie readiness requires RECOMP_AUDIO=1 because this title skips its
-Bink movies when the runtime audio path is disabled. The executor's
+Bink movies when the runtime audio path is disabled. --readiness screens
+presses its way to the tutorial by recognising each menu instead of by the
+clock, so it also works where the menus are slow. The executor's
 RECOMP_FRAME_STATS then helps find the measured windows:
 
 * world: in legacy mode, the first WORLD_RUN consecutive flips with at least
@@ -23,7 +25,8 @@ RECOMP_FRAME_STATS then helps find the measured windows:
 --scale-steps compares render sizes within one launch instead: as soon as the
 static hold is found, the runtime changes the render size every few flips
 (RECOMP_GPU_SCALE_STEPS) and goes through all sizes several times, so that each
-size draws the same scene under the same conditions.
+size draws the same scene under the same conditions. With --scene movement the
+scripted play follows, at the variant's own render size.
 
 Whole-picture hash changes and the vertex-constant fallback are diagnostics,
 not distinct world frames. Known-black hashes identify only specific surfaces;
@@ -82,6 +85,27 @@ WORLD_RUN = 5
 # route finishes its last scripted press at 62 seconds from the first USB
 # report, so do not consider draw counts until after that route can complete.
 LEGACY_WORLD_NOT_BEFORE_SECONDS = 80.0
+# --readiness screens recognises the title's screens by their draws per flip,
+# which stay constant while a screen waits (FINDINGS). Every press here changes
+# the screen, so one that was not seen can be repeated safely.
+MENU_SCREENS = (
+    ("title", (144, 145), "a:200"),
+    ("main menu", (420, 421), "a:200"),
+    # Settles at 445 or 449 after its entries have moved in. Down selects the
+    # quick campaign, which hides the other entry's text.
+    ("campaign menu", range(437, 450), "down:200"),
+    ("quick campaign", (326, 333), "a:200"),
+)
+LOADING_DRAWS = 100             # loading screens and movies stay below this
+# Nothing is pressed while the title starts, as in the timed script.
+FIRST_PRESS_SECONDS = 20.0
+SCREEN_SECONDS = 1.0            # a screen counts once it has been steady this long
+SCREEN_FLIPS = 5
+SCREEN_REPEAT_SECONDS = 6.0     # before a press that changed nothing is repeated
+UNKNOWN_SCREEN_PRESSES = 10
+# Still pictures before the tutorial's static hold (a briefing, a fade) drew at
+# most 720 batches in local runs, and the hold itself at least 1,500.
+SCREENS_HOLD_DRAWS = 1000
 HOLD_DETECT = 20
 STATIONARY_FRAMES = 120
 MOVEMENT_SECONDS = 40.0
@@ -371,6 +395,63 @@ def validate_performance_variants(variants, args, compiler_comparison=None):
     if ({key: value for key, value in options[0].items() if key not in PERFORMANCE_SWITCHES} !=
             {key: value for key, value in options[1].items() if key not in PERFORMANCE_SWITCHES}):
         raise BenchError("performance variants must have identical nonexperimental options")
+
+
+class MenuRoute:
+    """Chooses the presses that lead from the title's start to the tutorial."""
+
+    def __init__(self):
+        self.start = self.steady_since = None
+        self.steady = None              # what has been on screen, and for how many flips
+        self.flips = 0
+        self.answered = None            # the screen the last press was for
+        self.pressed_at = -math.inf
+        self.campaign_chosen = self.loading = False
+        self.world_run = self.unknown = 0
+
+    @staticmethod
+    def screen(draws):
+        if draws < LOADING_DRAWS:
+            return "loading", "a:200"
+        return next(((name, press) for name, counts, press in MENU_SCREENS if draws in counts),
+                    ("unknown", None))
+
+    def step(self, row):
+        """The next press after this flip, or None; "world" once the tutorial is drawn."""
+        now, draws = row["t"], row["draws"]
+        if self.start is None:
+            self.start = now
+        name, press = self.screen(draws)
+        # Loading screens differ by a few draws; any other screen is one count.
+        key = name if name == "loading" else draws
+        if key != self.steady:
+            self.steady, self.steady_since, self.flips = key, now, 0
+        self.flips += 1
+        if self.campaign_chosen:
+            self.loading = self.loading or name == "loading"
+            self.world_run = self.world_run + 1 if self.loading and draws >= WORLD_DRAWS else 0
+            if self.world_run >= WORLD_RUN:
+                return "world"
+            if self.loading and draws >= WORLD_DRAWS:
+                return None
+        if (now - self.start < FIRST_PRESS_SECONDS or self.flips < SCREEN_FLIPS or
+                now - self.steady_since < SCREEN_SECONDS):
+            return None
+        again = key == self.answered
+        if now - self.pressed_at < (SCREEN_REPEAT_SECONDS if again else SCREEN_SECONDS):
+            return None
+        if name == "quick campaign":
+            self.campaign_chosen = True
+        elif name == "unknown":
+            if now - self.steady_since < SCREEN_REPEAT_SECONDS:
+                return None
+            self.unknown += 1
+            if self.unknown > UNKNOWN_SCREEN_PRESSES:
+                raise BenchError(f"unrecognised menu screen with {draws} draws per flip")
+            # Back towards the title screen, or on towards the tutorial.
+            press = "a:200" if self.campaign_chosen else "b:200"
+        self.answered, self.pressed_at = key, now
+        return press
 
 
 class FrameLog:
@@ -1063,6 +1144,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
             "RECOMP_PAD_SCRIPT", "RECOMP_PAD_LIVE", "RECOMP_FRAME_STATS",
             "RECOMP_WATCHDOG_SECS"}):
         raise BenchError("manual readiness owns pad input, frame statistics, and watchdog paths")
+    route = MenuRoute() if readiness == "screens" else None
     if (readiness == "manual" and ready_state and
             any(term in ready_state.casefold()
                 for term in ("movie", "bink", "cinematic")) and
@@ -1137,7 +1219,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
     profile_callers_enabled = (
         profile and env.get("BRUTEFORCE_PROFILE_CALLERS") == "1"
     )
-    if readiness == "manual":
+    if readiness != "legacy":
         env.pop("RECOMP_PAD_SCRIPT", None)
     wav_path = bench_control.reserve_audio_capture(out_dir, env) if capture_audio else None
     ready = (bench_control.ManualReadiness(out_dir, ready_state, ready_timeout)
@@ -1169,7 +1251,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
         stderr.close()
         raise
     log = FrameLog(frames_path)
-    state = "manual_ready" if ready else "world"
+    state = "manual_ready" if ready else "menus" if route else "world"
     phase = state
     phase_started = 0.0
     marks = {}
@@ -1180,6 +1262,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
     panel_presses = 0
     sent = 0
     input_events = []
+    menu_events = []
     movement_captures = []
     movement_capture_start = None
     world_capture_start = None
@@ -1211,7 +1294,9 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
             "automatic_panel_presses": not no_auto_panels,
         },
         "readiness": {"mode": readiness, "state": ready_state,
-                      "verification": "operator assertion" if ready else "legacy heuristic"},
+                      "verification": "operator assertion" if ready else
+                                      "draws per flip of each screen" if route else
+                                      "legacy heuristic"},
         "audio": {"mode": "on" if bench_control.audio_enabled(env) else "off",
                   "capture_requested": bool(wav_path),
                   "wav_path": str(wav_path) if wav_path else None},
@@ -1232,6 +1317,15 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
             ),
         } if scene == "movement" else None,
     }
+
+    def start_moving(index, now):
+        nonlocal input_start_wall, state
+        state = "moving"
+        marks["input_start"] = index
+        marks["input_start_t"] = rows[index]["t"]
+        if ready:
+            input_start_wall = now
+            marks["input_start_wall_seconds"] = round(now, 3)
 
     def send_script_inputs(elapsed, flip):
         nonlocal sent
@@ -1293,6 +1387,17 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
                 if state == "ready_frames":
                     marks["world"] = i
                     state = "hold"
+                elif state == "menus":
+                    press = route.step(row)
+                    if press == "world":
+                        marks["world"] = i - WORLD_RUN + 1
+                        state = "hold"
+                    elif press:
+                        with live_path.open("a", encoding="ascii") as stream:
+                            stream.write(press + "\n")
+                        menu_events.append({
+                            "input": press, "flip": row["flip"], "draws": row["draws"],
+                            "seconds": round(row["t"] - rows[0]["t"], 2)})
                 elif state == "world":
                     world_run = world_run + 1 if legacy_world_candidate(rows, i) else 0
                     if world_run >= WORLD_RUN:
@@ -1300,7 +1405,8 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
                         state = "hold"
                 elif state == "hold":
                     is_changed, source = changed(rows, i)
-                    hold_run = 0 if is_changed else hold_run + 1
+                    hold_run = (0 if is_changed or (route and row["draws"] < SCREENS_HOLD_DRAWS)
+                                else hold_run + 1)
                     if hold_run >= HOLD_DETECT:
                         marks["hold"] = i - HOLD_DETECT + 1
                         result["change_source"] = source
@@ -1323,7 +1429,10 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
                             scale_steps["ratios"]) * scale_steps["flips"]:
                         marks["steps_end"] = i
                         scale_gate.close(now)
-                        state = "finishing"
+                        if scene == "movement":
+                            start_moving(i, now)
+                        else:
+                            state = "finishing"
                 elif state == "capture":
                     if ready and changed(rows, i)[0]:
                         result["error"] = "operator-confirmed hold changed during capture"
@@ -1364,12 +1473,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
                         else:
                             # The hold does not end by itself in every run
                             # (FINDINGS): input starts once it is measured.
-                            state = "moving"
-                            marks["input_start"] = i
-                            marks["input_start_t"] = rows[i]["t"]
-                            if ready:
-                                input_start_wall = now
-                                marks["input_start_wall_seconds"] = round(now, 3)
+                            start_moving(i, now)
                 elif state == "moving" and not ready:
                     elapsed = row["t"] - marks["input_start_t"]
                     advance_movement(elapsed, i, row["flip"], now, False)
@@ -1443,7 +1547,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
                 result["error"] = f"stalled: no flip for {STALL_SECONDS} s after flip {len(rows)}"
                 break
             time.sleep(0.1)
-    except bench_control.BenchControlError as exc:
+    except (BenchError, bench_control.BenchControlError) as exc:
         result["error"] = str(exc)
     finally:
         profile_gate.close(time.monotonic() - started)
@@ -1466,6 +1570,8 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
     result["state"] = state
     result["panel_presses"] = panel_presses
     result["input_events"] = input_events
+    if route:
+        result["menu_events"] = menu_events
     result["marks"] = marks
     result["wall_seconds"] = round(time.monotonic() - started, 1)
     result["flips"] = len(rows)
@@ -1679,7 +1785,8 @@ def main(argv=None):
     parser.add_argument("--gpu-time", action="store_true",
                         help="record GPU running time per flip (GPU renderers)")
     parser.add_argument("--scale-steps", metavar="RATIOS",
-                        help="compare the GPU time of render sizes within the static hold: "
+                        help="compare the GPU time of render sizes within the static hold, "
+                             "before any --scene movement: "
                              "output lines per rendered line, such as 1,1.5,1.7,2; below 1 "
                              "renders more lines than the window shows. Needs a GPU variant with "
                              "RECOMP_GPU_SCALE=native; implies --gpu-time and --no-profile")
@@ -1712,8 +1819,9 @@ def main(argv=None):
     )
     parser.add_argument("--compare-performance", type=Path, metavar="MATCHES.json",
                         help="evaluate reviewed performance pairs and G2/G3/G4/G5 offline")
-    parser.add_argument("--readiness", choices=("legacy", "manual"), default="legacy",
-                        help="legacy timed menu script, or operator-confirmed visible state")
+    parser.add_argument("--readiness", choices=("legacy", "screens", "manual"), default="legacy",
+                        help="timed menu script (legacy), presses that follow the menu screens, "
+                             "or operator-confirmed visible state")
     parser.add_argument("--ready-state", help="precise visible state the operator must confirm")
     parser.add_argument("--ready-timeout", type=float, default=600.0,
                         help="seconds allowed for manual readiness (default: 600)")
@@ -1784,11 +1892,11 @@ def main(argv=None):
             raise BenchError("Variant names must be distinct")
         scale_steps = None
         if args.scale_steps is not None:
-            if (args.scene != "stationary" or args.capture or args.census or args.dump or
+            if (args.capture or args.capture_movement or args.capture_world or
+                    args.trace_frame or args.census or args.dump or
                     args.profile_callers or args.performance):
-                raise BenchError("--scale-steps requires --scene stationary and cannot be combined "
-                                 "with captures, dumps, a census, --profile-callers or "
-                                 "--performance")
+                raise BenchError("--scale-steps cannot be combined with captures, dumps, a frame "
+                                 "trace, a census, --profile-callers or --performance")
             scale_steps = parse_scale_steps(args.scale_steps, args.scale_step_flips,
                                             args.scale_step_rounds)
             for name, env in variants:

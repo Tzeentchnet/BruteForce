@@ -95,9 +95,9 @@ def game(monkeypatch, tmp_path):
     return started
 
 
-def run(tmp_path, text="1,1.5,1.7,2"):
+def run(tmp_path, text="1,1.5,1.7,2", scene="stationary"):
     return bench.run_once(
-        tmp_path / "run", "steps", "stationary", dict(VARIANT), 1, 900, False, False, "Release",
+        tmp_path / "run", "steps", scene, dict(VARIANT), 1, 900, False, False, "Release",
         scale_steps=bench.parse_scale_steps(text, bench.SCALE_STEP_FLIPS, bench.SCALE_STEP_ROUNDS))
 
 
@@ -139,6 +139,21 @@ def test_sizes_above_the_output_are_compared_with_it(tmp_path, game):
     assert [size["lines"] for size in steps["sizes"]] == [2160, 1440, 720]
     assert steps["reference_lines"] == 1440
     assert steps["sizes"][0]["gpu_time_vs_reference"] == pytest.approx(20.75 / 9.5, abs=0.001)
+
+
+def test_play_follows_the_comparison_at_the_configured_size(tmp_path, game):
+    result = run(tmp_path, scene="movement")
+    assert not result.get("error")
+    assert result["scale_steps"]["passes_per_size"] >= bench.SCALE_STEP_ROUNDS
+    marks = result["marks"]
+    assert marks["steps_end"] == marks["input_start"] < marks["movement_start"]
+    assert result["movement"]["seconds"] == pytest.approx(bench.MOVEMENT_SECONDS, abs=0.5)
+    # Every measured flip was drawn at the window's full size.
+    assert result["movement_gpu"]["gpu_ms_per_flip"] == pytest.approx(9.5, abs=0.002)
+    process, = game
+    assert not process.gate.exists()
+    sent = [event["input"] for event in result["input_events"] if event["kind"] == "script"]
+    assert sent == [line for _, line in bench.MOVEMENT_INPUT]
 
 
 def test_steps_after_the_scene_changes_are_left_out(tmp_path, game, monkeypatch):
@@ -192,7 +207,8 @@ def test_invalid_ratios(text):
     (["--variant", "a:RECOMP_GPU_SCALE=native"], "RECOMP_GPU=d3d11 or vulkan"),
     (["--variant", "a:RECOMP_GPU=d3d11,RECOMP_GPU_SCALE=native,RECOMP_GPU_SCALE_STEPS=1"],
      "RECOMP_GPU_SCALE_STEPS is managed by the benchmark"),
-    (["--scene", "movement"], "--scale-steps requires --scene stationary"),
+    (["--scene", "movement", "--capture-movement"], "cannot be combined"),
+    (["--scene", "movement", "--trace-frame"], "cannot be combined"),
     (["--capture"], "cannot be combined"),
     (["--scale-step-flips", "9"], "--scale-step-flips must be at least 10"),
     (["--scale-step-rounds", "1"], "--scale-step-rounds must be at least 2"),

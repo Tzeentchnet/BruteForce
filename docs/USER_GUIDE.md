@@ -600,6 +600,15 @@ reach the old draw threshold and the validated route must finish first.
 Timings may still need adjustment on another machine or when audio is enabled.
 Leave the variable unset for manual input.
 
+`python tools\bench.py --readiness screens` takes the same route without the
+clock. It recognises the title screen, the main menu and the campaign menu by
+the number of draws in each frame, presses what each one needs, and repeats a
+press that changed nothing. Use it on a slow GPU, where the timed presses arrive
+before the menus do. At a screen it does not know, it goes back with B, and
+after 10 such presses it stops with an error. It has not completed a run in the
+game yet. The draw counts are those of the North American version in English
+([FINDINGS](FINDINGS.md#the-screens-before-the-tutorial-by-draw-count)).
+
 Audio is enabled by default on the command line and in the launcher:
 
 ```powershell
@@ -1303,9 +1312,13 @@ frame, the spread between rounds, and the time relative to the full window
 size. The first 5 frames after each change are left out. If the view starts
 moving, later frames are left out too, and the run fails if fewer than two
 rounds remain. Every size must draw the same scene for a fair comparison, so
-this only works with a still view. The menu script is timed; on a slow GPU,
-add `--readiness manual --ready-state "tutorial opening view"` and go through
-the menus yourself.
+this only works with a still view. The default menu script is timed; on a slow
+GPU, add `--readiness screens`, which waits for each menu.
+
+A still view is not play. Add `--scene movement` to go on with the benchmark's
+scripted play after the comparison: it closes the tutorial's help panels, moves
+the character and turns the camera, and measures 40 seconds of that at the
+variant's own render size.
 
 The benchmark uses three settings that also work alone, only with
 `RECOMP_GPU_SCALE=native` and without `RECOMP_GPU_OUTPUT`:

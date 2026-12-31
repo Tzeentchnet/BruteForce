@@ -528,6 +528,7 @@ foreach ($fixture in @("nv2a_pfb_flush", "nv2a_idle_wait", "nv2a_segments")) {
 python -m pytest -q "$toolkit\tools\recomp\test_store32_hooks.py" `
   --basetemp build\pyt-store
 python -m pytest -q tests\test_bench.py tests\test_bench_steps.py tests\test_bench_control.py `
+  tests\test_bench_screens.py `
   tests\test_bench_world.py tests\test_bench_match.py tests\test_bench_audit.py `
   tests\test_bench_performance.py --basetemp build\pyt-bench
 cmake --build build\performance-main --config Release --target bruteforce_d3d11_test
@@ -628,7 +629,7 @@ python -m pytest -q --basetemp build\artifact-fixtures\pytest-render `
   -k "gpu_audit or window_clip or packed_depth or depth_alias or stencil_alias or traced_glare or pipeline_packed_revision or pipeline_scaled_depth_guest_range or rectangular_clears or gpu_matches_cpu_reference or gpu_scene_has_expected_content or gpu_vertex_culling"
 python -m pytest -q --basetemp build\artifact-fixtures\pytest-benchmark `
   tests\test_bench.py tests\test_bench_steps.py tests\test_bench_control.py `
-  tests\test_bench_world.py `
+  tests\test_bench_screens.py tests\test_bench_world.py `
   tests\test_bench_match.py tests\test_bench_audit.py
 ```
 
@@ -773,6 +774,11 @@ through three sizes twice, and each GPU time row must name the size its frame
 was drawn at. The benchmark tests replace the game with a simulated one whose
 GPU time is known. They cover a scene that starts moving, sizes that turn out
 equal, and other programs on the GPU. None of this measures the game.
+
+`tests\test_bench_screens.py` covers `bench.py --readiness screens` with
+simulated menus at 6 to 143 flips per second: a press that gets lost, a wrong
+menu entry, an unknown screen, a slow start and a still briefing before the
+tutorial. The simulated screens follow recorded draw counts, not the game.
 
 For the focused mipmap and texture-regression matrix, use the same synthetic
 build and set `BRUTEFORCE_TEST_D3D11` as above:

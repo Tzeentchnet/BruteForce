@@ -255,7 +255,8 @@ original-hardware fidelity still needs retail and reference validation.
 **Depth/stencil aliases** is an experimental diagnostic for the reported
 excessive bloom, not a confirmed fix. It markedly darkened one stationary
 gameplay view even with shared presentation off; whether that brightness is
-correct remains unknown. The user also observed the HUD and excessive glow
+correct remains unknown. The shadows of characters and the blur of the zoom
+need neither this option nor **Depth texture aliases**. The user also observed the HUD and excessive glow
 disappearing together in the live window. To isolate its effect, leave shared
 GPU presentation and the other options unchanged. At another resolution than
 480p both aliases are saved but not sent to the game; older launchers refused

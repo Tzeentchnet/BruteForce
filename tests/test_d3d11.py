@@ -1,5 +1,6 @@
 import csv
 from concurrent.futures import ThreadPoolExecutor
+from math import floor
 import os
 from pathlib import Path
 import re
@@ -1700,6 +1701,76 @@ def test_focus_blur_reads_the_drawn_depth_by_default(mode, tmp_path):
                 actual = rgba_at(frames[frame], x, y)
                 assert max(abs(a - b) for a, b in zip(actual, argb(word))) <= 1, (
                     mode, frame, x, y, actual, argb(word)
+                )
+
+
+def shadow_on_ground(case, scale):
+    """How lit each pixel of a ground-shadow frame is, from the scene's description."""
+    x0, y0, x1, y1, func, nearest, address, move, step, border = case
+    size, far, near = SIZE * scale, 0x400201, 0x4001F0
+    x0, y0, x1, y1 = (edge * scale for edge in (x0, y0, x1, y1))
+
+    def wrapped(c, mode):
+        if 0 <= c < size:
+            return c
+        if mode == 1:
+            return c % size
+        if mode == 2:
+            return min(c % (2 * size), 2 * size - 1 - c % (2 * size))
+        return None if mode == 4 and border >= 0 else min(max(c, 0), size - 1)
+
+    def lit(column, row):
+        column, row = wrapped(column, address & 15), wrapped(row, address >> 8)
+        depth = border if None in (column, row) else 0xFFFFFF
+        if None not in (column, row) and x0 <= column < x1 and y0 <= row < y1:
+            depth = far if row < (y0 + y1) / 2 else near
+        return (False, depth < far, depth == far, depth <= far, depth > far, depth != far,
+                depth >= far, True)[func]
+
+    def weights(at):
+        if nearest:
+            return ((floor(at), 1.0),)
+        low = floor(at - 0.5)
+        return (low, low + 1 - (at - 0.5)), (low + 1, at - 0.5 - low)
+
+    def pixel(x, y):
+        return sum(lit(column, row) * a * b
+                   for row, b in weights(((y + 0.5) / scale * step + move / 2) * scale)
+                   for column, a in weights(((x + 0.5) / scale * step + move) * scale))
+
+    return [[sum(pixel(x * scale + i, y * scale + j) for i in range(scale) for j in range(scale))
+             / scale ** 2 for x in range(SIZE)] for y in range(SIZE)]
+
+
+@pytest.mark.parametrize("mode", [
+    "cpu-ground-shadow",
+    "cpu-ground-shadow-vsh",
+    "gpu-ground-shadow-warp",
+    "gpu-ground-shadow-vsh-warp",
+    "gpu-ground-shadow-scale2-warp",
+    pytest.param("gpu-ground-shadow-hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+    pytest.param("gpu-ground-shadow-scale2-hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+def test_characters_cast_shadows_on_the_ground_by_default(mode, tmp_path):
+    # A character's shadow map is depth drawn by the GPU, compared by the draw that
+    # darkens the ground. No option is on: guest memory would leave all of it lit.
+    frames, result = render_frames(mode, tmp_path / "shadow.raw", 24,
+                                   {"RECOMP_HEAP_RECLAIM": "1"})
+    cases = [line.split()[2:] for line in result.stdout.splitlines()
+             if line.startswith("ground-shadow case")]
+    assert len(cases) == 24
+    for index, words in enumerate(cases):
+        case = [float(word) for word in words[:4]] + [int(words[4]), int(words[5])] + [
+            int(words[6], 16), float(words[7]), float(words[8]), int(words[9])]
+        expected = shadow_on_ground(case, 2 if "scale2" in mode else 1)
+        for y in range(SIZE):
+            for x in range(SIZE):
+                actual = rgba_at(frames[index], x, y)
+                color = tuple(part * expected[y][x] for part in (0x80, 0xC0, 0x40, 0xFF))
+                assert max(abs(a - b) for a, b in zip(actual, color)) <= 2, (
+                    mode, index, x, y, actual, color
                 )
 
 

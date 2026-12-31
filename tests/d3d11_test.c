@@ -1744,6 +1744,150 @@ static int scene_focus_blur(const char *out_path, int program, int base)
     return 1;
 }
 
+static const float plane_uv[4][2] = {{0, 0}, {64, 0}, {64, 64}, {0, 64}};
+
+/* What a frame of scene_ground_shadow draws. */
+typedef struct {
+    Pos caster;                 /* left, top, right and bottom in the map */
+    unsigned func, stage;       /* SET_SHADOW_COMPARE_FUNC, texture stage */
+    unsigned nearest, address;  /* magnification filter, SET_TEXTURE_ADDRESS */
+    float move, scale, q;       /* texels added, texels per pixel, divisor */
+    enum { BORDER_LIT, BORDER_NONE, BORDER_DARK } border;   /* the border colour */
+} GroundShadow;
+
+/* A character's shadow on the ground, as the game draws it with default options:
+ * the character alone in a depth buffer without colour, then the ground, then
+ * the ground again where its depth is equal, multiplied by a texture of that
+ * depth buffer (LIN_D24S8, PROJECT3D). Guest memory under the map would make
+ * everything lit. The frames move the map by parts of a texel, read past its
+ * edges with a lit and a dark border, with clamping, wrapping and mirroring, divide by q,
+ * use the three other stages and every comparison. That pass is one triangle:
+ * the CPU renderer draws the shared edge of two twice, which darkens it twice. */
+static int scene_ground_shadow(const char *out_path, int program)
+{
+    static const GroundShadow cases[] = {
+        {{16, 16, 40, 40}, 6, 0, 0, 0x404, 0.0f, 1.0f, 1.0f},
+        {{16, 16, 40, 40}, 6, 0, 0, 0x404, 0.3125f, 1.0f, 1.0f},
+        {{16, 16, 40, 40}, 6, 0, 1, 0x404, 0.3125f, 1.0f, 1.0f},
+        {{16, 16, 40, 40}, 6, 0, 0, 0x404, 0.0f, 0.75f, 1.0f},
+        {{16, 16, 40, 40}, 6, 0, 0, 0x404, 0.0f, 1.0f, 2.0f},
+        {{0, 0, 24, 24}, 6, 0, 0, 0x404, -8.25f, 1.25f, 1.0f},
+        {{0, 0, 24, 24}, 6, 0, 0, 0x404, -8.25f, 1.25f, 1.0f, BORDER_NONE},
+        {{0, 0, 24, 24}, 6, 0, 0, 0x404, -8.25f, 1.25f, 1.0f, BORDER_DARK},
+        {{0, 0, 24, 24}, 6, 0, 0, 0x303, -8.25f, 1.25f, 1.0f},
+        {{0, 0, 24, 24}, 6, 0, 0, 0x101, -8.25f, 1.25f, 1.0f},
+        {{0, 0, 24, 40}, 6, 0, 0, 0x202, -8.25f, 1.25f, 1.0f},
+        {{0, 0, 24, 24}, 6, 0, 1, 0x103, -8.25f, 1.25f, 1.0f},
+        {{0, 40, 24, 64}, 6, 0, 0, 0x401, -8.25f, 1.25f, 1.0f},
+        {{0, 40, 24, 64}, 6, 0, 0, 0x104, -8.25f, 1.25f, 1.0f},
+        {{0, 0, 24, 24}, 6, 1, 0, 0x404, -8.25f, 1.25f, 1.0f},
+        {{0, 0, 24, 24}, 6, 2, 0, 0x404, -8.25f, 1.25f, 1.0f, BORDER_DARK},
+        {{0, 0, 24, 24}, 6, 3, 0, 0x404, -8.25f, 1.25f, 1.0f, BORDER_NONE},
+        {{16, 16, 40, 40}, 0, 0, 0, 0x404, 0.0f, 1.0f, 1.0f},
+        {{16, 16, 40, 40}, 1, 0, 0, 0x404, 0.0f, 1.0f, 1.0f},
+        {{16, 16, 40, 40}, 2, 0, 0, 0x404, 0.0f, 1.0f, 1.0f},
+        {{16, 16, 40, 40}, 3, 0, 0, 0x404, 0.0f, 1.0f, 1.0f},
+        {{16, 16, 40, 40}, 4, 0, 0, 0x404, 0.0f, 1.0f, 1.0f},
+        {{16, 16, 40, 40}, 5, 0, 0, 0x404, 0.0f, 1.0f, 1.0f},
+        {{16, 16, 40, 40}, 7, 0, 0, 0x404, 0.0f, 1.0f, 1.0f},
+    };
+    /* Two depths that compare the other way round if their bytes are mixed up. */
+    enum { FAR_DEPTH = 0x400201, NEAR_DEPTH = 0x4001F0 };
+    static const Pos ground[4] = {{0, 0, FAR_DEPTH, 1}, {64, 0, FAR_DEPTH, 1},
+                                  {64, 64, FAR_DEPTH, 1}, {0, 64, FAR_DEPTH, 1}};
+    static const Pos pass[3] = {{0, 0, FAR_DEPTH, 1}, {128, 0, FAR_DEPTH, 1},
+                                {0, 128, FAR_DEPTH, 1}};
+    static const uint32_t white[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    static const uint32_t soil[4] = {0xFF80C040u, 0xFF80C040u, 0xFF80C040u, 0xFF80C040u};
+    uint32_t low = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t b = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t map = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t z = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    FILE *f = fopen(out_path, "wb");
+    unsigned i, v;
+
+    REQUIRE(low && b && map && z && vb && f, "initialize ground-shadow fixture");
+    memset(guest(map), 0xFF, B_SIZE * B_SIZE * 4);
+    identity_matrix();
+    if (program)
+        load_program();
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        const GroundShadow *c = &cases[i];
+        const unsigned stage = program ? 0 : c->stage;
+        const uint32_t base = 0x1B00 + stage * 0x40;
+        Pos quad[4];
+        float tc[3][4];
+
+        /* The upper half of the caster is as far from the light as the ground. */
+        surface(XBOX_CONTIG_BASE, B_SIZE, map);
+        method(0x1B0C, 0);
+        combiners(0);
+        method(0x0304, 0);
+        method(0x0358, 0);
+        clear(0x03, 0, 0xFFFFFF00u);
+        method(0x030C, 1);
+        method(0x0354, 0x203);
+        method(0x035C, 1);
+        for (v = 0; v < 8; ++v) {
+            const float middle = (c->caster.y + c->caster.w) / 2;
+            quad[v % 4].x = v % 4 == 1 || v % 4 == 2 ? c->caster.z : c->caster.x;
+            quad[v % 4].y = v < 4 ? (v < 2 ? c->caster.y : middle)
+                                  : (v < 6 ? middle : c->caster.w);
+            quad[v % 4].z = v < 4 ? FAR_DEPTH : NEAR_DEPTH;
+            quad[v % 4].w = 1;
+            if (v % 4 == 3)
+                draw(8, quad, white, plane_uv, 4, vb);
+        }
+
+        surface(b, B_SIZE, z);
+        method(0x0358, 0x01010101u);
+        clear(0xF3, 0xFF000000u, 0xFFFFFF00u);
+        draw(8, ground, soil, plane_uv, 4, vb);
+
+        combiners_stage(stage);
+        texture_linear_stage(stage, map, B_SIZE, B_SIZE, B_SIZE * 4, 0x2E);
+        method(base + 0x04, 2u << 4 | 0x2Eu << 8 | 1u << 16 | (c->border == BORDER_NONE ? 2u : 10u));
+        method(base + 0x08, c->address);
+        method(base + 0x14, (c->nearest ? 1u : 2u) << 24 | 4u << 16);
+        method(base + 0x24, c->border == BORDER_DARK ? 0x000000FFu : 0xFFFFFFFFu);
+        for (v = 0; v < 4; ++v)     /* the other stages have the opposite border */
+            if (v != stage) {
+                method(0x1B04 + v * 0x40, 0x00012E20u | (c->border == BORDER_NONE ? 10u : 2u));
+                method(0x1B24 + v * 0x40, c->border == BORDER_DARK ? 0xFFFFFFFFu : 0x000000FFu);
+            }
+        method(0x1E70, 2u << (stage * 5));           /* PROJECT3D */
+        method(0x1E6C, c->func);
+        method(0x0354, 0x202);                       /* EQUAL */
+        method(0x035C, 0);
+        method(0x0304, 1);
+        method(0x0344, 0x306);                       /* DST_COLOR, ZERO */
+        method(0x0348, 0);
+        for (v = 0; v < 3; ++v) {
+            tc[v][0] = (pass[v].x * c->scale + c->move) * c->q;
+            tc[v][1] = (pass[v].y * c->scale + c->move / 2) * c->q;
+            tc[v][2] = FAR_DEPTH * c->q;
+            tc[v][3] = c->q;
+        }
+        if (stage) {
+            method(0x1744 + stage * 4, vb + 0x800 - XBOX_CONTIG_BASE);
+            method(0x1784 + stage * 4, 16u << 8 | 4u << 4 | 2);
+        }
+        draw_with_texcoords(5, pass, white, &tc[0][0], 4, 3, vb);
+        if (stage)
+            method(0x1784 + stage * 4, 2);
+        method(0x0304, 0);
+        method(base + 0x0C, 0);
+        REQUIRE(save_frame(f, b), "save ground-shadow frame");
+        printf("ground-shadow case %g %g %g %g %u %u %x %g %g %d\n", c->caster.x, c->caster.y,
+               c->caster.z, c->caster.w, c->func, c->nearest, c->address, c->move, c->scale,
+               c->border == BORDER_NONE ? -1 : c->border == BORDER_DARK ? 0 : 0xFFFFFF);
+    }
+    REQUIRE(fclose(f) == 0, "close ground-shadow frames");
+    printf("ground-shadow frames %u\n", i);
+    return 1;
+}
+
 /* A plane that rises by dx and dy depth steps per pixel from z0. */
 static void sloped_plane(Pos p[4], float z0, float dx, float dy)
 {
@@ -1757,8 +1901,6 @@ static void sloped_plane(Pos p[4], float z0, float dx, float dy)
         p[i].w = 1;
     }
 }
-
-static const float plane_uv[4][2] = {{0, 0}, {64, 0}, {64, 64}, {0, 64}};
 
 /* SET_POLY_OFFSET_FILL_ENABLE, SCALE_FACTOR and BIAS. The other two enables
  * (points and lines) stay on: they must not move a filled triangle. */
@@ -5754,6 +5896,8 @@ int main(int argc, char **argv)
         strstr(argv[2], "focus-blur") ?
         !scene_focus_blur(argv[3], strstr(argv[2], "vsh") != NULL,
                           strstr(argv[2], "base") != NULL) :
+        strstr(argv[2], "ground-shadow") ?
+        !scene_ground_shadow(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "depth-only-map") ?
         !scene_depth_only_map(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "depth-offset-map") ?

@@ -10,11 +10,60 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 Characters cast no shadows on the GPU renderers
+
+**With the default settings, characters cast no shadows on Direct3D 11 or on Vulkan. Neither could read the game's
+shadow map, and each took plain white for it, which means "in the light everywhere". Both now read the map that they
+drew, at every resolution. Tested, not yet seen in the game.** The user reported it after a Vulkan session with `6feeca6`
+(retail executable, generation `20261230-230818-9602b677`, RTX 5070): "characters are not casting shadows in either DX
+or Vulkan".
+
+*How the game draws a shadow.* From a saved trace with all commands
+(`analysis/bench/depth-clear-offload-census-diagnostic`):
+
+1. The character alone is drawn into a 512x512 depth buffer at `0x81754080`, as seen from the light, without color.
+2. The ground is drawn a second time, only where its depth is the same, and darkens what is there. Texture stage 1 reads the
+   depth buffer as `LIN_D24S8` (`0x2E`) with PROJECT3D: a pixel is lit where the depth in the map is not smaller than its own
+   distance from the light. A second texture, 256x1, fades the shadow. Everything outside the map is lit.
+3. The models of the characters read the same map in stage 2.
+
+*Cause.* The Direct3D 11 log says `cannot decode texture format 0x2E at 0x81754080`, and the stage then reads white. Vulkan
+did the same on purpose, "matching the CPU reference"; the user's session has that message 32 times, the most it
+prints. That was true once, but the CPU renderer has drawn these shadows since the framework took upstream #373. The option
+**Depth texture aliases** makes Direct3D 11 read the map, but it is off by default and works at 480p only.
+
+*Fix.* Both renderers read the map from the color copy of the depth that the
+[zoom's blur](#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance) already uses, which has all 24 bits. The
+pixel shader compares four texels with the distance and then mixes the four answers, as the CPU renderer does. No
+option is needed. The remaining differences:
+
+| Case | Direct3D 11 and Vulkan | CPU renderer |
+| --- | --- | --- |
+| No depth was drawn at that address, or the memory was given out again | lit everywhere, with a message | compares with guest memory, or with the older depth |
+| Resolution above 480p | the map is finer too, so the edges of shadows are sharper | 480p only |
+| The edge that two triangles share | drawn once | drawn twice, so a half-lit pixel there is darkened twice (seen while writing the test) |
+| With one of the alias options on (Direct3D 11, 480p) | mixes the depths first and then compares, as before | compares first |
+
+| Test | Before | After |
+| --- | --- | --- |
+| The passes of a ground shadow with default options in `test_d3d11.py`, 24 frames: CPU (two ways), WARP (two ways and 2x), RTX 5070 (1x and 2x) | the CPU draws the shadow, Direct3D 11 none | 7 of 7 agree with a separate calculation, within 2 of 255 |
+| The same reads in the Vulkan fixture, 24 rounds with both kinds of vertices: RTX 5070 and Radeon, 1x and 2x | lit everywhere (the fix switched off, RTX 5070, 1x) | all agree with a separate calculation, no validation errors |
+
+Each of 17 deliberate faults makes these tests fail in both renderers: for example the wrong comparison, two bytes of the
+depth swapped, the border of another stage, or a copy of the map that is not renewed.
+
+*Not covered:*
+
+- The game itself, with either renderer.
+- The cost. In the traced frame the map is drawn once, so its copy is made once: 512x512, and 2304x2304 at 4.5x. Each pixel that
+  reads the map now loads four texels. Neither has been measured.
+- M01_b, whose missing characters read a map at the same address.
+
 ## 2026-12-31 The zoom's blur now goes by the real distance
 
 **The game blurs the zoomed picture by distance. Direct3D 11 and Vulkan gave that effect old memory instead of the
-depth they had drawn. Both now give it the depth, with the default settings and at every resolution. Tested, not yet
-seen in the game.** This follows from the
+depth they had drawn. Both now give it the depth, with the default settings and at every resolution. The user
+looked at it in the game on Vulkan and found it good; on Direct3D 11 it is tested, but nobody has looked yet.** This follows from the
 [blurred quarter](#2026-12-31-the-blurred-quarter-of-the-zoomed-picture), which has the steps of the effect. The tests
 are synthetic.
 
@@ -46,9 +95,13 @@ the renderers differ from each other, and the game is not known to depend on any
 Each of 13 deliberate faults in the Direct3D 11 code and 12 in Vulkan's makes these tests fail: for example a
 copy that is not renewed, or one of the three ways to draw that does not report its depth.
 
+*In the game* (`6feeca6`, one Vulkan session of 175 seconds, RTX 5070, default settings, 4.5x): the log has "depth surface
+803DC000 is read as a 640x480 color texture (format 0x12) at 2880x2160" and 783 copies, all in one stretch of about 900
+frames. The user zoomed and also looked at bullet marks: "That all looked good visually (zoom, bullets)".
+
 *Not covered:*
 
-- The game itself. Whether this settles player report #9 is therefore open.
+- The game on Direct3D 11 with the default settings, and the view of the player who reported #9.
 - The "and Brutus" shot of Rescue Brutus, which
   [reads the depth in the same way](#other-findings-from-the-review).
 - The cost: one more full-screen pass for each zoomed frame, not measured.
@@ -114,9 +167,10 @@ opening cutscene. The cutscene's interval in the log has 8,816 clears in 2,731 f
 the session before had exactly 3 a frame. No draw was rejected. The picture was not compared with the saved captures, and
 the user did not report on shadows on the ground.
 
-*Not covered:* Vulkan does not read the shadow map at all, so nothing changes there that a player would see. Direct3D 11
-filters the depths and then compares, while the CPU renderer compares four texels and then filters. The edges of shadows
-can therefore differ.
+*Not covered:* at the time, Vulkan did not read the shadow map at all, and Direct3D 11 only with the alias options on. Both
+[read it by default](#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers) since later that day. With an alias option
+on, Direct3D 11 still filters the depths and then compares, while the CPU renderer compares four texels and then filters. The
+edges of shadows can therefore differ.
 
 ## 2026-12-31 The GPU renderers ignored polygon offset
 
@@ -3849,7 +3903,9 @@ native-presentation and default-policy statements remain plans.
 - Non-aliased `LIN_D24S8` cannot be decoded as color by the CPU reference and
   therefore samples white explicitly. Compatible tracked color aliases in
   that format still use the render-target alias path. This does not implement
-  the separate experimental GPU-owned depth-alias behavior.
+  the separate experimental GPU-owned depth-alias behavior. (Since 2026-12-31
+  a depth buffer that Vulkan drew
+  [is read as a shadow map](#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers).)
 - Host color images use BGRA8. This is an observed portability decision:
   the NVIDIA GeForce RTX 5070 did not expose B5G6R5 as a color attachment,
   so RGB565 guest surfaces are explicitly converted on upload/readback. The

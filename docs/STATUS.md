@@ -331,16 +331,20 @@ North American executable.
 - Reported and still open, with no known cause: a black screen that Synchronous
   visibility avoids (#8), and a character standing
   waist-deep in a hillside (#10).
+- **Characters cast no shadows on Direct3D 11 or Vulkan with the default settings. Fixed, not yet seen in the game.** Neither
+  renderer read the game's shadow map; the CPU renderer did. Both now do, at every resolution, and the fix passes its tests
+  ([FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)).
 - Heavy depth-of-field blur (#9) has a likely cause, which is fixed: the Direct3D 11 and Vulkan renderers gave the
-  effect old memory instead of depth. The fix passes its tests, but nobody has looked at it in the game yet
+  effect old memory instead of depth. The user looked at the zoom on Vulkan and found it good. Direct3D 11 passes the
+  same tests, but nobody has looked at it in the game yet
   ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
 - Two faults with **Depth/stencil aliases** on, which is off by default, are fixed. The upper-left quarter of the zoomed
   picture was blurred ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)); the user
   confirmed that fix in the game. The soldier in the tutorial's opening was dark, because his shadow map was never cleared
   ([FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)); the user confirmed that fix
   in the game too. The options stay experimental: other scenes have not been checked again.
-- Direct3D 11 and Vulkan ignored the game's polygon offset, which marks on walls also use. Fixed and tested; whether
-  such marks were missing before, with the default settings, has not been compared in the game
+- Direct3D 11 and Vulkan ignored the game's polygon offset, which marks on walls also use. Fixed and tested. The user found
+  bullet marks good on Vulkan; nobody has looked at them on Direct3D 11, or compared them with the time before the fix
   ([FINDINGS](FINDINGS.md#2026-12-31-the-gpu-renderers-ignored-polygon-offset)).
 - **Sound that stayed off after Windows lost the audio device should now come back by itself.** Seen in
   two sessions; the fix passes its tests, but has not been tried in the game with a real device change

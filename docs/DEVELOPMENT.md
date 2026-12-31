@@ -214,7 +214,8 @@ output, a two-stage register combiner, the default
 texture-zero-times-diffuse combiner, cube-face selection, the explicit
 non-aliased packed-depth fallback, exact texture reuse and source/palette
 rewrites, depth/RGB565 readback, compatible full/self/subregion color aliases,
-the drawn depth read as a color texture (`run_depth_as_color_test`, 1x and 2x),
+the drawn depth read as a color texture (`run_depth_as_color_test`, 1x and 2x)
+and as a shadow map (`run_shadow_map_test`, 1x and 2x),
 clean CPU-written tracked-surface preservation, upload before a later partial
 clear, reported GPU-wins handling for a dirty guest/GPU conflict, and the
 submission wait retained by a guest-coherent full clear,
@@ -755,6 +756,12 @@ The focus-blur tests (`-k focus_blur`) run the zoom's sequence with default opti
 buffer holds something else. Each of the twelve frames reads the depth buffer as a color texture in another situation.
 The `base` variant sets no transform matrix: once one has been set, the renderers' base draw is no longer used. The expected
 values list where the CPU renderer differs.
+
+The ground-shadow test (`-k ground_by_default`) runs the passes of a character's shadow with default options: a caster in a
+depth buffer without color, the ground, and the ground again, darkened where the map is nearer. The program prints what each of
+its 24 frames draws, and the test works out every pixel from that by itself: parts of a texel, the border, wrapping, mirroring,
+clamping, `q`, each stage and each comparison. The darkening pass is one triangle, because the CPU renderer draws an edge
+shared by two twice. The Vulkan fixture's `run_shadow_map_test` does the same.
 
 The depth-ownership fixture (`test_packed_depth_guest_writes_and_ownership`)
 runs once per depth-probe mode: `pass`, the default, where a pass of the

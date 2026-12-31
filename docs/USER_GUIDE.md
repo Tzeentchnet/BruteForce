@@ -1241,7 +1241,10 @@ modes are skipped with a diagnostic. The option is off by default and has not
 established original-hardware equivalence. It cannot be combined with an
 active render scale. With this option on but packed-stencil aliasing off,
 a `0x41` texture over tracked depth is rejected rather than reading
-potentially stale guest bytes; with both options off, legacy behavior remains.
+potentially stale guest bytes. The shadows of characters and the blur of the
+zoom do not need either option: with both off, Direct3D 11 and Vulkan read the
+depth they drew for these, at any resolution
+([RENDERING](RENDERING.md#shadow-maps)).
 
 `RECOMP_GPU_STENCIL_ALIAS=1` enables experimental packed D24S8
 sampling, and with it the `LIN_D24S8` depth-texture sampling above unless
@@ -1285,8 +1288,8 @@ before 2026-12-16; it is much slower in play (about 7 fps in M01_b).
 Neither alias switch establishes a synchronized guest-write/read contract.
 Same-value writes, concurrent writes after a check, unregistered
 suballocations and guest reads of GPU-owned depth can evade detection. The CPU
-reference cannot decode `0x2E`, reads `0x41` from guest bytes, uses a separate
-float depth buffer and does not model stencil. Audit format bindings alone do
+reference reads `0x2E` from its own float depth buffer and `0x41` from guest
+bytes, and does not model stencil. Audit format bindings alone do
 not prove sampling or visible effects.
 
 `RECOMP_GPU_DIRECT_PRESENT=1` lets the D3D11 renderer hand a finished

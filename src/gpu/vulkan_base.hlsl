@@ -169,6 +169,7 @@ cbuffer ExtendedConstants {
     float4 x_vsh_info;
     float4 x_vsh_fog;
     uint4 x_vsh_verify;
+    float4 x_shadow[4];         /* see shadow_words */
 };
 
 [[vk::binding(9, 0)]]
@@ -681,6 +682,76 @@ float4 sample_texture_stage(uint stage, float2 uv)
     return texture3.Sample(sampler3, uv);
 }
 
+float4 load_texture_stage(uint stage, int2 at)
+{
+    if (stage == 0)
+        return texture0.Load(int3(at, 0));
+    if (stage == 1)
+        return texture1.Load(int3(at, 0));
+    if (stage == 2)
+        return texture2.Load(int3(at, 0));
+    return texture3.Load(int3(at, 0));
+}
+
+/*
+ * A shadow map: the color copy of a depth buffer's words, of which four are
+ * compared and the results filtered, as rc_shadow of the CPU renderer does and
+ * GPU_SHADOW_WORDS_HLSL in rc_hlsl.h, which has the same text for Direct3D 11.
+ * x_shadow is the map's size as drawn, the depth of its border (below 0: none)
+ * and gpu_shadow_state.
+ */
+int shadow_wrap(int c, int n, uint mode)
+{
+    if (c >= 0 && c < n)
+        return c;
+    if (mode == 1)
+        return ((c % n) + n) % n;
+    if (mode == 2) {
+        int m = ((c % (2 * n)) + 2 * n) % (2 * n);
+        return m < n ? m : 2 * n - 1 - m;
+    }
+    return clamp(c, 0, n - 1);
+}
+
+float shadow_texel(uint stage, int2 p, float reference)
+{
+    float4 info = x_shadow[stage];
+    uint state = (uint)info.w;
+    int2 n = (int2)info.xy;
+    uint u = (state >> 4) & 7;
+    uint v = (state >> 7) & 7;
+    uint function = state & 7;
+    float depth = info.z;
+    if (depth < 0.0 || !((u == 4 && (p.x < 0 || p.x >= n.x)) ||
+                         (v == 4 && (p.y < 0 || p.y >= n.y)))) {
+        float4 word = round(load_texture_stage(
+            stage, int2(shadow_wrap(p.x, n.x, u), shadow_wrap(p.y, n.y, v))) * 255.0);
+        depth = word.a * 65536.0 + word.r * 256.0 + word.g;
+    }
+    bool lit = function == 7
+            || (function == 1 && depth < reference)
+            || (function == 2 && depth == reference)
+            || (function == 3 && depth <= reference)
+            || (function == 4 && depth > reference)
+            || (function == 5 && depth != reference)
+            || (function == 6 && depth >= reference);
+    return lit ? 1.0 : 0.0;
+}
+
+float shadow_words(uint stage, float2 at, float reference)
+{
+    reference = clamp(reference, 0.0, 16777215.0);
+    if (((uint)x_shadow[stage].w & 8) != 0)
+        return shadow_texel(stage, (int2)floor(at), reference);
+    at -= 0.5;
+    int2 p = (int2)floor(at);
+    float2 f = at - floor(at);
+    return lerp(lerp(shadow_texel(stage, p, reference),
+                     shadow_texel(stage, p + int2(1, 0), reference), f.x),
+                lerp(shadow_texel(stage, p + int2(0, 1), reference),
+                     shadow_texel(stage, p + int2(1, 1), reference), f.x), f.y);
+}
+
 float4 sample_cube_stage(uint stage, float3 direction)
 {
     if (stage == 0)
@@ -873,16 +944,19 @@ float4 extended_ps(ExtendedPixelInput input) : SV_Target
                     sample_cube_stage(stage, coordinates[stage].xyz);
             } else {
                 float2 uv;
-                if (mode == 3) {
+                float q = coordinates[stage].w != 0.0
+                        ? coordinates[stage].w : 1.0;
+                if (mode == 3)
                     uv = coordinates[stage].xy;
-                } else {
-                    float q = coordinates[stage].w != 0.0
-                            ? coordinates[stage].w : 1.0;
+                else
                     uv = coordinates[stage].xy / q;
-                }
                 if ((texture_flags & 2) == 0)
                     uv *= x_texture_info[stage].xy;
-                sampled[stage] = sample_texture_stage(stage, uv);
+                if (((state_textures >> (12 + stage)) & 1) != 0)
+                    sampled[stage] = shadow_words(stage, uv * x_shadow[stage].xy,
+                                                  coordinates[stage].z / q);
+                else
+                    sampled[stage] = sample_texture_stage(stage, uv);
             }
         } else if (mode == 4) {
             sampled[stage] = saturate(coordinates[stage]);

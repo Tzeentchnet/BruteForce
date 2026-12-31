@@ -2366,10 +2366,11 @@ static ID3D11ShaderResourceView *get_packed_depth_texture(const Nv2aTexture *t, 
  * this depth. The CPU renderer answers it too (zbuf_word), and so does Vulkan,
  * at any render scale. NULL leaves the texture to guest memory.
  */
-static ID3D11ShaderResourceView *get_depth_as_color(const Nv2aTexture *t)
+static ID3D11ShaderResourceView *get_depth_as_color(const Nv2aTexture *t,
+                                                    uint32_t *drawn_w, uint32_t *drawn_h)
 {
     static unsigned reports;
-    const int kind = packed_depth_kind(t->color);
+    const int kind = t->color == 0x2E ? PACKED_0x12 : packed_depth_kind(t->color);
     const Surf *color;
     Depth *d = NULL;
     uint32_t w, h;
@@ -2401,6 +2402,8 @@ static ID3D11ShaderResourceView *get_depth_as_color(const Nv2aTexture *t)
         }
         return NULL;
     }
+    *drawn_w = w;
+    *drawn_h = h;
     created = d->packed[kind].w != w || d->packed[kind].h != h;
     if (created && reports < 32) {
         ++reports;
@@ -2409,6 +2412,30 @@ static ID3D11ShaderResourceView *get_depth_as_color(const Nv2aTexture *t)
                 t->color, w, h, reports == 32 ? " (further reports suppressed)" : "");
     }
     return packed_depth_view(d, kind, w, h);
+}
+
+/* With the renderer's default options, a shadow map: the depth buffer that was
+ * drawn, as the colour copy of its words, for GPU_DEPTH_WORDS. PROJECT3D only,
+ * the one way the title reads it. Fills the stage's shader constants. */
+static ID3D11ShaderResourceView *get_shadow_map(const Nv2aTexture *t, uint32_t mode, int cube,
+                                                int stage, float info[4])
+{
+    const uint32_t registers = stage * 0x40;
+    ID3D11ShaderResourceView *srv;
+    uint32_t w, h;
+
+    if (depth_views_enabled() || t->color != 0x2E || mode != 2 || cube)
+        return NULL;
+    srv = get_depth_as_color(t, &w, &h);
+    if (!srv)
+        return NULL;
+    info[0] = (float)w;
+    info[1] = (float)h;
+    info[2] = nv2a_backend_reg(0x1B04 + registers) & 8     /* BORDER_SOURCE: colour */
+            ? (float)(nv2a_backend_reg(0x1B24 + registers) >> 8) : -1.0f;
+    info[3] = (float)gpu_shadow_state(nv2a_backend_reg(0x1E6C), t->filter,
+                                      t->addr_u, t->addr_v);
+    return srv;
 }
 
 static void reject_depth_mode(uint32_t mode, int cube, int base)
@@ -3549,8 +3576,9 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
             return NULL;
         }
     }
-    if (!depth_views_enabled() && !cube) {
-        ID3D11ShaderResourceView *depth = get_depth_as_color(t);
+    if (!depth_views_enabled() && !cube && t->color != 0x2E) {
+        uint32_t w, h;
+        ID3D11ShaderResourceView *depth = get_depth_as_color(t, &w, &h);
         if (depth)
             return depth;
     }
@@ -4707,6 +4735,15 @@ static int xdraw_prepare(const Nv2aSurface *s, const Nv2aXBatch *b)
         }
         if (!b->tex_valid[st] || mode < 1 || mode > 3)
             continue;
+        srv[st] = get_shadow_map(&b->tex[st], mode, b->tex_cube[st], st, c.shadow[st]);
+        if (srv[st]) {
+            key.tex_valid[st] = 1;
+            key.tex_normalized[st] = b->tex_normalized[st];
+            key.tex_depth[st] = GPU_DEPTH_WORDS;
+            c.texinfo[st][0] = 1.0f / b->tex[st].width;
+            c.texinfo[st][1] = 1.0f / b->tex[st].height;
+            continue;
+        }
         srv[st] = get_texture(&b->tex[st], cube, st, &tw, &th, &mip_levels);
         if (!srv[st]) {
             if (s_texture_hard_reject || required_depth_alias(&b->tex[st], cube))
@@ -4717,7 +4754,7 @@ static int xdraw_prepare(const Nv2aSurface *s, const Nv2aXBatch *b)
         key.tex_normalized[st] = b->tex_normalized[st];
         key.tex_cube[st] = (uint8_t)cube;
         if (s_depth_texture && b->tex[st].color == 0x2E) {
-            key.tex_depth[st] = 1;
+            key.tex_depth[st] = GPU_DEPTH_FILTERED;
             key.shadow_func = nv2a_backend_reg(0x1E6C) & 7;
         }
         ss[st] = get_required_sampler(b->tex[st].addr_u, b->tex[st].addr_v,

@@ -1619,8 +1619,9 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     as shader resources. The framework/backend contract also lacks ordered
     guest-write notification and GPU-depth readback/ownership semantics.
     *Evidence:* both variants of the 2026-10-29 movement campaign repeatedly
-    logged failed `0x2E` decodes. Whether those reads explain a visible
-    rendering difference has not been determined. A bright pass also binds
+    logged failed `0x2E` decodes. They are the title's shadow map: without them
+    characters cast no shadows
+    ([FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)). A bright pass also binds
     a tracked GPU depth allocation as a `0x41` texture. A native 640x480 xemu
     Basic Controls match now establishes the visible effect in that state:
     with all other controls fixed, the project frame differs from xemu by
@@ -1652,9 +1653,12 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     [xemu's shader translation](https://github.com/xemu-project/xemu/blob/dc10b4cea96e403d30c17ed53551fdaf023bc17f/hw/xbox/nv2a/pgraph/glsl/psh.c).
     Same-value and unchecked concurrent writes, guest reads, unknown
     suballocations, partial aliases, scaled depth-texture aliases, scaled
-    guest-depth seeding, other formats and CPU `0x2E` decoding remain
-    unsupported. The CPU samples `0x41` guest bytes with a separate float
-    depth buffer and no stencil.
+    guest-depth seeding and other formats remain unsupported by these options. The
+    CPU samples `0x41` guest bytes with a separate float depth buffer and no
+    stencil; it reads `0x2E` from that buffer since merged #373. Without any
+    option, both of this project's back ends read a drawn shadow map from a color
+    copy of its depth and compare before they filter, at any scale
+    ([RENDERING](RENDERING.md#shadow-maps)).
     *Tests:* WARP and hardware fixtures cover every comparison above, below
     and at the reference depth, a bound depth target that is written between
     draws, an unbound target, base draws, and rejected pitch, size, offset,
@@ -4071,12 +4075,14 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     32-bit texture from its own depth buffer if the address matches (`zbuf_word` in `nv2a_pb_exec.c`). It checks neither
     the pitch nor what was drawn there last. So the texture still shows the old depth after a color
     picture was drawn at that address, or after the memory was freed and given out again. A 24-bit buffer that is cleared again as
-    `Z16` is still read as 24-bit.
+    `Z16` is still read as 24-bit. The shadow comparison of merged
+    [#373](https://github.com/sp00nznet/xboxrecomp/pull/373) uses the same lookup (`zbuf_read`).
     *Evidence:* synthetic only, found while giving this project's back ends the same rule. The `cpu-focus-blur` case
     pins what the CPU rasterizer does now ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)). No title is
     known to depend on it.
     *Change:* none. A serial number for each depth buffer and color surface, the allocation's identity and a
-    comparison of the pitch are enough in this project's Direct3D 11 and Vulkan back ends.
+    comparison of the pitch are enough in this project's Direct3D 11 and Vulkan back ends, which use them for color reads and
+    for [shadow maps](RENDERING.md#shadow-maps).
     *Tests:* `test_focus_blur_reads_the_drawn_depth_by_default` lists the expected values of both.
     *Overlap:* checked 2026-12-31 in the titles of the newest 500 pull requests and 300 issues. Only #374 and merged
     [#373](https://github.com/sp00nznet/xboxrecomp/pull/373) (shadow comparison) touch it.

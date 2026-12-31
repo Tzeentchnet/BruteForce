@@ -381,10 +381,10 @@ The implemented alias formats are the observed 32-bit `0x12`, `0x06` and
 `0x2E` cases and 16-bit `0x11`. A surface sampled and then rebound for
 rendering is transitioned back to color-attachment ownership. Incompatible
 formats, pitches, bounds or overlaps still fail explicitly rather than
-sampling stale guest memory. A non-aliased `LIN_D24S8` stage samples white,
-matching the CPU reference's unsupported-format rule; that is not a
-GPU-owned depth-alias implementation. Depth read as `0x12` or `0x1E` is handled
-separately ([Depth read as color](#depth-read-as-color)). These paths have synthetic full-alias,
+sampling stale guest memory. Depth that was drawn here is handled separately,
+read as `0x12` or `0x1E` ([Depth read as color](#depth-read-as-color)) or as
+`0x2E` ([Shadow maps](#shadow-maps)). Any other `LIN_D24S8` stage samples
+white, with a message; the CPU renderer would compare with guest memory. These paths have synthetic full-alias,
 self-alias, subregion, cube-face and packed-depth-fallback coverage. Mipmaps
 remain level-zero-only for aliases; ordinary swizzled, P8 and BC textures can
 expose supplied levels under `RECOMP_GPU_MIPS=1`.
@@ -1380,7 +1380,8 @@ image differences, not proof of G4 equivalence.
 Deterministically unsupported non-P8 CPU decodes, when no GPU decode was
 attempted, receive bounded negative cache entries. Retryable upload failures
 release their slots. In particular, avoiding repeated unsupported `0x2E`
-decodes does **not** implement depth-texture sampling. The user-reported
+decodes does **not** implement depth-texture sampling; a depth buffer that was
+drawn is read before that ([Shadow maps](#shadow-maps)). The user-reported
 default-D3D11 movement regression remains unresolved; see the
 [cache regression evidence](./FINDINGS.md#default-d3d11-movement-regression-2026-10-30).
 
@@ -1415,8 +1416,27 @@ and 0 on Vulkan and the CPU renderer. The conditions:
   its surface a serial number, and the higher one wins. The CPU renderer always answers with the depth.
 - The copy is kept until depth is drawn or cleared again. It holds colors, so filtering works on bytes, as on the CPU.
 
-With `RECOMP_GPU_DEPTH_TEXTURE` or `RECOMP_GPU_STENCIL_ALIAS` on, Direct3D 11 uses the rules below instead
+With `RECOMP_GPU_DEPTH_TEXTURE` or `RECOMP_GPU_STENCIL_ALIAS` on, Direct3D 11 uses the
+[rules for the options](#optional-depth-and-stencil-aliases) instead
 ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
+
+### Shadow maps
+
+The game reads the depth buffer that it drew from the light as `LIN_D24S8` (`0x2E`) with PROJECT3D, for the shadows on the
+ground and on the characters. Direct3D 11 and Vulkan (`get_shadow_map`, `prepare_shadow_map`) use the color copy described above, under the
+same conditions, without an option and at every render scale. `shadow_words` in the pixel shader does what `rc_shadow` does on
+the CPU:
+
+- It loads four texels, or one if the magnification filter is nearest, puts each depth together from its three bytes,
+  compares it with `r / q` by `SET_SHADOW_COMPARE_FUNC`, and then filters the answers. A sampler cannot do this: it would filter the bytes.
+- Wrapping, mirroring and clamping are therefore the shader's own. The border color counts only with BORDER addressing and with
+  the border bit of the texture format, and its upper 24 bits are the depth.
+- The size of the map as drawn, the border's depth and the packed state (`gpu_shadow_state`) are constants of each stage
+  (`shadow[4]`, `x_shadow[4]`). On Direct3D 11 only shaders that need them declare them, so the text of all others, and with it
+  a player's shader cache, stays as it was. On Vulkan a bit for each stage in `state_textures` selects this path.
+
+Other uses of `0x2E`, such as PROJECT2D, still read white. With one of the alias options on, Direct3D 11 filters the depth itself
+and compares once ([FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)).
 
 ### Optional depth and stencil aliases
 
@@ -1456,13 +1476,14 @@ Both options are off by default. Checked snapshots detect many writes, but
 same-value writes, concurrent writes after a check, unregistered
 suballocations and guest reads of GPU-owned contents remain unresolved.
 Conflicting color/depth owners and partial aliases are rejected; depth cubes
-and multi-level depth aliases are unsupported. The CPU reference cannot
-decode `0x2E`: it samples `0x41` from guest bytes, uses a separate float depth
-buffer and does not model stencil. Audit binding rows do not prove that a
+and multi-level depth aliases are unsupported. The CPU reference reads `0x2E`
+from its own float depth buffer, samples `0x41` from guest bytes and does not
+model stencil. Audit binding rows do not prove that a
 texture was sampled or affected visible pixels. With depth aliasing enabled
 but packed-stencil aliasing disabled, a `0x41` texture over tracked depth is
 rejected instead of reading possibly stale guest bytes; with both switches
-off a `0x41` or `0x2E` texture behaves as before. These implementations
+off a `0x41` texture reads guest memory, and [Shadow maps](#shadow-maps)
+applies to `0x2E`. These implementations
 have synthetic coverage but have not established complete gameplay equivalence.
 One native 640x480 xemu Basic Controls match now gives
 the packed-stencil option direct title evidence: with every other diagnostic

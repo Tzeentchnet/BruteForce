@@ -1989,6 +1989,252 @@ static int run_depth_as_color_test(int scaled)
     return 1;
 }
 
+/* What a round of run_shadow_map_test draws. */
+typedef struct {
+    float left, top, right, bottom;     /* the caster in the map */
+    unsigned func, stage;       /* SET_SHADOW_COMPARE_FUNC, texture stage */
+    unsigned nearest, addr_u, addr_v;
+    float move, step, q;        /* texels added, texels per pixel, divisor */
+    int border;                 /* the border's depth, or -1: no border color */
+} ShadowCase;
+
+/* The depths would compare the other way round if their bytes were mixed up. */
+enum { SHADOW_SIZE = 16, SHADOW_FAR = 0x400201, SHADOW_NEAR = 0x4001F0 };
+
+/* The texel of the map at `c` as addressed, or -1 for the border. */
+static int shadow_case_address(int c, int size, unsigned mode, int border)
+{
+    if (c >= 0 && c < size)
+        return c;
+    if (mode == 1)
+        return (c + 8 * size) % size;
+    if (mode == 2) {
+        c = (c + 8 * size) % (2 * size);
+        return c < size ? c : 2 * size - 1 - c;
+    }
+    return mode == 4 && border >= 0 ? -1 : c < 0 ? 0 : size - 1;
+}
+
+static int shadow_case_lit(const ShadowCase *c, int scale, int x, int y)
+{
+    const int size = SHADOW_SIZE * scale;
+    int depth;
+    x = shadow_case_address(x, size, c->addr_u, c->border);
+    y = shadow_case_address(y, size, c->addr_v, c->border);
+    if (x < 0 || y < 0)
+        depth = c->border;
+    else if (x < c->left * scale || x >= c->right * scale ||
+             y < c->top * scale || y >= c->bottom * scale)
+        depth = 0xFFFFFF;
+    else        /* The upper half of the caster is as far as what it shades. */
+        depth = y < (c->top + c->bottom) / 2 * scale ? SHADOW_FAR : SHADOW_NEAR;
+    switch (c->func) {
+    case 0: return 0;
+    case 1: return depth < SHADOW_FAR;
+    case 2: return depth == SHADOW_FAR;
+    case 3: return depth <= SHADOW_FAR;
+    case 4: return depth > SHADOW_FAR;
+    case 5: return depth != SHADOW_FAR;
+    case 6: return depth >= SHADOW_FAR;
+    default: return 1;
+    }
+}
+
+/* How lit a guest pixel is: the mean of its physical pixels, each of them four
+ * comparisons that are then filtered, or one. */
+static float shadow_case_pixel(const ShadowCase *c, int scale, int x, int y)
+{
+    float sum = 0;
+    int i;
+    for (i = 0; i < scale * scale; ++i) {
+        float u = ((x * scale + i % scale + 0.5f) / scale * c->step + c->move) * scale;
+        float v = ((y * scale + i / scale + 0.5f) / scale * c->step + c->move / 2) * scale;
+        int s, t;
+        if (c->nearest) {
+            sum += shadow_case_lit(c, scale, (int)floorf(u), (int)floorf(v));
+            continue;
+        }
+        s = (int)floorf(u -= 0.5f);
+        t = (int)floorf(v -= 0.5f);
+        u -= s;
+        v -= t;
+        sum += (shadow_case_lit(c, scale, s, t) * (1 - u) +
+                shadow_case_lit(c, scale, s + 1, t) * u) * (1 - v) +
+               (shadow_case_lit(c, scale, s, t + 1) * (1 - u) +
+                shadow_case_lit(c, scale, s + 1, t + 1) * u) * v;
+    }
+    return sum / (scale * scale);
+}
+
+/*
+ * A shadow map as the game reads one with default options: a caster drawn into
+ * a depth buffer without color, then LIN_D24S8 at that address with PROJECT3D,
+ * while guest memory there would leave everything lit. Every comparison, stage
+ * and kind of addressing, from the CPU's vertices and from a vertex program.
+ */
+static int run_shadow_map_test(int scale)
+{
+    static const ShadowCase cases[] = {
+        {4, 4, 10, 12, 6, 0, 0, 4, 4, 0.0f, 1.0f, 1.0f, 0xFFFFFF},
+        {4, 4, 10, 12, 6, 0, 0, 4, 4, 0.3125f, 1.0f, 1.0f, 0xFFFFFF},
+        {2, 2, 8, 10, 6, 0, 1, 4, 4, 0.3125f, 1.0f, 1.0f, 0xFFFFFF},
+        {4, 4, 10, 12, 6, 0, 0, 4, 4, 0.0f, 0.75f, 1.0f, 0xFFFFFF},
+        {4, 4, 10, 12, 6, 0, 0, 4, 4, 0.0f, 1.0f, 2.0f, 0xFFFFFF},
+        {0, 0, 6, 6, 6, 0, 0, 4, 4, -2.25f, 1.25f, 1.0f, 0xFFFFFF},
+        {0, 0, 6, 6, 6, 0, 0, 4, 4, -2.25f, 1.25f, 1.0f, 0},
+        {0, 0, 6, 6, 6, 0, 0, 4, 4, -2.25f, 1.25f, 1.0f, -1},
+        {0, 0, 6, 6, 6, 0, 0, 3, 3, -2.25f, 1.25f, 1.0f, 0xFFFFFF},
+        {0, 0, 6, 6, 6, 0, 0, 1, 1, -2.25f, 1.25f, 1.0f, 0xFFFFFF},
+        {0, 0, 6, 10, 6, 0, 0, 2, 2, -2.25f, 1.25f, 1.0f, 0xFFFFFF},
+        {0, 0, 6, 6, 6, 0, 1, 3, 1, -2.25f, 1.25f, 1.0f, 0xFFFFFF},
+        {0, 10, 6, 16, 6, 0, 0, 1, 4, -2.25f, 1.25f, 1.0f, 0xFFFFFF},
+        {0, 10, 6, 16, 6, 0, 0, 4, 1, -2.25f, 1.25f, 1.0f, 0xFFFFFF},
+        {0, 0, 6, 6, 6, 1, 0, 4, 4, -2.25f, 1.25f, 1.0f, 0xFFFFFF},
+        {0, 0, 6, 6, 6, 2, 0, 4, 4, -2.25f, 1.25f, 1.0f, 0},
+        {0, 0, 6, 6, 6, 3, 0, 4, 4, -2.25f, 1.25f, 1.0f, -1},
+        {4, 4, 10, 12, 0, 0, 0, 4, 4, 0.0f, 1.0f, 1.0f, 0xFFFFFF},
+        {4, 4, 10, 12, 1, 0, 0, 4, 4, 0.0f, 1.0f, 1.0f, 0xFFFFFF},
+        {4, 4, 10, 12, 2, 0, 0, 4, 4, 0.0f, 1.0f, 1.0f, 0xFFFFFF},
+        {4, 4, 10, 12, 3, 0, 0, 4, 4, 0.0f, 1.0f, 1.0f, 0xFFFFFF},
+        {4, 4, 10, 12, 4, 0, 0, 4, 4, 0.0f, 1.0f, 1.0f, 0xFFFFFF},
+        {4, 4, 10, 12, 5, 0, 0, 4, 4, 0.0f, 1.0f, 1.0f, 0xFFFFFF},
+        {4, 4, 10, 12, 7, 0, 0, 4, 4, 0.0f, 1.0f, 1.0f, 0xFFFFFF},
+    };
+    static const uint32_t order[6] = { 0, 1, 2, 3, 4, 5 };
+    static float constants[192][4];
+    enum { SIZE = SHADOW_SIZE };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x3B0000;
+    const uint32_t map_va = xbox_ContiguousAlloc(SIZE * SIZE * 4, 4096);
+    uint32_t *pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
+    Nv2aRenderState caster = default_state(), pass = default_state();
+    Nv2aSurface surface;
+    Nv2aCombiner combiner;
+    Nv2aVertex quad[6];
+    Nv2aBatch batch;
+    Nv2aXVertex corners[6];
+    Nv2aXBatch extended;
+    float inputs[6 * 8];
+    uint32_t program[2][4];
+    Nv2aXVsBatch vsh;
+    unsigned round, i, k, path;
+
+    CHECK(map_va, "allocate a shadow map");
+    memset((void *)((uintptr_t)map_va + xbox_GetMemoryOffset()), 0xFF, SIZE * SIZE * 4);
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIZE;
+    surface.pitch = SIZE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    set_clear_rect(0, 0, 0x1000, 0x1000);
+    nv2a_pb_exec_method(0, 0x0208, 0x128);
+    nv2a_pb_exec_method(0, 0x020C, (SIZE * 4) << 16 | SIZE * 4);
+    caster.zeta_va = map_va;
+    caster.depth_test_enable = caster.depth_write = 1;
+    caster.color_mask = 0;
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &caster;
+    memcpy(program, position_and_color, sizeof program);
+    for (round = 0; round < sizeof cases / sizeof cases[0]; ++round) {
+        const ShadowCase *c = &cases[round];
+        Nv2aTexture *texture;
+
+        bruteforce_vulkan_test_clear(&surface, &caster, 0x03, 0, 0xFFFFFF00u);
+        for (i = 0; i < 2; ++i) {
+            const float middle = (c->top + c->bottom) / 2;
+            make_quad(quad, c->left, i ? middle : c->top, c->right, i ? c->bottom : middle,
+                      i ? (float)SHADOW_NEAR : (float)SHADOW_FAR, 0xFFFFFFFFu);
+            bruteforce_vulkan_test_draw(&surface, &batch);
+        }
+
+        memset(&combiner, 0, sizeof combiner);
+        combiner.control = 1;
+        combiner.stage_program = 2u << (c->stage * 5);          /* PROJECT3D */
+        combiner.color_icw[0] = (0x08u + c->stage) << 24 | 0x20u << 16;
+        combiner.alpha_icw[0] = (0x18u + c->stage) << 24 | 0x30u << 16;
+        combiner.color_ocw[0] = combiner.alpha_ocw[0] = 0xCu << 4;
+        nv2a_pb_exec_method(0, 0x1E6C, c->func);
+        for (k = 0; k < 4; ++k) {       /* the other stages have the opposite border */
+            const int own = k == c->stage;
+            nv2a_pb_exec_method(0, 0x1B04 + k * 0x40,
+                                0x00012E22u | ((c->border >= 0) == own ? 8 : 0));
+            nv2a_pb_exec_method(0, 0x1B24 + k * 0x40, own ? (uint32_t)c->border << 8
+                                                          : ~((uint32_t)c->border << 8));
+        }
+        memset(&extended, 0, sizeof extended);
+        extended.vertices = corners;
+        extended.count = 6;
+        extended.state = &pass;
+        extended.rc = &combiner;
+        extended.tex_valid[c->stage] = 1;
+        texture = &extended.tex[c->stage];
+        texture->offset = map_va;
+        texture->width = texture->height = SIZE;
+        texture->pitch = SIZE * 4;
+        texture->color = 0x2E;
+        texture->addr_u = c->addr_u;
+        texture->addr_v = c->addr_v;
+        texture->levels = 1;
+        texture->filter = (4u << 16) | ((c->nearest ? 1u : 2u) << 24);
+        make_quad(quad, 0, 0, SIZE, SIZE, 0, 0xFFFFFFFFu);
+        memset(corners, 0, sizeof corners);
+        for (i = 0; i < 6; ++i) {
+            float *tc = corners[i].tc[c->stage];
+            tc[0] = (quad[i].x * c->step + c->move) * c->q;
+            tc[1] = (quad[i].y * c->step + c->move / 2) * c->q;
+            tc[2] = SHADOW_FAR * c->q;
+            tc[3] = c->q;
+            corners[i].x = inputs[i * 8] = quad[i].x;
+            corners[i].y = inputs[i * 8 + 1] = quad[i].y;
+            corners[i].rhw = inputs[i * 8 + 3] = 1.0f;
+            inputs[i * 8 + 2] = 0.0f;
+            for (k = 0; k < 4; ++k)
+                inputs[i * 8 + 4 + k] = tc[k];
+        }
+        program[1][3] = (0xFu << 12) | (1u << 11) | ((9u + c->stage) << 3) | 1u;   /* oT0.. */
+        memset(&vsh, 0, sizeof vsh);
+        vsh.xb = extended;
+        vsh.program = program;
+        vsh.ninstr = 2;
+        vsh.consts = constants;
+        vsh.inputs = inputs;
+        vsh.input_mask = (1u << 0) | (1u << 3);
+        vsh.ninputs = 2;
+        vsh.nverts = vsh.nindices = 6;
+        vsh.indices = order;
+        vsh.aa[0] = vsh.aa[1] = 1.0f;
+        for (path = 0; path < 2; ++path) {
+            bruteforce_vulkan_test_clear(&surface, &pass, 0xF0, 0xFF204060u, 0);
+            if (path)
+                CHECK(bruteforce_vulkan_test_draw_vsh(&surface, &vsh),
+                      "read a shadow map from a vertex program");
+            else
+                bruteforce_vulkan_test_xdraw(&surface, &extended);
+            CHECK(bruteforce_vulkan_test_readback(color_va), "read back a shadow");
+            for (i = 0; i < SIZE * SIZE; ++i) {
+                const float lit = 255 * shadow_case_pixel(c, scale, (int)(i % SIZE),
+                                                          (int)(i / SIZE));
+                for (k = 0; k < 32; k += 8)
+                    if (fabsf((float)((pixels[i] >> k) & 255) - lit) > 2.0f) {
+                        fprintf(stderr, "shadow map round %u path %u pixel %u,%u:"
+                                        " %08X, expected %.1f\n", round, path,
+                                i % SIZE, i / SIZE, pixels[i], lit);
+                        CHECK(0, "a shadow map darkens what the drawn caster hides");
+                    }
+            }
+        }
+    }
+    for (i = 0; i < 4; ++i)
+        nv2a_pb_exec_method(0, 0x1B04 + i * 0x40, 0);
+    nv2a_pb_exec_method(0, 0x1E6C, 0);
+    nv2a_pb_exec_method(0, 0x0208, 0);
+    nv2a_pb_exec_method(0, 0x020C, 0);
+    CHECK(xbox_ContiguousFree(map_va), "free the shadow map");
+    return 1;
+}
+
 /*
  * Polygon offset on a wall that slopes 1000 depth steps per pixel in x and 300
  * in y (10 and 3 in Z16). Either the mark drawn on it is moved nearer, or the
@@ -2636,6 +2882,7 @@ static int run_scaled_tests(const char *xbe_path)
     CHECK(run_polygon_offset_test(), "offset scaled polygons");
     CHECK(run_depth_only_clear_test(), "clear depth alone");
     CHECK(run_depth_as_color_test(1), "read scaled depth as color");
+    CHECK(run_shadow_map_test(2), "read a scaled shadow map");
     CHECK(run_layout_change_test(1), "run scaled surface layout changes");
     CHECK(run_presentation_test(),
           "run Vulkan presentation fixture with physical sources");
@@ -4710,6 +4957,7 @@ static int run_tests(const char *xbe_path)
     CHECK(run_polygon_offset_test(), "offset polygons");
     CHECK(run_depth_only_clear_test(), "clear depth alone");
     CHECK(run_depth_as_color_test(0), "read depth as color");
+    CHECK(run_shadow_map_test(1), "read a shadow map");
     CHECK(!bruteforce_vulkan_test_texture_aniso(),
           "RECOMP_GPU_ANISO=0 leaves anisotropy off");
     CHECK(run_aniso_probe_test(0), "run the isotropic mip probe");

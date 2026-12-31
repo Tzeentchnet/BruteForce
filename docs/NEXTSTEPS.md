@@ -180,8 +180,9 @@ Completed, superseded and closed boundary entries are in
   current generation; and confirmation, from a player log with the new
   defaults, that the 6 fps dips were cold shader compiles.
 - Both variants of the new movement campaign logged unsupported texture
-  format `0x2E` (`LIN_D24S8`). Its effect on the visible image is not yet
-  established; the CPU reference also lacks a decoder for that format.
+  format `0x2E` (`LIN_D24S8`). Its effect is known since 2026-12-31: it is the
+  shadow map, and without it characters cast no shadows. Fixed in the code
+  ([FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)).
 - Experimental GPU depth aliases cover exact matching D24S8 surfaces,
   with checked guest-memory initialization, clean-owner reseeding and
   conservative rejection of conflicting writes and overlaps. This is
@@ -406,10 +407,12 @@ approval.
    sampling stale bytes. Synthetic fixtures cover changes, guards, lifetime
    reuse, clears, rollback and scaled rejection. Same-value and unchecked
    concurrent writes, guest reads, unknown suballocations and general alias
-   semantics remain open. The CPU reference still cannot decode `0x2E` and
-   does not model stencil. Validate matched gameplay/reference states and
-   establish whether `0x2E` affects visible pixels before considering a
-   default; never treat this conservative detection as synchronization.
+   semantics remain open. The CPU reference does not model stencil. Whether
+   `0x2E` affects visible pixels is settled: it is the shadow map, which both
+   GPU renderers now read by default without this option
+   ([FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)).
+   Validate matched gameplay/reference states before considering a default for
+   the option; never treat this conservative detection as synchronization.
 7. **Points, lines and other dropped primitives.** Synthetic audit fixtures
    now preserve primitive/input counts and bounded, temporal method context;
    they do not prove a dropped request was visible or that a method caused it.
@@ -958,7 +961,7 @@ From the 2026-12-26 review of the open issues:
   memory instead of depth ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)). A second fault, which
   blurred the upper-left quarter when the depth was read correctly, is fixed too
   ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)). *Next:* zooming in the tutorial uses
-  the same effect, so look at it there with Vulkan and Direct3D 11 (F-V3 step 6). The player also asks for a way to
+  the same effect. The user found it good there on Vulkan; Direct3D 11 is left (F-V3 step 6). The player also asks for a way to
   turn the effect off.
 - **Character waist-deep in a hillside (#10).** Needs the level and place, to
   tell a port defect from the original game's behaviour.
@@ -1022,7 +1025,7 @@ is their observation until checked here:
   stay default-off. On 2026-12-31 a dark soldier in the tutorial was traced to a shadow map that was never
   cleared, and fixed; the user confirmed it in the game ([FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)). Missing polygon offset, found on the way, is fixed
   too ([FINDINGS](FINDINGS.md#2026-12-31-the-gpu-renderers-ignored-polygon-offset)), but did not cure him.
-  *Next:* look at bullet marks on walls with the default settings on Direct3D 11 and Vulkan. Then repeat the M01_b
+  The user found bullet marks good on Vulkan. *Next:* look at them on Direct3D 11 with the default settings. Then repeat the M01_b
   run with the aliases on: its shadow map has the same address, so its missing characters may have the same cause.
 - **Rescue Brutus depth of field.** Check whether the "and Brutus" cutscene
   shot goes dark on D3D11: it reads the depth buffer as colour format `0x12`,
@@ -1579,8 +1582,9 @@ Steps, in order:
       disable the option for Vulkan.
    5. Depth-texture and packed-stencil aliases stay unsupported on Vulkan
       while they are experimental on D3D11. The launchers disable them for
-      Vulkan, and explicit variables fail closed. Step 6 is not one of these
-      options: it is always on, and covers only depth read as plain color.
+      Vulkan, and explicit variables fail closed. Steps 6 and 7 are not these
+      options: they are always on, and cover only depth read as plain color and
+      the shadow map.
    6. **Depth read as color for depth of field (2026-12-31).** The zoom looked a
       little blurry. The game blurs it on purpose, but Vulkan feeds the blur old
       memory instead of depth, and so does D3D11 by default
@@ -1591,8 +1595,12 @@ Steps, in order:
       The user confirmed that fix in the game. *Code and tests done:* Vulkan and D3D11 now
       read the depth they drew, by default and at any resolution
       ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
-      *Gate, still open:* the user zooms in the tutorial with default options, once with Vulkan and
-      once with D3D11, and finds near things and far things blurred as they should be. That may settle #9.
+      *Gate, half met:* the user zoomed in the tutorial with default options on Vulkan and found it good. The
+      same with D3D11 is left. That may settle #9.
+   7. **Shadow maps (2026-12-31).** In that session the user saw that characters cast no shadows, on D3D11 either. *Code and
+      tests done:* both renderers read the shadow map they drew, by default and at any resolution
+      ([FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)).
+      *Gate, open:* the user sees the shadows of characters on the ground with default options, once with Vulkan and once with D3D11.
 4. **F-V4: Launcher integration (exposed as experimental first; code and
    tests done 2026-12-14, manual launches open).** Both launchers offer
    **Vulkan (experimental)**, labelled so until F-V7. Each setting now lists

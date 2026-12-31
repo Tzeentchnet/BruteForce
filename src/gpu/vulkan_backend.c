@@ -34,6 +34,7 @@
 #include "gpu_frame_time.h"
 #include "guest_snapshot.h"
 #include "polygon_offset.h"
+#include "rc_hlsl.h"
 #include "render_scale.h"
 #include "renderer_startup.h"
 #include "surface_layout.h"
@@ -355,7 +356,8 @@ typedef struct VulkanFixedState {
     uint32_t final1;
     uint32_t control;
     uint32_t stage_program;
-    uint32_t textures;          /* 3 bits a stage: bound, normalized, cube */
+    uint32_t textures;          /* 3 bits a stage: bound, normalized, cube; then
+                                 * a bit a stage: a shadow map */
     uint32_t clip_planes;
     uint32_t alpha_function;    /* 0 to 7; 7, always, without an alpha test */
     uint32_t window_clip;
@@ -452,6 +454,7 @@ typedef struct VulkanExtendedConstants {
     float vsh_info[4];
     float vsh_fog[4];
     uint32_t vsh_verify[4];
+    float shadow[4][4];         /* map size as drawn, border depth, state */
 } VulkanExtendedConstants;
 
 typedef struct VulkanWindowClipConstants {
@@ -3988,10 +3991,10 @@ static int store_overlapped_surface(VulkanCommandSlot *slot)
 }
 
 /*
- * The depth buffer that a linear 32-bit color texture starts at, if 24-bit
- * depth is what was last drawn there, or NULL: its words are on the GPU and
- * not in guest memory. The CPU renderer answers such a texture from its own
- * depth too (zbuf_word). The size is the texture's at the render scale.
+ * The depth buffer that a linear 32-bit texture starts at, if 24-bit depth is
+ * what was last drawn there, or NULL: its words are on the GPU and not in guest
+ * memory. The CPU renderer answers such a texture from its own depth too
+ * (zbuf_word, zbuf_read). The size is the texture's at the render scale.
  */
 static VulkanDepth *texture_source_depth(const Nv2aTexture *texture,
                                          uint32_t *width, uint32_t *height)
@@ -4001,8 +4004,6 @@ static VulkanDepth *texture_source_depth(const Nv2aTexture *texture,
     VulkanDepth *depth = NULL;
     unsigned i;
 
-    if (texture->color != 0x12 && texture->color != 0x1E)
-        return NULL;
     /* Z16 and Z24S8 use of one address have an image each. */
     for (i = 0; i < s_vk.depth_count; ++i)
         if (s_vk.depths[i].va == texture->offset &&
@@ -4104,6 +4105,41 @@ static VkImageView prepare_depth_texture(VulkanCommandSlot *slot, VulkanDepth *d
     return packed->view;
 }
 
+/*
+ * A shadow map (LIN_D24S8, PROJECT3D, the one way the title reads it) whose
+ * depth was drawn here: the shader compares with the words of the color copy.
+ * Fills the stage's constants and returns its bits for VulkanFixedState, or 0
+ * for prepare_texture to decide.
+ */
+static uint32_t prepare_shadow_map(VulkanCommandSlot *slot, const Nv2aXBatch *batch,
+                                   uint32_t mode, unsigned stage,
+                                   VulkanExtendedConstants *constants, VkImageView *view)
+{
+    const Nv2aTexture *texture = &batch->tex[stage];
+    const uint32_t registers = stage * 0x40;
+    float *info = constants->shadow[stage];
+    VulkanDepth *depth;
+    uint32_t width, height;
+
+    if (texture->color != 0x2E || mode != 2 || batch->tex_cube[stage] ||
+        !texture->width || !texture->height)
+        return 0;
+    depth = texture_source_depth(texture, &width, &height);
+    if (!depth)
+        return 0;
+    *view = prepare_depth_texture(slot, depth, texture, width, height);
+    info[0] = (float)width;
+    info[1] = (float)height;
+    info[2] = nv2a_backend_reg(0x1B04 + registers) & 8     /* BORDER_SOURCE: color */
+            ? (float)(nv2a_backend_reg(0x1B24 + registers) >> 8) : -1.0f;
+    info[3] = (float)gpu_shadow_state(nv2a_backend_reg(0x1E6C), texture->filter,
+                                      texture->addr_u, texture->addr_v);
+    constants->texture_info[stage][0] = 1.0f / texture->width;
+    constants->texture_info[stage][1] = 1.0f / texture->height;
+    return (1u | (batch->tex_normalized[stage] ? 2u : 0u)) << (stage * 3) |
+           1u << (12 + stage);
+}
+
 static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
                            const Nv2aTexture *texture, int cube, unsigned stage,
                            VkImageView *view, VkSampler *sampler)
@@ -4149,8 +4185,8 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
                         " at %08X\n", texture->color, texture->offset);
         abort();
     }
-    depth = faces == 1 ? texture_source_depth(texture, &depth_width, &depth_height)
-                       : NULL;
+    depth = faces == 1 && (texture->color == 0x12 || texture->color == 0x1E)
+          ? texture_source_depth(texture, &depth_width, &depth_height) : NULL;
     if (depth) {
         *view = prepare_depth_texture(slot, depth, texture, depth_width, depth_height);
         *sampler = get_sampler(texture, control0, 1);
@@ -4174,8 +4210,8 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
         static unsigned reports;
         if (reports < 32) {
             ++reports;
-            fprintf(stderr, "[GPU-Vulkan] non-aliased LIN_D24S8 texture at"
-                            " %08X samples white, matching the CPU reference%s\n",
+            fprintf(stderr, "[GPU-Vulkan] the LIN_D24S8 texture at %08X is not a"
+                            " depth buffer drawn here; it samples white%s\n",
                     texture->offset,
                     reports == 32 ? " (further reports suppressed)" : "");
         }
@@ -5113,6 +5149,7 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
     perf_start = vulkan_perf_begin();
     for (stage = 0; stage < 4; ++stage) {
         uint32_t mode = (combiner->stage_program >> (stage * 5)) & 0x1Fu;
+        uint32_t shadow;
         int cube = mode == 3 && batch->tex_cube[stage];
         texture_views[stage] = s_vk.white.view;
         cube_views[stage] = s_vk.white_cube.view;
@@ -5120,6 +5157,12 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
         if (!batch->tex_valid[stage] || mode < 1 || mode > 3)
             continue;
         texture_calls++;
+        shadow = prepare_shadow_map(slot, batch, mode, stage, constants,
+                                    &texture_views[stage]);
+        if (shadow) {
+            state.textures |= shadow;
+            continue;
+        }
         if (!prepare_texture(
                 slot, surface, &batch->tex[stage], cube, stage,
                 cube ? &cube_views[stage] : &texture_views[stage],
@@ -5342,6 +5385,7 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
     perf_start = vulkan_perf_begin();
     for (stage = 0; stage < 4; ++stage) {
         uint32_t mode = (combiner->stage_program >> (stage * 5)) & 0x1Fu;
+        uint32_t shadow;
         int cube = mode == 3 && xb->tex_cube[stage];
         texture_views[stage] = s_vk.white.view;
         cube_views[stage] = s_vk.white_cube.view;
@@ -5349,6 +5393,12 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
         if (!xb->tex_valid[stage] || mode < 1 || mode > 3)
             continue;
         texture_calls++;
+        shadow = prepare_shadow_map(slot, xb, mode, stage, constants,
+                                    &texture_views[stage]);
+        if (shadow) {
+            state.textures |= shadow;
+            continue;
+        }
         if (!prepare_texture(
                 slot, surface, &xb->tex[stage], cube, stage,
                 cube ? &cube_views[stage] : &texture_views[stage],

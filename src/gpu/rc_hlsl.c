@@ -63,12 +63,18 @@ size_t gpu_rc_hlsl(const GpuRcKey *k, char *out, size_t cap)
 {
     Buf b = { out, 0, cap, 0 };
     uint32_t n = k->control & 0xFF, flags = k->control >> 8;
-    int st;
+    int st, words = 0;
     uint32_t s;
 
     if (n > 8)
         n = 8;
-    put(&b, GPU_RC_CBUFFER GPU_WINDOW_CLIP_HLSL GPU_SHADOW_HLSL);
+    for (st = 0; st < 4; st++)
+        words |= k->tex_depth[st] == GPU_DEPTH_WORDS;
+    if (words)
+        put(&b, "%s", GPU_RC_CBUFFER_WITH("  float4 shadow[4];\n")
+                      GPU_WINDOW_CLIP_HLSL GPU_SHADOW_HLSL GPU_SHADOW_WORDS_HLSL);
+    else
+        put(&b, GPU_RC_CBUFFER GPU_WINDOW_CLIP_HLSL GPU_SHADOW_HLSL);
     /* A stage bound to a six-face cube map is a TextureCube. */
     for (st = 0; st < 4; st++)
         put(&b, "%s t%d : register(t%d);\n", k->tex_cube[st] ? "TextureCube" : "Texture2D", st, st);
@@ -126,7 +132,10 @@ size_t gpu_rc_hlsl(const GpuRcKey *k, char *out, size_t cap)
                         " float2 uv = tc[%d].xy / q;\n", st, st, st);
             if (!k->tex_normalized[st])
                 put(&b, "    uv *= texinfo[%d].xy;\n", st);
-            if (k->tex_depth[st]) {
+            if (k->tex_depth[st] == GPU_DEPTH_WORDS) {
+                put(&b, "    T[%d] = shadow_words(t%d, uv * shadow[%d].xy, tc[%d].z / q,"
+                        " shadow[%d]).xxxx; }\n", st, st, st, st, st);
+            } else if (k->tex_depth[st]) {
                 put(&b, "    float d = t%d.Sample(s%d, uv).r * 16777215.0;\n", st, st);
                 if (mode == 2)
                     put(&b, "    float z = clamp(tc[%d].z / q, 0.0, 16777215.0);\n", st);

@@ -63,6 +63,7 @@
 #include "d3d11_device_status.h"
 #include "combiner_state.h"
 #include "guest_snapshot.h"
+#include "polygon_offset.h"
 #include "render_scale_d3d11.h"
 #include "upscale_diag_d3d11.h"
 #include "gpu_frame_time.h"
@@ -522,6 +523,10 @@ static ID3D11InputLayout *s_base_layout, *s_xlayout;
 static ID3D11Buffer *s_base_cb, *s_xcb, *s_window_cb;
 static ID3D11RasterizerState *s_rs;
 static ID3D11RasterizerState *s_rs_cull[2][2];  /* [cull back][front counter-clockwise] */
+/* The same states with a slope-scaled depth bias, for polygon offset. */
+typedef struct { ID3D11RasterizerState *plain, *rs; float slope; } SlopeEntry;
+static SlopeEntry s_rs_slope[64];
+static int s_nrs_slope;
 
 #define MAX_PS 1024
 typedef struct { GpuRcKey key; ID3D11PixelShader *ps; } PsEntry;
@@ -618,6 +623,12 @@ static int scale_resolve_init(void)
         return 0;
     }
     return 1;
+}
+
+static void drop_slope_states(void)
+{
+    while (s_nrs_slope)
+        ID3D11RasterizerState_Release(s_rs_slope[--s_nrs_slope].rs);
 }
 
 static int ensure_device_for_scale(int scale_requested)
@@ -740,6 +751,7 @@ failed:
     if (psb) ID3D10Blob_Release(psb);
     if (xvsb) ID3D10Blob_Release(xvsb);
     free(s_ps); s_ps = NULL;
+    drop_slope_states();
     {
         int back, ccw;
         for (back = 0; back < 2; ++back)
@@ -4472,6 +4484,39 @@ static ID3D11RasterizerState *batch_rs(const Nv2aXBatch *b)
     return s_rs_cull[rs->cull_face != 0x404u][rs->front_face == 0x901u];
 }
 
+/* Polygon offset for filled triangles, as raster_xf_triangle does it on the
+ * CPU: SCALE_FACTOR times the steeper of the depth slopes per pixel, plus BIAS
+ * depth steps. The bias goes into the vertex shader's depth origin, which is
+ * exact at any step size; the slope is the rasterizer's. */
+static ID3D11RasterizerState *offset_rs(ID3D11RasterizerState *plain, float depth[4])
+{
+    float factor, bias;
+    D3D11_RASTERIZER_DESC rd;
+    int i;
+
+    if (!nv2a_polygon_offset(&factor, &bias))
+        return plain;
+    depth[0] -= bias;
+    /* The slope is per pixel drawn, which a render scale makes smaller. */
+    factor *= (float)s_cur->pw / (float)s_cur->w;
+    if (factor == 0.0f)
+        return plain;
+    for (i = 0; i < s_nrs_slope; i++)
+        if (s_rs_slope[i].plain == plain && s_rs_slope[i].slope == factor)
+            return s_rs_slope[i].rs;
+    if (s_nrs_slope == (int)(sizeof s_rs_slope / sizeof s_rs_slope[0]))
+        drop_slope_states();
+    ID3D11RasterizerState_GetDesc(plain, &rd);
+    rd.SlopeScaledDepthBias = factor;
+    if (gpu_call_failed(ID3D11Device_CreateRasterizerState(s_dev, &rd,
+                                                           &s_rs_slope[s_nrs_slope].rs),
+                        "creating polygon-offset state"))
+        return NULL;
+    s_rs_slope[s_nrs_slope].plain = plain;
+    s_rs_slope[s_nrs_slope].slope = factor;
+    return s_rs_slope[s_nrs_slope++].rs;
+}
+
 static GpuRcConsts s_xlast;         /* the last batch's constants, for vsh_readback */
 
 /* Everything a transformed batch needs but its vertices: targets, combiner
@@ -4556,6 +4601,9 @@ static int xdraw_prepare(const Nv2aSurface *s, const Nv2aXBatch *b)
     c.surf[0] = (float)s_cur->w; c.surf[1] = (float)s_cur->h;
     c.surf[2] = 1.0f / s_cur->w; c.surf[3] = 1.0f / s_cur->h;
     depth_consts(rs, c.depth);
+    rst = offset_rs(rst, c.depth);
+    if (!rst)
+        return 0;
     set_alpha_test(rs, c.alpha);
     c.fogc[0] = b->fogc[0]; c.fogc[1] = b->fogc[1]; c.fogc[2] = b->fogc[2];
     for (st = 0; st < 8; st++) {

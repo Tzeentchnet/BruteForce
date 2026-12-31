@@ -4021,7 +4021,25 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     [#411](https://github.com/sp00nznet/xboxrecomp/pull/411) are near it.
     *Before filing:* confirm it in the game, look for a console test once more, search upstream again, and request
     explicit user approval before any issue, pull request or comment.
-    *Status:* local framework patch. Not filed.
+    *Status:* local framework patch. Not filed. The user confirmed the picture in the game on 2026-12-31.
+
+74. **Tell GPU back ends about polygon offset.**
+    *Problem:* the CPU rasterizer applies polygon offset since merged
+    [#375](https://github.com/sp00nznet/xboxrecomp/pull/375), but `Nv2aRenderState` does not carry it, and
+    neither `nv2a_backend.h` nor `nv2a_backend_ext.h` mentions it. A back end that uses all the fields it is given still draws
+    a shadow map without the offset, with no message.
+    *Evidence:* both of this project's back ends had the fault. A character stood completely in his own shadow
+    ([FINDINGS](FINDINGS.md#2026-12-31-a-dark-soldier-the-gpu-renderers-ignored-polygon-offset)).
+    *Change:* none in the framework yet. The back ends read `0x0338`, `0x0384` and `0x0388` with
+    `nv2a_backend_reg` (`src/gpu/polygon_offset.h`). Upstream could add the three values to the state, or
+    name them in the contract's comment as registers to read.
+    *Tests:* this project's `test_polygon_offset_*` and the Vulkan fixture compare with the CPU renderer. A change of the contract
+    would need a check in `tests/nv2a_ffp_backend`.
+    *Overlap:* a search of the pull requests for "polygon offset" on 2026-12-31 found only #375 and two unrelated ones.
+    [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) governs changes of the back-end interface.
+    *Before filing:* settle the form with #306, search again, and request explicit user approval before any issue, pull
+    request or comment.
+    *Status:* recorded gap; worked around in this project. Not filed.
 
 ### Open upstream work to select or coordinate with
 

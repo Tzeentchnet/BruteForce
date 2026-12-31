@@ -1383,6 +1383,15 @@ decodes does **not** implement depth-texture sampling. The user-reported
 default-D3D11 movement regression remains unresolved; see the
 [cache regression evidence](./FINDINGS.md#default-d3d11-movement-regression-2026-10-30).
 
+### Polygon offset
+
+Direct3D 11 and Vulkan move filled triangles in depth while `SET_POLY_OFFSET_FILL_ENABLE` is on, by
+`SCALE_FACTOR` times the steeper depth slope per guest pixel plus `BIAS` steps of the guest's depth format, as
+the CPU renderer does (`src/gpu/polygon_offset.h`). The bias is subtracted from the vertex shader's depth origin. The
+slope is the rasterizer's slope-scaled depth bias, multiplied by the render scale because a drawn pixel is
+smaller than a guest pixel. It applies to transformed batches only, again as on the CPU. The game needs it for its
+shadow map and for `ZBIAS` ([FINDINGS](FINDINGS.md#2026-12-31-a-dark-soldier-the-gpu-renderers-ignored-polygon-offset)).
+
 ### Optional depth and stencil aliases
 
 - `RECOMP_GPU_DEPTH_TEXTURE=1` enables experimental `0x2E` linear D24S8

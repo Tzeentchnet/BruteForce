@@ -884,7 +884,7 @@ was not characterized before the user deferred further audio work.
 
 **Sound does not return after the audio device is lost (found 2026-12-31).** Fixed in framework patch
 0067 and tested outside the game ([FINDINGS](FINDINGS.md#2026-12-31-the-sound-comes-back-after-windows-loses-the-audio-device),
-[UPSTREAM](UPSTREAM.md) item 72). *Gate:* in one game session, change or restart the audio device; the
+[UPSTREAM](UPSTREAM.md) item 72). A session with the fix had normal sound, but no device was lost in it. *Gate:* in one game session, change or restart the audio device; the
 sound returns, and the log names the loss and the return.
 
 **Remaining validation**
@@ -1018,10 +1018,10 @@ is their observation until checked here:
   with every setting: in the vignette after Brutus is freed no characters
   appear and the heat-vision effect shows nothing; with the aliases on, the
   vision-mode demonstration also had missing square blocks. The aliases
-  stay default-off. On 2026-12-31 the user saw a very dark character and an odd square of rock
-  behind it in a cutscene with the aliases on, and neither with them off. Look at that scene again
-  with [patch 0068](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture): wrongly written depth
-  may or may not be the cause.
+  stay default-off. On 2026-12-31 a soldier who shadowed himself was traced to missing polygon offset in
+  both GPU renderers and fixed ([FINDINGS](FINDINGS.md#2026-12-31-a-dark-soldier-the-gpu-renderers-ignored-polygon-offset)).
+  *Next:* look at the opening cutscene of the tutorial again with the aliases on, and at bullet marks on walls with
+  the default settings on Direct3D 11 and Vulkan. Then repeat the M01_b run: its shadow map has the same address.
 - **Rescue Brutus depth of field.** Check whether the "and Brutus" cutscene
   shot goes dark on D3D11: it reads the depth buffer as colour format `0x12`,
   which the stencil alias does not cover. Static check done 2026-12-15: the
@@ -1583,7 +1583,7 @@ Steps, in order:
       A session with D3D11's aliases on confirmed that the zoom reads depth this way, and showed
       a second fault, now fixed: the blur's own passes overwrote a quarter of that depth
       ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)).
-      *Next:* confirm that fix in the game. Then let
+      The user confirmed that fix in the game. *Next:* let
       Vulkan sample its tracked depth for format `0x12` at any resolution, as the CPU
       renderer does, and test the whole sequence of the zoom there. Then do the same for D3D11
       without the experimental option. That may settle #9.

@@ -10,19 +10,76 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 A dark soldier: the GPU renderers ignored polygon offset
+
+**With the shadow map in use, the soldier in the opening cutscene of the tutorial stood completely in his
+own shadow. Direct3D 11 and Vulkan ignored the game's polygon offset. Both now apply it as the CPU
+renderer does; tested, not yet seen in the game.** Retail executable, commit `5420c14`, generation
+`20261230-230818-9602b677`, RTX 5070, Direct3D 11 at 480p with Depth/stencil aliases on.
+
+*Observed.* The user's picture shows the soldier evenly dark from head to foot, in a scene that is otherwise lit
+as before. Saved captures of the same shot show him brightly lit in all three references:
+
+| Capture | The soldier | The block of rock behind him |
+| --- | --- | --- |
+| xemu 0.8.139 (2026-11-11) | lit | there, partly outside the picture |
+| CPU renderer (2026-12-11) | lit | there |
+| Direct3D 11, aliases off (2026-12-11) | lit | there |
+| Direct3D 11, aliases on (today) | dark | there |
+
+- **The odd square of rock is not a fault.** It belongs to the level: a stack of stone blocks.
+- The user saw the soldier dark "even with depth textures off". The log and the settings of that start show **Depth
+  texture aliases** off but **Depth/stencil aliases** still on, which turns the other one on as well. So the shadow map
+  was in use both times. With both off, Direct3D 11 cannot read it (`cannot decode texture format 0x2E at
+  0x81754080`), and he is lit, as the user first reported.
+
+*Cause.* The game draws the soldier into a 512x512 depth buffer as seen from the light, and then asks for each
+pixel whether it is nearer to the light than that. For the same surface the two depths are equal, so the
+game moves the first one back a little: polygon offset (`SET_POLY_OFFSET_FILL_ENABLE`, `0x0338`, with a scale at
+`0x0384` and a bias at `0x0388`). The framework's CPU renderer does this. Our Direct3D 11 and Vulkan renderers never
+did, so the soldier's lit side failed the comparison against itself.
+
+*How much the game uses it.* A saved register census of a tutorial run
+(`analysis/bench/depth-clear-offload-census-diagnostic`):
+
+| Enabled for | Batches | Vertices per batch | Probably |
+| --- | ---: | ---: | --- |
+| filled triangles only | 912 | 1,837 | models drawn into the shadow map |
+| points, lines and filled triangles (Direct3D's `ZBIAS`) | 31,979 | 5 | small flat pieces, such as marks on walls |
+| nothing | 81,042 | 120 | everything else |
+
+The second kind does not need the experimental option. **Such marks may therefore have flickered or been missing on
+Direct3D 11 and Vulkan with the default settings.** Nobody has compared that in the game yet.
+
+*Fix.* The bias moves the depth in the vertex shader, which is exact in every depth format, also on graphics cards
+without a 24-bit one. The slope uses the graphics card's own setting, multiplied by the render scale, so that the offset
+stays the same distance at a higher resolution.
+
+| Test | Before | After |
+| --- | --- | --- |
+| A caster in its own shadow map, Direct3D 11: WARP and RTX 5070, both vertex paths | 3,600 of 3,600 pixels dark, 4 of 4 fail | all lit, as on the CPU |
+| A mark on a sloped wall, the same at 480p and 2x scale, Z24 and Z16 | 8 of 8 fail | pass |
+| The same on Vulkan, RTX 5070 and Radeon, normal and scaled | not run | pass, no validation errors |
+
+Without the slope, without the bias, or without the scale factor the tests fail again in both renderers. They place the
+offset to within 8 depth steps of 1,020 or 2,020.
+
+*Not covered:* offset for points and lines, which the CPU renderer does not apply either. On Vulkan a surface that the
+offset pushes past the near or far end is cut off there instead of stopping at it.
+
 ## 2026-12-31 The blurred quarter of the zoomed picture
 
 **With Depth/stencil aliases on, the upper-left quarter of the zoomed picture was blurred. Our renderers
 wrote depth during passes that have the depth test off. Fixed for the CPU renderer (patch 0068) and Direct3D 11,
-and tested; not yet checked in the game.** Retail executable, commit `c621fdd`, generation
+and tested. The user confirmed it in the game: "zoom looked fine".** Retail executable, commit `c621fdd`, generation
 `20261230-230818-9602b677`, RTX 5070, Direct3D 11 at 480p.
 
 *Observed.* The user zoomed in the tutorial with the option on and then with it off, in two sessions:
 
 - On: the upper-left quarter is much more blurred than the rest, near and far alike. Its edges run exactly
   through the crosshair. The user reports no such fault with the option off.
-- On, in a cutscene: a character is very dark, and an odd square of rock texture stands behind it. The user did
-  not see this with the option off either. **It is not explained**, and may have another cause.
+- On, in a cutscene: a character is very dark, and an odd square of rock texture stands behind it. That has
+  [another cause](#2026-12-31-a-dark-soldier-the-gpu-renderers-ignored-polygon-offset).
 - The log of the first session has no rejected depth texture, and 6 render-to-texture samples per flip while
   zoomed. So the zoom does read the depth buffer as color, which had been a hypothesis.
 

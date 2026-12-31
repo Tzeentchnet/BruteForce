@@ -333,10 +333,11 @@ North American executable.
   waist-deep in a hillside (#10).
 - Heavy depth-of-field blur (#9) has a likely cause: the Direct3D 11 and Vulkan renderers give the
   effect old memory instead of depth. Not fixed yet.
-- With **Depth/stencil aliases** on, the upper-left quarter of the zoomed picture was blurred. The cause is
-  fixed, and tests show it; the game has not been checked yet. A dark character and an odd square of rock
-  in a cutscene with the same option are not explained
-  ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)). The option is off by default.
+- Two faults with **Depth/stencil aliases** on, which is off by default, are fixed. The upper-left quarter of the zoomed
+  picture was blurred ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)); the user
+  confirmed that fix in the game. The soldier in the tutorial's opening stood in his own shadow
+  ([FINDINGS](FINDINGS.md#2026-12-31-a-dark-soldier-the-gpu-renderers-ignored-polygon-offset)); that fix passes its tests
+  and has not been seen in the game yet. It may also bring back marks on walls with the default settings.
 - **Sound that stayed off after Windows lost the audio device should now come back by itself.** Seen in
   two sessions; the fix passes its tests, but has not been tried in the game with a real device change
   ([FINDINGS](FINDINGS.md#2026-12-31-the-sound-comes-back-after-windows-loses-the-audio-device)). A game started without any audio

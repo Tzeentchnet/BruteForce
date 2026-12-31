@@ -1647,6 +1647,128 @@ static void set_clear_rect(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
  * renders into a 16x16 physical image. Edges chosen on even physical pixels
  * make every checked guest pixel exact after the box downsample.
  */
+/*
+ * Polygon offset on a wall that slopes 1000 depth steps per pixel in x and 300
+ * in y (10 and 3 in Z16). Either the mark drawn on it is moved nearer, or the
+ * wall itself is moved back, as a shadow map's caster. `past` is how far the
+ * mark is behind the wall: a little less than the offset shows, a little more
+ * does not. For batches transformed on the CPU and by a vertex program.
+ */
+static int run_polygon_offset_test(void)
+{
+    enum { SIZE = 16 };
+    static const struct {
+        int z16, wall, mark;
+        float factor, bias, past;
+        int shows;
+    } cases[] = {
+        { 0, 0, 1, -1.0f, -20.0f, 1012.0f, 1 }, { 0, 0, 1, -1.0f, -20.0f, 1028.0f, 0 },
+        { 0, 1, 0, 2.0f, 20.0f, 2012.0f, 1 },   { 0, 1, 0, 2.0f, 20.0f, 2028.0f, 0 },
+        { 0, 0, 0, -1.0f, -20.0f, 8.0f, 0 },    { 0, 0, 0, -1.0f, -20.0f, -8.0f, 1 },
+        { 1, 0, 1, -1.0f, -20.0f, 27.0f, 1 },   { 1, 0, 1, -1.0f, -20.0f, 33.0f, 0 },
+    };
+    static const float corners[4][2] = { { 0, 0 }, { SIZE, 0 }, { SIZE, SIZE }, { 0, SIZE } };
+    static const uint32_t order[6] = { 0, 1, 2, 0, 2, 3 };
+    static const uint32_t program[2][4] = {
+        { 0, (1u << 21) | 0x1Bu, 2u << 26, (0xFu << 12) | (1u << 11) },
+        { 0, (1u << 21) | 0x1Bu | (3u << 9), 2u << 26,
+          (0xFu << 12) | (1u << 11) | (3u << 3) | 1u },
+    };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x3A0000;
+    const uint32_t depth_va = XBOX_CONTIG_BASE + 0x3A1000;
+    uint32_t *pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
+    static float constants[192][4];
+    Nv2aRenderState state = default_state();
+    Nv2aSurface surface;
+    Nv2aXVertex quad[6];
+    Nv2aXBatch batch;
+    Nv2aXVsBatch vsh;
+    float inputs[4 * 8];
+    unsigned c, form, pass, i;
+
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIZE;
+    surface.pitch = SIZE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    set_clear_rect(0, 0, SIZE, SIZE);
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &state;
+    memset(&vsh, 0, sizeof vsh);
+    vsh.xb.state = &state;
+    vsh.program = program;
+    vsh.ninstr = 2;
+    vsh.consts = constants;
+    vsh.inputs = inputs;
+    vsh.input_mask = (1u << 0) | (1u << 3);
+    vsh.ninputs = 2;
+    vsh.nverts = 4;
+    vsh.indices = order;
+    vsh.nindices = 6;
+    vsh.aa[0] = vsh.aa[1] = 1.0f;
+    state.zeta_va = depth_va;
+    state.depth_test_enable = 1;
+    state.depth_write = 1;
+    nv2a_pb_exec_method(0, 0x0330, 1);       /* points and lines: not these */
+    nv2a_pb_exec_method(0, 0x0334, 1);
+    for (c = 0; c < sizeof cases / sizeof cases[0]; ++c)
+        for (form = 0; form < 2; ++form) {
+            const float dx = cases[c].z16 ? 10.0f : 1000.0f, dy = dx * 0.3f;
+            union { float value; uint32_t bits; } factor, bias;
+
+            factor.value = cases[c].factor;
+            bias.value = cases[c].bias;
+            nv2a_pb_exec_method(0, 0x0208, cases[c].z16 ? 0x118 : 0x128);
+            nv2a_pb_exec_method(0, 0x0384, factor.bits);
+            nv2a_pb_exec_method(0, 0x0388, bias.bits);
+            state.depth_func = 0x201;
+            bruteforce_vulkan_test_clear(&surface, &state, 0xF3, 0xFF000000,
+                                         cases[c].z16 ? 0xFFFF : 0xFFFFFF00);
+            for (pass = 0; pass < 2; ++pass) {
+                float corner[4][4], shade = pass ? 1.0f : 0.0f;
+
+                for (i = 0; i < 4; ++i) {
+                    corner[i][0] = corners[i][0];
+                    corner[i][1] = corners[i][1];
+                    corner[i][2] = (cases[c].z16 ? 20000.0f : 4000000.0f)
+                                 + dx * corners[i][0] + dy * corners[i][1]
+                                 + (pass ? cases[c].past : 0.0f);
+                    corner[i][3] = 1.0f;
+                    memcpy(&inputs[i * 8], corner[i], sizeof corner[i]);
+                    inputs[i * 8 + 4] = inputs[i * 8 + 5] = shade;
+                    inputs[i * 8 + 6] = inputs[i * 8 + 7] = 1.0f;
+                }
+                memset(quad, 0, sizeof quad);
+                for (i = 0; i < 6; ++i) {
+                    memcpy(&quad[i], corner[order[i]], sizeof corner[0]);
+                    quad[i].d0[0] = quad[i].d0[1] = shade;
+                    quad[i].d0[2] = quad[i].d0[3] = 1.0f;
+                }
+                nv2a_pb_exec_method(0, 0x0338, pass ? cases[c].mark : cases[c].wall);
+                if (form)
+                    CHECK(bruteforce_vulkan_test_draw_vsh(&surface, &vsh),
+                          "draw an offset vertex-program quad");
+                else
+                    bruteforce_vulkan_test_xdraw(&surface, &batch);
+            }
+            CHECK(bruteforce_vulkan_test_readback(color_va), "read back a polygon offset");
+            for (i = 0; i < SIZE * SIZE; ++i)
+                if (pixels[i] != (cases[c].shows ? 0xFFFFFFFFu : 0xFF0000FFu)) {
+                    fprintf(stderr, "polygon offset case %u, form %u: pixel %u is %08X\n",
+                            c, form, i, pixels[i]);
+                    CHECK(0, "polygon offset moves filled triangles as the CPU renderer does");
+                }
+        }
+    nv2a_pb_exec_method(0, 0x0330, 0);
+    nv2a_pb_exec_method(0, 0x0334, 0);
+    nv2a_pb_exec_method(0, 0x0338, 0);
+    nv2a_pb_exec_method(0, 0x0208, 0);
+    return 1;
+}
+
 static int run_scaled_render_test(void)
 {
     const uint32_t color_va = XBOX_CONTIG_BASE + 0x70000;
@@ -2174,6 +2296,7 @@ static int run_scaled_tests(const char *xbe_path)
     }
     CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
     CHECK(run_scaled_render_test(), "run scaled Vulkan rendering fixture");
+    CHECK(run_polygon_offset_test(), "offset scaled polygons");
     CHECK(run_layout_change_test(1), "run scaled surface layout changes");
     CHECK(run_presentation_test(),
           "run Vulkan presentation fixture with physical sources");
@@ -4245,6 +4368,7 @@ static int run_tests(const char *xbe_path)
     CHECK(bruteforce_vulkan_test_native_present(), "Vulkan presents by default");
     CHECK(run_render_test(), "run Vulkan rendering fixture");
     CHECK(run_layout_change_test(0), "run surface layout changes");
+    CHECK(run_polygon_offset_test(), "offset polygons");
     CHECK(!bruteforce_vulkan_test_texture_aniso(),
           "RECOMP_GPU_ANISO=0 leaves anisotropy off");
     CHECK(run_aniso_probe_test(0), "run the isotropic mip probe");

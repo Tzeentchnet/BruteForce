@@ -267,6 +267,10 @@ block-compressed, paletted, mip, cube and rejected declarations. These tests
 establish the game-data-free WSI ownership boundary, not retail native
 presentation, broader retail parity, or performance.
 
+Polygon offset is checked on a sloped wall: a mark a little less than the offset behind it
+must show, one a little more behind it must not. It runs in 24-bit and 16-bit depth, for both ways to
+transform vertices, and again at a render scale.
+
 The Vulkan fixture also rejects an unsupported `RECOMP_GPU_OUTPUT` and an
 out-of-range scale before startup. Because the scale configuration is
 committed once per process, it then re-runs itself with `--scaled` and
@@ -732,6 +736,11 @@ that both renderers use: a change of any byte, guard and no-access pages, freed
 and reused blocks, and other threads that write or allocate meanwhile. It checks
 the answers against a copy followed by a comparison. It does not cover an
 allocation that changes in the middle of one comparison.
+
+The polygon-offset tests (`-k polygon_offset`) run on the CPU renderer, WARP and the hardware device, with both vertex
+paths. A surface that draws its own shadow map with the offset must be lit, and a mark on a sloped wall must
+show in 24-bit and 16-bit depth, at 480p and at twice that. The amount is checked to within 8 depth
+steps.
 
 The depth-ownership fixture (`test_packed_depth_guest_writes_and_ownership`)
 runs once per depth-probe mode: `pass`, the default, where a pass of the

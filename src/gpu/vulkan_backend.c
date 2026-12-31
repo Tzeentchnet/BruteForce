@@ -33,6 +33,7 @@
 #include "draw_census.h"
 #include "gpu_frame_time.h"
 #include "guest_snapshot.h"
+#include "polygon_offset.h"
 #include "render_scale.h"
 #include "renderer_startup.h"
 #include "surface_layout.h"
@@ -154,6 +155,7 @@ typedef struct VulkanFunctions {
     PFN_vkCmdSetViewport CmdSetViewport;
     PFN_vkCmdSetScissor CmdSetScissor;
     PFN_vkCmdSetBlendConstants CmdSetBlendConstants;
+    PFN_vkCmdSetDepthBias CmdSetDepthBias;
     PFN_vkCmdPushConstants CmdPushConstants;
     PFN_vkCmdResetQueryPool CmdResetQueryPool;
     PFN_vkCmdBeginQuery CmdBeginQuery;
@@ -917,6 +919,7 @@ static BruteforceRendererStartupResult load_device_functions(void)
     LOAD_DEVICE(CmdSetViewport, CmdSetViewport);
     LOAD_DEVICE(CmdSetScissor, CmdSetScissor);
     LOAD_DEVICE(CmdSetBlendConstants, CmdSetBlendConstants);
+    LOAD_DEVICE(CmdSetDepthBias, CmdSetDepthBias);
     LOAD_DEVICE(CmdPushConstants, CmdPushConstants);
     LOAD_DEVICE(CmdResetQueryPool, CmdResetQueryPool);
     LOAD_DEVICE(CmdBeginQuery, CmdBeginQuery);
@@ -2478,6 +2481,7 @@ static VkPipeline create_pipeline(const VulkanPipelineKey *key, VkResult *creati
         VK_DYNAMIC_STATE_VIEWPORT,
         VK_DYNAMIC_STATE_SCISSOR,
         VK_DYNAMIC_STATE_BLEND_CONSTANTS,
+        VK_DYNAMIC_STATE_DEPTH_BIAS,        /* last: transformed batches only */
     };
     VkPipelineDynamicStateCreateInfo dynamic = {
         VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO
@@ -2599,6 +2603,7 @@ static VkPipeline create_pipeline(const VulkanPipelineKey *key, VkResult *creati
     raster.cullMode = key->cull_mode;
     raster.frontFace = key->front_face;
     raster.lineWidth = 1.0f;
+    raster.depthBiasEnable = key->extended_shader || key->vsh_shader;
     multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
     depth.depthTestEnable = key->depth_test;
     depth.depthWriteEnable = key->depth_write;
@@ -2624,7 +2629,8 @@ static VkPipeline create_pipeline(const VulkanPipelineKey *key, VkResult *creati
     attachment.colorWriteMask = key->color_mask;
     blend.attachmentCount = 1;
     blend.pAttachments = &attachment;
-    dynamic.dynamicStateCount = sizeof dynamic_states / sizeof dynamic_states[0];
+    dynamic.dynamicStateCount = sizeof dynamic_states / sizeof dynamic_states[0]
+                              - (raster.depthBiasEnable ? 0u : 1u);
     dynamic.pDynamicStates = dynamic_states;
     rendering.colorAttachmentCount = 1;
     rendering.pColorAttachmentFormats = &key->color_format;
@@ -4776,6 +4782,19 @@ static void fill_fixed_state(VulkanFixedState *state, const Nv2aSurface *input,
     memcpy(state->alpha_ocw, combiner->alpha_ocw, stages * sizeof(uint32_t));
 }
 
+/* Polygon offset for filled triangles: the bias is in the vertex shader's
+ * depth origin (fill_extended_constants), exact in every depth format. The
+ * slope is the rasterizer's, per pixel drawn, so a render scale enlarges it. */
+static void set_polygon_slope(VkCommandBuffer command, const VulkanSurface *surface)
+{
+    float factor, bias;
+
+    if (!nv2a_polygon_offset(&factor, &bias))
+        factor = 0.0f;
+    s_vk.fn.CmdSetDepthBias(command, 0.0f, 0.0f,
+                            factor * (float)surface->pw / (float)surface->layout.width);
+}
+
 static void fill_extended_constants(VulkanExtendedConstants *constants,
                                     const VulkanSurface *surface,
                                     const Nv2aXBatch *batch,
@@ -4783,6 +4802,7 @@ static void fill_extended_constants(VulkanExtendedConstants *constants,
                                     const VulkanFixedState *state)
 {
     unsigned i;
+    float factor, bias;
     memset(constants, 0, sizeof *constants);
     constants->surface[0] = (float)surface->layout.width;
     constants->surface[1] = (float)surface->layout.height;
@@ -4791,6 +4811,8 @@ static void fill_extended_constants(VulkanExtendedConstants *constants,
     constants->depth[1] =
         1.0f / ((((nv2a_backend_reg(0x0208) >> 4) & 0xFu) == 1)
                 ? 65535.0f : 16777215.0f);
+    if (nv2a_polygon_offset(&factor, &bias))
+        constants->depth[0] = -bias;
     constants->alpha[1] = (float)(batch->state->alpha_ref & 0xFFu);
     memcpy(constants->fog_color, batch->fogc, sizeof constants->fog_color);
     for (i = 0; i < 8; ++i) {
@@ -4949,6 +4971,7 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
                                   s_vk.pipeline_layout, 0, 1, &descriptors,
                                   0, NULL);
     s_vk.fn.CmdSetBlendConstants(slot->command, blend);
+    set_polygon_slope(slot->command, surface);
     s_vk.fn.CmdDraw(slot->command, batch->count, 1, 0, 0);
     end_zpass_query(slot, input, surface, count_zpass);
     s_vk.fn.CmdEndRendering(slot->command);
@@ -5174,6 +5197,7 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
         slot->command, VK_PIPELINE_BIND_POINT_GRAPHICS,
         s_vk.pipeline_layout, 0, 1, &descriptors, 0, NULL);
     s_vk.fn.CmdSetBlendConstants(slot->command, blend);
+    set_polygon_slope(slot->command, surface);
     s_vk.fn.CmdDrawIndexed(
         slot->command, batch->nindices, 1, 0, 0, 0);
     end_zpass_query(slot, input, surface, count_zpass);

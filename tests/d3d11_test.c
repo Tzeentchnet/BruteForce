@@ -1634,6 +1634,161 @@ static int scene_depth_test_off(const char *out_path, int program)
     return 1;
 }
 
+/* A plane that rises by dx and dy depth steps per pixel from z0. */
+static void sloped_plane(Pos p[4], float z0, float dx, float dy)
+{
+    static const float at[4][2] = {{0, 0}, {64, 0}, {64, 64}, {0, 64}};
+    unsigned i;
+
+    for (i = 0; i < 4; ++i) {
+        p[i].x = at[i][0];
+        p[i].y = at[i][1];
+        p[i].z = z0 + dx * at[i][0] + dy * at[i][1];
+        p[i].w = 1;
+    }
+}
+
+static const float plane_uv[4][2] = {{0, 0}, {64, 0}, {64, 64}, {0, 64}};
+
+/* SET_POLY_OFFSET_FILL_ENABLE, SCALE_FACTOR and BIAS. The other two enables
+ * (points and lines) stay on: they must not move a filled triangle. */
+static void polygon_offset(int filled, float factor, float bias)
+{
+    method(0x0330, 1);
+    method(0x0334, 1);
+    method(0x0338, filled != 0);
+    method_float(0x0384, factor);
+    method_float(0x0388, bias);
+}
+
+/* A shadow map as the game draws it: the caster goes into the depth buffer
+ * with polygon offset, and the same surface then asks whether it is nearer
+ * than the map (LESS). Without the offset it meets its own depth and is
+ * always in shadow. `past` moves the receiver to find where the caster is. */
+static int scene_offset_shadow_map(const char *out_path, int program)
+{
+    static const struct { int filled; float factor, bias, past; uint32_t func; } cases[] = {
+        { 1, 2.0f, 20.0f, 0.0f, 4 },          /* 2 * max(1000, 300) + 20 = 2020 steps back */
+        { 1, 2.0f, 20.0f, 2012.0f, 4 },
+        { 1, 2.0f, 20.0f, 2028.0f, 4 },
+        { 0, 2.0f, 20.0f, 8.0f, 4 },          /* not enabled: where it was drawn */
+        { 0, 2.0f, 20.0f, -8.0f, 4 },
+        { 1, -0.5f, -20.0f, -512.0f, 4 },     /* 520 steps nearer */
+        { 1, -0.5f, -20.0f, -528.0f, 4 },
+        { 1, 0.0f, -8000000.0f, 0.0f, 2 },    /* stops at 0: EQUAL with 0 */
+    };
+    static const uint32_t white[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    uint32_t b = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t map = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t z = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    FILE *f = fopen(out_path, "wb");
+    Pos plane[4];
+    unsigned i, v;
+
+    REQUIRE(b && map && z && vb && f, "initialize offset shadow-map fixture");
+    identity_matrix();
+    if (program)
+        load_program();
+    sloped_plane(plane, 4000000.0f, 1000.0f, 300.0f);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        float tc[4][4];
+
+        surface(b, B_SIZE, map);
+        method(0x1B0C, 0);
+        combiners(0);
+        clear(0xF3, 0xFF000000u, 0xFFFFFF00u);
+        method(0x030C, 1);
+        method(0x0354, 0x201);                       /* LESS */
+        method(0x035C, 1);
+        polygon_offset(cases[i].filled, cases[i].factor, cases[i].bias);
+        draw(8, plane, white, plane_uv, 4, vb);
+
+        polygon_offset(0, 0.0f, 0.0f);
+        surface(b, B_SIZE, z);
+        method(0x030C, 0);
+        method(0x035C, 0);
+        clear(0xF0, 0xFF000000u, 0);
+        combiners(1);
+        texture_depth(map, B_SIZE, B_SIZE, B_SIZE * 4);
+        method(0x1E70, 2);                           /* PROJECT3D */
+        method(0x1E6C, cases[i].func);
+        for (v = 0; v < 4; ++v) {
+            tc[v][0] = plane[v].x;
+            tc[v][1] = plane[v].y;
+            tc[v][2] = cases[i].func == 2 ? 0.0f : plane[v].z + cases[i].past;
+            tc[v][3] = 1.0f;
+        }
+        draw_with_texcoords(8, plane, white, &tc[0][0], 4, 4, vb);
+        REQUIRE(save_frame(f, b), "save offset shadow-map frame");
+    }
+    REQUIRE(fclose(f) == 0, "close offset shadow-map frames");
+    puts("offset shadow-map frames 8");
+    return 1;
+}
+
+/* A mark on a wall: the same sloped plane drawn again with a negative offset
+ * and LEQUAL. Moved back by a little less than the offset it still shows, by
+ * a little more it does not. In Z24S8 and Z16, whose steps differ, and with
+ * each winding culled. */
+static int scene_offset_decal(const char *out_path, int program)
+{
+    static const struct { int z16, filled; float past; uint32_t front; } cases[] = {
+        { 0, 1, 1012.0f, 0 }, { 0, 1, 1028.0f, 0 }, { 0, 0, 1012.0f, 0 },
+        { 1, 1, 27.0f, 0 },   { 1, 1, 33.0f, 0 },   { 1, 0, 27.0f, 0 },
+        { 0, 1, 1012.0f, 0x900 }, { 0, 1, 1012.0f, 0x901 },
+    };
+    static const uint32_t blue[4] = {0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu, 0xFF0000FFu};
+    static const uint32_t white[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    uint32_t b = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t z = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t z16 = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 2, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    FILE *f = fopen(out_path, "wb");
+    Pos wall[4], mark[4];
+    unsigned i, v;
+
+    REQUIRE(b && z && z16 && vb && f, "initialize offset decal fixture");
+    identity_matrix();
+    if (program)
+        load_program();
+    combiners(0);
+    method(0x030C, 1);
+    method(0x035C, 1);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        surface(b, B_SIZE, cases[i].z16 ? z16 : z);
+        if (cases[i].z16) {
+            method(0x0208, 0x118);                   /* Z16 */
+            method(0x020C, (B_SIZE * 4) | (B_SIZE * 2) << 16);
+            sloped_plane(wall, 20000.0f, 10.0f, 3.0f);
+        } else {
+            sloped_plane(wall, 4000000.0f, 1000.0f, 300.0f);
+        }
+        clear(0xF3, 0xFF000000u, cases[i].z16 ? 0xFFFFu : 0xFFFFFF00u);
+        method(0x0308, 0);
+        method(0x0354, 0x207);                       /* ALWAYS */
+        polygon_offset(0, 0.0f, 0.0f);
+        draw(8, wall, blue, plane_uv, 4, vb);
+
+        memcpy(mark, wall, sizeof mark);
+        for (v = 0; v < 4; ++v)
+            mark[v].z += cases[i].past;
+        method(0x0354, 0x203);                       /* LEQUAL */
+        polygon_offset(cases[i].filled, -1.0f, -20.0f);
+        if (cases[i].front) {
+            method(0x0308, 1);
+            method(0x039C, 0x405);                   /* cull the back */
+            method(0x03A0, cases[i].front);
+        }
+        draw(8, mark, white, plane_uv, 4, vb);
+        method(0x0308, 0);
+        REQUIRE(save_frame(f, b), "save offset decal frame");
+    }
+    REQUIRE(fclose(f) == 0, "close offset decal frames");
+    puts("offset decal frames 8");
+    return 1;
+}
+
 static int scene_depth_ownership(const char *out_path, int program)
 {
     static const Pos full[4] = {{0, 0, 0, 1}, {64, 0, 0, 1},
@@ -5412,6 +5567,10 @@ int main(int argc, char **argv)
         strstr(argv[2], "unsupported-cache") ? !scene_unsupported_cache(argv[3]) :
         strstr(argv[2], "failed-upload-cache") ? !scene_failed_upload_cache(argv[3]) :
         strstr(argv[2], "cache-rewrite") ? !scene_cache_rewrite(argv[3]) :
+        strstr(argv[2], "depth-offset-map") ?
+        !scene_offset_shadow_map(argv[3], strstr(argv[2], "vsh") != NULL) :
+        strstr(argv[2], "offset-decal") ?
+        !scene_offset_decal(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "cpu-frame") ?
         !scene_cpu_frame(argv[3], strstr(argv[2], "overlay") != NULL) :
         strstr(argv[2], "near-hud") ? !scene_hud_near(argv[3]) :

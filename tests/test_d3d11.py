@@ -1525,6 +1525,46 @@ def test_depth_alias_shadow_comparisons_and_layout_guards(mode, tmp_path):
                 assert image[(y * SIZE + x) * 4 + 3] == alpha, (mode, frame, x, y)
 
 
+OFFSET_DEVICES = [
+    "cpu", "cpu-vsh", "gpu-warp", "gpu-vsh-warp",
+    pytest.param("gpu-hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+    pytest.param("gpu-vsh-hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+]
+
+
+def assert_flat_frames(frames, colors, label):
+    for frame, (image, color) in enumerate(zip(frames, colors, strict=True)):
+        wrong = [(x, y, rgb_at(image, x, y)) for y in range(2, SIZE - 2)
+                 for x in range(2, SIZE - 2) if rgb_at(image, x, y) != color]
+        assert not wrong, (label, frame, len(wrong), wrong[0], color)
+
+
+@pytest.mark.parametrize("device", OFFSET_DEVICES)
+def test_polygon_offset_keeps_a_shadow_caster_out_of_its_own_shadow(device, tmp_path):
+    kind, rest = device.split("-", 1) if "-" in device else (device, "")
+    frames, result = render_frames(
+        f"{kind}-depth-offset-map-{rest}", tmp_path / "offset-map.raw", 8)
+    assert "offset shadow-map frames 8" in result.stdout
+    lit, dark = (255, 255, 255), (0, 0, 0)
+    assert_flat_frames(frames, (lit, lit, dark, dark, lit, dark, lit, lit), device)
+
+
+@pytest.mark.parametrize("scale", ["", "-scale2"])
+@pytest.mark.parametrize("device", OFFSET_DEVICES)
+def test_polygon_offset_shows_a_mark_on_a_sloped_wall(device, scale, tmp_path):
+    if scale and device.startswith("cpu"):
+        pytest.skip("the CPU renderer has no render scale")
+    kind, rest = device.split("-", 1) if "-" in device else (device, "")
+    frames, result = render_frames(
+        f"{kind}-offset-decal{scale}-{rest}", tmp_path / "offset-decal.raw", 8,
+        {"RECOMP_CULL_FACE": "1"})
+    assert "offset decal frames 8" in result.stdout
+    mark, wall = (255, 255, 255), (0, 0, 255)
+    assert_flat_frames(frames, (mark, wall, wall, mark, wall, wall, mark, wall), device)
+
+
 def test_invalid_depth_texture_option_is_rejected(tmp_path):
     env = {key: value for key, value in os.environ.items() if not key.startswith("RECOMP_")}
     result = subprocess.run(

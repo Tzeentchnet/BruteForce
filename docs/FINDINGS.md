@@ -493,9 +493,8 @@ menus, the still view, four render sizes and the scripted play. Local results:
   took 7.8 seconds in all. The first two tutorial frames took 5.3 seconds, of
   which 4.8 were 33 creations. Two later stops lasted 0.7 and 1.0 seconds, and
   during play there was one of 0.14 seconds. Three more flips in play took 116 to
-  132 ms, for an unknown reason. A later launch should be quicker,
-  because the driver keeps the shaders; that is measured only in the synthetic
-  test.
+  132 ms, for an unknown reason. The next launch did not have these shader stops
+  ([below](#a-seventh-radeon-launch-the-driver-kept-the-shaders)).
 - **Another program used the same GPU for part of the run.** It took 70 to 91%
   of the GPU from about 71 to 97 seconds after the first flip, and flips of 100
   to 290 ms fell in that time. It was very likely a GPU test of another project
@@ -516,6 +515,38 @@ menus, the still view, four render sizes and the scripted play. Local results:
   computed from the recorded log
   ([bench.py](../tools/bench.py), `scale_step_metrics`). At 1 flip per second
   the fifth launch was stopped before this showed.
+
+### A seventh Radeon launch: the driver kept the shaders
+
+**One launch with the same executable, generation and settings as the sixth,
+about 90 minutes later and after a restart of the PC.** It finished the whole
+script. Local results: `analysis\bench\20261230-play-radeon-window-5`.
+
+| | Sixth launch | Seventh launch |
+|---|---|---|
+| Shaders created | 69 | 69 |
+| Time to create them | 7,776 ms | 12 ms |
+| Longest single creation | 259 ms | 1.4 ms |
+| The two flips that held 33 creations | 5,274 ms | 439 ms |
+
+- **The stop at the first tutorial frame is gone on a second launch
+  (observed).** The renderer stores no shaders itself, so they came from the
+  graphics driver's cache on disk. The first launch on a PC still has the stop.
+  A driver update probably brings it back once (not tested).
+- **The render sizes compare as before.** With four passes each, 480, 720, 1080
+  and 1440 lines took 11.0, 11.2, 13.5 and 15.3 ms of GPU time per flip, and a
+  flip took 29 to 30 ms at every size. The benchmark accepted the comparison
+  without help, so its fix works in the game too.
+- **Play was slower, probably because of other programs.** It ran at 46 flips
+  per second instead of 63. It began at 66 in the first 5 seconds, against 59 in
+  the sixth launch, and fell to between 26 and 54 after that. Up to ten Blender
+  processes from other work started at about that time. They did not use the
+  Radeon, but the CPU limits the game here. Use the sixth launch's figure for
+  play.
+- **One new stop, not explained.** The first title-screen frame took 1.45
+  seconds. No shader was slow to create then.
+- **No display driver errors were logged**, and the pictures of the window look
+  right. From the tutorial on, every refresh again showed the scaled picture.
 
 ### The screens before the tutorial, by draw count
 

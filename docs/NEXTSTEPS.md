@@ -682,10 +682,11 @@ changes slightly. Every new option is off by default.
      of 27 to 29 ms at each. The CPU is the limit here as well
      ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)).
      The tester's ROG Ally would be a third GPU.
-   - Shorten the stop when the tutorial first loads on the Radeon: 33 new
-     shaders took 4.8 seconds. Two ways: make the clipping step of the vertex
-     shaders cheaper to create, or create several at once on other threads.
-     First check in a second launch that the driver's cache removes the stop.
+   - Optional: shorten the stop when the tutorial loads in the first launch on
+     the Radeon, where 33 new shaders took 4.8 seconds. The driver's cache
+     removes it from the second launch on ([FINDINGS](FINDINGS.md#a-seventh-radeon-launch-the-driver-kept-the-shaders)).
+     Two ways: make the clipping step of the vertex shaders cheaper to create,
+     or create several at once on other threads.
    - The CPU now limits the frame rate on both GPUs. For Vulkan, look at the
      texture checks of small draws first
      ([FINDINGS](FINDINGS.md#2026-12-30-why-vulkan-was-slow-two-shader-interpreters)).

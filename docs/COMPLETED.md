@@ -764,7 +764,9 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
       lines fell from 881 to 10.7 ms per flip
       ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)).
     - *Remaining:* shader creation stops the game for about 5 seconds when the
-      tutorial first loads on this GPU.
+      tutorial loads in the first launch on this GPU. In a second launch the
+      driver had kept the shaders, and all 69 took 12 ms
+      ([FINDINGS](FINDINGS.md#a-seventh-radeon-launch-the-driver-kept-the-shaders)).
 
 ## C. Game audio
 

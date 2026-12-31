@@ -123,9 +123,12 @@ North American executable.
   interpreted the game's pixel and vertex operations for every pixel and vertex,
   and now makes a shader for each. The same Radeon runs the still scene at 35 to
   38 flips per second from 480 to 1440 lines, and scripted play at 63. The CPU is
-  the limit there too. The first time the tutorial loads, making the shaders
-  stops the game for about 5 seconds
+  the limit there too
   ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)).
+  In the first launch, making the shaders stops the game for about 5 seconds when
+  the tutorial loads. In a second launch the driver had kept them and this stop
+  was gone
+  ([FINDINGS](FINDINGS.md#a-seventh-radeon-launch-the-driver-kept-the-shaders)).
   D3D11 has not been timed on a slow GPU.
   **Fixed 2026-12-30, confirmed in the game:** at any resolution above
   480p, both hardware renderers showed each frame at that resolution for one

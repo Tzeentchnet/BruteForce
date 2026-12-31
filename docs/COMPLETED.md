@@ -831,6 +831,45 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
       and `bench.py --scale-steps` uses that.
     - *Remaining:* one launch with it.
 
+24. **Two more FSR 1 options in both menus (2026-12-31; synthetic).**
+    - **Ultra Quality (77%)** is a Resolution choice. It is AMD's 1.3x mode, the
+      finest of the four AMD names for FSR 1, and sets
+      `RECOMP_GPU_SCALE_RATIO=1.3`.
+    - **Sharper textures** sets `RECOMP_GPU_UPSCALE_MIP_BIAS` to `auto` (U3) or `0`.
+      It changes at once in the game's menu, on both hardware renderers, and is off
+      by default. That lets U3's open review be made in play, by switching it.
+    - *Checked:* the live change on D3D11 (WARP and hardware) and on Vulkan (NVIDIA
+      and AMD); the menu and the launcher send the same values. The launcher now
+      decides this variable, so it replaces an inherited one.
+    - *Remaining:* neither has been used in the game.
+
+25. **A probe for AMD's FSR library (2026-12-31; synthetic).** The first part of U9.
+    `bruteforce_fsr_probe` ([fsr_probe.c](../src/fsr_probe.c)) is one program
+    that needs neither the game nor an installation. It loads the
+    library a tester supplies, lists the versions offered for each GPU, draws a test
+    scene with each, and writes the GPU times, memory and likeness to a full-size
+    picture into a report.
+    - *The library stays outside the project.* [fsr_api.c](../src/gpu/fsr_api.c)
+      loads only a file with the known SHA-256, from the place the tester names, and
+      declares the few parts of AMD's interface it uses.
+    - *Checked:* a missing or unknown library, one that offers nothing, one
+      that refuses and one that crashes each end with a readable reason
+      (`tests\test_fsr_probe.py`, with a stand-in library). With AMD's own library it
+      draws with FSR 3.1.6 and 2.3.4 on NVIDIA and AMD with no validation errors
+      ([FINDINGS](FINDINGS.md#2026-12-31-what-amds-fsr-library-offers-on-this-pc)).
+    - *Remaining:* a GPU that is offered FSR 4.1.2.
+
+26. **The draw-matching census can be recorded (2026-12-31; synthetic).** The first
+    part of U6. `RECOMP_GPU_DRAW_CENSUS=<file>` makes the Vulkan renderer hash
+    each vertex-program draw and look for it in the previous frame
+    ([draw_census.c](../src/gpu/draw_census.c)). `tools/draw_census.py` sums the
+    file up. It is off by default and changes nothing when off.
+    - *Checked:* repeated, reordered, animated, new, blended and uncounted draws in
+      `tests\test_draw_census.py`; draws and their pixels on NVIDIA and AMD in the
+      Vulkan fixture's `--census` child, with both visibility modes and
+      synchronization validation.
+    - *Remaining:* a launch of the game with it, which is what U6's gate needs.
+
 ## C. Game audio
 
 **Implemented and verified**
@@ -1382,6 +1421,23 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
      Radeon iGPU with core and synchronization validation; both drivers
      returned exact red (`0xFFFF0000`) and blue (`0xFF0000FF`) centres. The
      D3D11 mip tests passed.
+4. **F-V3 step 3: No pipeline cache of our own (decided 2026-12-31, from stored
+   logs).** On the integrated Radeon, 69 pipelines took 7.8 seconds in the first
+   launch and 7 to 12 ms in the six after it: the driver keeps them on disk. A
+   persistent `VkPipelineCache` would be empty in the first launch too, so it would
+   not shorten the one slow launch
+   ([FINDINGS](FINDINGS.md#vulkan-pipeline-creation-in-retail-runs-f-v3-step-3-2026-12-15)).
+   Shortening that first stop is an option in B-U1.
+5. **F-V2: Native presentation is Vulkan's default (code done 2026-12-31;
+   synthetic).** `RECOMP_GPU=vulkan` now presents through its own swap chain
+   unless `RECOMP_VULKAN_PRESENT=0` asks for the CPU-presented diagnostic. Both
+   launchers already sent `1`, so only starts from the command line change. A
+   driver without the surface extensions is told about that switch. Readback, PFB,
+   semaphore and flip ordering are unchanged.
+   - *Checked:* the Vulkan fixture leaves the variable unset for its presentation
+     tests and checks that `0` still leaves the presenter out. It passes on the
+     RTX 5070 and the integrated Radeon with core and synchronization validation.
+   - *Remaining:* F-V2's gate, the run reviewed by the operator, is still open.
 
 ## G. Asset formats
 

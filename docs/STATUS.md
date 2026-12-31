@@ -14,13 +14,15 @@ the project. Unless marked otherwise, the results below were measured on the
 North American executable.
 
 - Direct3D 11 is the current default renderer; the CPU reference remains
-  available. An explicit, non-default Vulkan 1.3 bring-up backend now covers
+  available. An explicit, non-default Vulkan 1.3 backend now covers
   the base and CPU-transformed extended draw contracts, four texture stages,
   register combiners, cube maps, default-off supplied mip chains, exact
   texture caching, compatible color render-target aliases, precise visibility,
   depth/stencil, opt-in window clipping, fixed numeric and native render
   scaling (first retail runs complete, no matched comparison yet),
-  bounded submission, RGB565 conversion, and mandatory guest readback. An additional default-off host-owned Vulkan presentation path now
+  bounded submission, RGB565 conversion, and mandatory guest readback. Its own
+  presentation path, the default for Vulkan since 2026-12-31
+  (`RECOMP_VULKAN_PRESENT=0` turns it off),
   has a bounded completed-image queue, Win32 surface and swap chain, resize,
   aspect-fit blit, VSync selection, and required CPU fallback. Eligible
   vertex-program batches now run on the GPU, in a shader made for each program,
@@ -64,7 +66,10 @@ North American executable.
   with the reason shown, and report a failed Vulkan start with its stage
   and reason (exit code 122 from `--play`). This is covered by launcher
   tests only; a manual launch to the title from each launcher is still to
-  be done. Direct3D 11 remains the default.
+  be done. **Vulkan is still marked experimental.** What is left before that
+  can go is a played and reviewed session, a comparison of matched frames
+  with Direct3D 11 and the CPU renderer, and a speed comparison. Direct3D 11
+  remains the default.
 - A Vulkan-first default with D3D12 startup fallback remains the gated design
   direction. D3D12 and production `auto` selection are not implemented, and
   D3D11 remains selectable through both parity gates.
@@ -103,11 +108,12 @@ North American executable.
   0059). Both launchers offer it as Upscaling: FSR 1, with a sharpening
   choice. Smooth stays the default. It has passed synthetic WARP and
   hardware fixtures but has not been reviewed in retail play. It does
-  nothing at the 4K default unless the display is larger than 4K. New
-  Quality, Balanced and Performance resolutions (2026-12-30) draw 67%, 59%
-  and 50% of the window's picture height, never below 480 lines, on both
-  hardware renderers, which keeps FSR 1 within AMD's 2x range. An
-  environment-only option, `RECOMP_GPU_UPSCALE_MIP_BIAS`, picks sharper
+  nothing at the 4K default unless the display is larger than 4K. The
+  Ultra Quality (2026-12-31), Quality, Balanced and Performance resolutions
+  (2026-12-30) draw 77%, 67%, 59% and 50% of the window's picture height,
+  never below 480 lines, on both hardware renderers, which keeps FSR 1 within
+  AMD's 2x range. **Sharper textures** (`RECOMP_GPU_UPSCALE_MIP_BIAS`), an
+  option in both menus since 2026-12-31, picks sharper
   texture levels while the picture is enlarged; it is off until its effect
   in motion has been reviewed. Both have passed synthetic tests on NVIDIA
   and, with Vulkan, AMD. One Direct3D 11 run of the game used Performance
@@ -163,14 +169,18 @@ North American executable.
   the 720p preset upscaled 2x to 1920x1440, and the mouse held inside the
   window's picture area ([UPSTREAM](UPSTREAM.md) item 63). 100% scaling and
   mixed-scale monitors have not been checked. MSAA and
-  FXAA are not implemented. FSR 3.1 and FSR 4.1.2 are planned, not
-  implemented. They would be Vulkan-only, because AMD provides no
+  FXAA are not implemented. FSR 3.1 and FSR 4.1.2 are being worked on and are
+  not in the game yet. They would be Vulkan-only, because AMD provides no
   Direct3D 11 version, and FSR 4.1.2 would need a supported AMD GPU; its
   lightweight ("Lite") model is chosen by AMD's software on certain Ryzen
   laptops and handhelds, not by a setting. FSR 4.1.2 would start as a test
   option, using AMD's file supplied by the tester; the project does not
   include it
   ([NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)).
+  A small test program (2026-12-31) shows what that file offers on a PC, without
+  the game. On the RTX 5070 and the integrated Radeon here it offers and runs
+  FSR 3.1.6 and 2.3.4, not 4.1.2; a ROG Ally has not been tried
+  ([FINDINGS](FINDINGS.md#2026-12-31-what-amds-fsr-library-offers-on-this-pc)).
   By user decision (2026-12-11) both
   launchers now turn mipmaps on by default (Texture filtering), with 8x
   anisotropy as an option. Most world textures carry mip chains that the

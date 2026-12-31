@@ -3793,7 +3793,9 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     related work. Item 40's ordered metadata is a separate need: it marks
     where the world scene ends. RT64, the N64 renderer, matches draws between
     frames for the same purpose; its code was not read.
-    *Before filing:* measure the hash approach first (NEXTSTEPS B-U6). If it
+    *Before filing:* measure the hash approach first (NEXTSTEPS B-U6). The
+    title-side census for it exists since 2026-12-31
+    (`RECOMP_GPU_DRAW_CENSUS`), with no game run yet. If the hash
     is good enough, drop this item. Otherwise prepare the patch and fixture,
     and request explicit user approval before any issue, pull request or
     comment.

@@ -70,7 +70,7 @@
     },
     {
       "id": "resolution", "label": "Resolution", "group": "Game",
-      "help": "How finely the game draws. Choose a lower one if the game runs slowly. Above your screen's height, the extra detail smooths jagged edges. Quality, Balanced and Performance follow the window and are made for FSR 1.",
+      "help": "How finely the game draws. Choose a lower one if the game runs slowly. Above your screen's height, the extra detail smooths jagged edges. The choices from Ultra Quality to Performance follow the window and are made for FSR 1.",
       "choices": [
         { "label": "480p (original)", "set": { "settings/resolution": "\"1\"" } },
         { "label": "720p", "set": { "settings/resolution": "\"1.5\"" } },
@@ -78,6 +78,7 @@
         { "label": "1440p", "set": { "settings/resolution": "\"3\"" } },
         { "label": "4K", "set": { "settings/resolution": "\"4.5\"" } },
         { "label": "Match the window", "set": { "settings/resolution": "\"native\"" } },
+        { "label": "Ultra Quality (77%)", "set": { "settings/resolution": "\"ultra_quality\"" } },
         { "label": "Quality (67%)", "set": { "settings/resolution": "\"quality\"" } },
         { "label": "Balanced (59%)", "set": { "settings/resolution": "\"balanced\"" } },
         { "label": "Performance (50%)", "set": { "settings/resolution": "\"performance\"" } }
@@ -107,6 +108,16 @@
       ],
       "defaults": { "settings/fsr_sharpness": "\"0.2\"", "settings/present_filter": "\"linear\"" },
       "when": { "settings/present_filter": "\"fsr1\"" }
+    },
+    {
+      "id": "upscale_textures", "label": "Sharper textures", "group": "Game",
+      "help": "Uses more detailed textures while a smaller picture is enlarged, as if it were drawn at the window's size. Fine patterns may shimmer as you move. Needs Texture filtering. No effect when Resolution is at or above the window's.",
+      "choices": [
+        { "label": "Off", "set": { "settings/upscale_textures": "\"0\"" } },
+        { "label": "On", "set": { "settings/upscale_textures": "\"auto\"" } }
+      ],
+      "defaults": { "settings/upscale_textures": "\"0\"", "settings/hardware_renderer": "\"1\"" },
+      "when": { "settings/hardware_renderer": "\"1\"" }
     },
     {
       "id": "texture_filtering", "label": "Texture filtering", "group": "Game",

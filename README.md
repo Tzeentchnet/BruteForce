@@ -78,7 +78,7 @@ The game keeps running behind the menu, so pause it first. The same options are
 on the game's page in RecompLauncher, and the
 [settings guide](docs/SETTINGS.md) explains every one, with pictures.
 
-![The options menu's Game tab: graphics preset, resolution, upscaling, FSR 1 sharpness, texture filtering, VSync, window mode, window size and renderer; below them, buttons to restore all defaults, restart the game and quit it, and an explanation of the selected option](docs/images/settings.png)
+![The options menu's Game tab: graphics preset, resolution, upscaling, FSR 1 sharpness, sharper textures, texture filtering, VSync, window mode and window size; below them, buttons to restore all defaults, restart the game and quit it, and an explanation of the selected option](docs/images/settings.png)
 
 *The options menu with the default settings, at the size of a 1280x800 handheld
 screen.*

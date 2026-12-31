@@ -10,6 +10,66 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 What AMD's FSR library offers on this PC
+
+**The library loads and draws on both GPUs here, but offers FSR 3.1.6 and 2.3.4,
+not 4.1.2.** Synthetic: `bruteforce_fsr_probe`
+([fsr_probe.c](../src/fsr_probe.c)) with its own test scene, no game. The library
+is AMD's signed `amd_fidelityfx_upscaler_vk.dll` from FSR SDK 2.4.0, file version
+4.1.2.4555, SHA-256
+`4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7`. It is not
+part of the project.
+
+| GPU | Driver | Offered | Result |
+| --- | --- | --- | --- |
+| RTX 5070 | 621.40, Vulkan 1.4.357 | 3.1.6, 2.3.4 | Both draw |
+| Integrated Radeon, two compute units (`1002:13c0`) | 2026.04.17, Vulkan 1.4.315 | 3.1.6, 2.3.4 | Both draw |
+
+- **FSR 4.1.2 has not run here.** Neither GPU is on AMD's list, so this agrees
+  with AMD's documents. The probe has not met a GPU that is offered 4.1.2, so
+  that part is untested until somebody runs it on one.
+- **The device needs more features than the library asks for by name.** The
+  probe turns on all of these that the GPU has: 16-bit and 8-bit storage,
+  16-bit floats, 8-bit integers, integer dot products, cooperative matrices,
+  8-bit floats, a chosen subgroup size, `synchronization2`, two AMD extensions
+  (buffer markers and device-coherent memory) and
+  `VK_KHR_compute_shader_derivatives`. Without the last one the validation layer
+  reported 6 errors; with it, none on either GPU.
+- **Conventions (measured by trying the opposite sign).** The jitter is the number
+  of render pixels by which the picture is moved, right and down positive. A
+  motion vector is the previous position minus the current one, in render pixels.
+
+  | Likeness to a full-size picture, Quality to 1440x1080 | Still | Moving |
+  | --- | ---: | ---: |
+  | Plain enlarging | 22.7 dB | 22.7 dB |
+  | FSR 3.1.6 | 29.2 dB | 24.0 dB |
+  | FSR 3.1.6, jitter reversed | 20.0 dB | 19.6 dB |
+  | FSR 3.1.6, motion reversed | - | 17.4 dB |
+  | FSR 2.3.4 | 31.1 dB | 24.1 dB |
+
+  A wrong sign is worse than no upscaler, so the probe can tell. The scene is a
+  test pattern: these figures do not say how the game would look.
+- **Cost.** GPU time is the middle of 96 frames, at Quality, Balanced and
+  Performance; memory is what the library reports.
+
+  | GPU, version | To 1440x1080 | To 1920x1080 | Memory to 1920x1080 |
+  | --- | --- | --- | --- |
+  | RTX 5070, 3.1.6 | 0.26 / 0.25 / 0.23 ms | 0.34 / 0.32 / 0.30 ms | 75 / 66 / 61 MB |
+  | RTX 5070, 2.3.4 | 0.21 / 0.20 / 0.19 ms | 0.28 / 0.27 / 0.25 ms | 113 / 102 / 97 MB |
+  | Radeon, 3.1.6 | 10.8 / 15.7 / 13.2 ms | 13.5 / 12.8 / 12.3 ms | 71 / 63 / 55 MB |
+  | Radeon, 2.3.4 | 7.7 / 6.9 / 6.5 ms | 9.6 / 9.2 / 8.9 ms | 106 / 98 / 88 MB |
+
+  The Radeon's first row was disturbed by other programs: its fastest tenth took
+  10.8, 10.1 and 9.1 ms. That GPU has two compute units. The handhelds have
+  eight or more, so they should be several times faster (estimate, not measured).
+
+**What it means for the plan.** FSR 3.1 costs almost nothing on the RTX 5070. On the
+two-unit Radeon it takes about as long as the whole tutorial frame did
+([10.7 to 15.3 ms](#a-sixth-radeon-launch-35-to-63-flips-per-second)), so there it
+could only make the game slower. Which model a ROG Ally gets is still open; the
+probe answers that without the game
+([USER_GUIDE](USER_GUIDE.md#testing-amds-fsr-library-on-another-pc)).
+
 ## 2026-12-30 Scaled frames were shown for one refresh only, and a Radeon run
 
 **Defect found while reading a failed U1 run, and fixed the same day on both
@@ -6909,6 +6969,24 @@ creations after level load can cause a first-use hitch. The next Vulkan game
 run supplies their retail times, and those decide whether a persistent
 `VkPipelineCache` is worth having. The driver's own shader cache may already
 hide them on a second launch; this has not been checked.
+
+**Answered 2026-12-31 from stored logs, no game run.** The launches of 2026-12-30
+on the integrated Radeon (driver 0x00800161) hold the times. The renderer makes one
+shader per draw state since that day, so there are 69 pipelines a run, not 30.
+
+| Launch with the same 69 pipelines | Total | Longest |
+| --- | ---: | ---: |
+| First on this PC (`play-radeon-window-4`) | 7,776 ms | 259 ms |
+| Second, after a restart of the PC (`play-radeon-window-5`) | 11.7 ms | 1.4 ms |
+| Five later ones | 6.9 to 9.8 ms | 0.3 to 0.5 ms |
+
+- The hypothesis was right about which creations matter: 4.8 of the 7.8 seconds
+  fell on two frames while the tutorial loaded, and most of the rest later in play.
+- **A persistent `VkPipelineCache` would gain nothing here.** The driver keeps the
+  pipelines on disk itself, also across a restart of the PC. A file of our own would be as empty
+  as the driver's on the first launch, which is the only slow one.
+- *Not known:* the times on NVIDIA, where no Vulkan launch has been made since
+  each creation is logged, and whether a driver update brings the stop back once.
 
 ### Material index-word census and default-off run executor
 

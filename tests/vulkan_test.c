@@ -1956,6 +1956,11 @@ static int run_ratio_tests(const char *xbe_path)
     bruteforce_vulkan_test_mip_bias(1920);
     CHECK(probe_mip_level(0xFFFF0000u, "960 lines for 1920"),
           "the bias samples the level a full-size render would");
+    CHECK(gpu_scale_request_mip_bias("0"), "turn the bias off from the menu");
+    bruteforce_vulkan_test_mip_bias(1920);
+    CHECK(probe_mip_level(level1, "960 lines for 1920, bias off"),
+          "a bias turned off is gone at the next flip");
+    CHECK(gpu_scale_request_mip_bias("auto"), "turn the bias on again");
     CHECK(bruteforce_vulkan_test_native_output(640, 480) && gpu_scale_value() == 1.0f,
           "a 480-line picture is not rendered below 480 lines");
     /* Each bias needs its own sampler. The cache holds 512 and stops when it is
@@ -2088,6 +2093,147 @@ static int run_frame_time_tests(const char *xbe_path)
           "the GPU time leaves out the idle gaps");
     CHECK(waited > 0.0, "the wait for the GPU is recorded");
     puts("Vulkan GPU time per flip: ok");
+    return 1;
+}
+
+/* RECOMP_GPU_DRAW_CENSUS, set by the parent, at render scale 2: three frames with
+ * a solid, a blended and a screen draw of known sizes and a visibility test. Their
+ * pixels are the console's, and the title's own count is unchanged. */
+static int run_census_tests(const char *xbe_path)
+{
+    enum { SIDE = 64 };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x80000;
+    const uint32_t depth_va = XBOX_CONTIG_BASE + 0xA0000;
+    const uint32_t report_va = XBOX_CONTIG_BASE + 0xC0000;
+    const char *visibility = getenv("RECOMP_GPU_ZPASS");
+    const int async = visibility && strcmp(visibility, "async") == 0;
+    volatile uint32_t *report;          /* stamp, count and status */
+    static const struct { const char *rest; unsigned flip; } expected[] = {
+        {"solid,none,0,1,6,2048,0", 1}, {"hidden,none,0,1,6,2048,0", 1},
+        {"blended,none,0,1,6,2048,0", 1}, {"screen,-,0,1,6,4096,0", 1},
+        {"solid,one,1,1,6,2048,0", 2}, {"hidden,one,1,1,6,2048,0", 2},
+        {"blended,one,1,1,6,2048,0", 2}, {"screen,-,0,1,6,4096,0", 2},
+        {"solid,one,0,1,6,2048,0", 4}, {"hidden,one,0,1,6,2048,0", 4},
+        {"blended,one,0,1,6,2048,0", 4}, {"screen,-,0,1,6,4096,0", 4},
+    };
+    uint32_t program[2][4] = {
+        { 0, (1u << 21) | 0x1Bu | (3u << 9), 2u << 26, (0xFu << 12) | (1u << 11) | (3u << 3) },
+        { 0, (1u << 21) | 0x1Bu, 2u << 26, (0xFu << 12) | (1u << 11) | 1u },
+    };
+    static float constants[192][4];
+    float inputs[4 * 2 * 4];
+    const uint32_t indices[6] = { 0, 1, 2, 2, 1, 3 };
+    const char *path = getenv("RECOMP_GPU_DRAW_CENSUS");
+    BruteforceRendererStartupResult result;
+    Nv2aRenderState state = default_state();
+    Nv2aSurface surface;
+    Nv2aVertex quad[6];
+    Nv2aBatch batch;
+    Nv2aXVsBatch vsh;
+    char line[256], target[256];
+    unsigned i, frame;
+    FILE *f;
+
+    if (!initialize_memory(xbe_path))
+        return 0;
+    CHECK(path && *path, "the parent names the census file");
+    result = bruteforce_vulkan_install(NULL);
+    if (result.status == BRUTEFORCE_RENDERER_STARTUP_UNAVAILABLE) {
+        fprintf(stderr, "SKIP: Vulkan unavailable at %s: %s\n", result.stage, result.reason);
+        xbox_MemoryLayoutShutdown();
+        return 77;
+    }
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIDE;
+    surface.pitch = SIDE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    memset(quad, 0, sizeof quad);
+    for (i = 0; i < 6; ++i) {
+        quad[i].x = i == 1 || i == 2 || i == 4 ? (float)SIDE : 0.0f;
+        quad[i].y = i == 2 || i == 4 || i == 5 ? (float)SIDE : 0.0f;
+        quad[i].rhw = 1.0f;
+    }
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &state;
+    memset(inputs, 0, sizeof inputs);
+    for (i = 0; i < 4; ++i) {           /* the left half */
+        inputs[i * 8] = i & 1 ? SIDE / 2.0f : 0.0f;
+        inputs[i * 8 + 1] = i & 2 ? (float)SIDE : 0.0f;
+        inputs[i * 8 + 3] = inputs[i * 8 + 4] = inputs[i * 8 + 7] = 1.0f;
+    }
+    memset(&vsh, 0, sizeof vsh);
+    vsh.xb.state = &state;
+    vsh.program = program;
+    vsh.ninstr = 2;
+    vsh.consts = constants;
+    vsh.inputs = inputs;
+    vsh.input_mask = (1u << 0) | (1u << 3);
+    vsh.ninputs = 2;
+    vsh.nverts = 4;
+    vsh.indices = indices;
+    vsh.nindices = 6;
+    vsh.aa[0] = vsh.aa[1] = 1.0f;
+    state.zeta_va = depth_va;
+    state.depth_func = 0x207;           /* GL_ALWAYS */
+    report = (volatile uint32_t *)((uintptr_t)report_va + xbox_GetMemoryOffset());
+    for (frame = 0; frame < 3; ++frame) {
+        const uint32_t mask = state.color_mask;
+        constants[0][0] = frame == 2 ? 1.0f : 0.0f;
+        state.depth_test_enable = 1;
+        CHECK(bruteforce_vulkan_test_draw_vsh(&surface, &vsh), "a solid draw");
+        bruteforce_vulkan_test_zpass(NV2A_ZPASS_CLEAR);
+        bruteforce_vulkan_test_zpass(NV2A_ZPASS_BEGIN);
+        state.color_mask = 0;
+        CHECK(bruteforce_vulkan_test_draw_vsh(&surface, &vsh), "a visibility test");
+        bruteforce_vulkan_test_zpass(NV2A_ZPASS_END);
+        if (async) {
+            report[2] = report[3] = UINT32_MAX;
+            CHECK(bruteforce_vulkan_test_zpass_report(report_va, frame + 1), "queue the report");
+        } else {
+            CHECK(bruteforce_vulkan_test_zpass_count() == SIDE * SIDE / 2,
+                  "the census leaves the title's count as it was");
+        }
+        state.color_mask = mask;
+        state.blend_enable = 1;
+        state.blend_src = state.blend_dst = 1;
+        state.blend_eq = 0x8006;
+        CHECK(bruteforce_vulkan_test_draw_vsh(&surface, &vsh), "a blended draw");
+        state.blend_enable = 0;
+        state.depth_test_enable = 0;
+        bruteforce_vulkan_test_draw(&surface, &batch);
+        CHECK(bruteforce_vulkan_test_flip_readback(color_va), "read the frame back");
+        for (i = 0; async && i < 100000 && report[3] == UINT32_MAX; ++i) {
+            nv2a_pb_exec_poll();
+            SwitchToThread();
+        }
+        CHECK(!async || (report[3] == 0 && report[2] == SIDE * SIDE / 2),
+              "the census leaves the title's report as it was");
+        bruteforce_vulkan_test_flip();
+        if (frame == 1)
+            bruteforce_vulkan_test_flip();      /* the same picture again */
+    }
+    CHECK(bruteforce_vulkan_test_validation_errors() == 0,
+          "the census fixture reported no validation errors");
+    bruteforce_vulkan_shutdown();
+    xbox_MemoryLayoutShutdown();
+
+    f = fopen(path, "r");
+    CHECK(f && fgets(line, sizeof line, f) && strncmp(line, "flip,t_us,", 10) == 0,
+          "the census file has its header");
+    for (i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
+        unsigned flip, flips;
+        CHECK(fgets(line, sizeof line, f) &&
+              sscanf(line, "%u,%*u,%u,%*u,64x64,%s", &flip, &flips, target) == 3 &&
+              flip == expected[i].flip && flips == (flip == 4 ? 2u : 1u) &&
+              strcmp(target, expected[i].rest) == 0, line);
+    }
+    CHECK(!fgets(line, sizeof line, f) && fclose(f) == 0, "the census file ends there");
+    puts("Vulkan draw census: ok");
     return 1;
 }
 
@@ -3639,8 +3785,8 @@ static int run_tests(const char *xbe_path)
           "invalid Vulkan presentation option fails before startup");
     CHECK(!bruteforce_vulkan_test_installed(),
           "invalid Vulkan presentation option does not register");
-    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "") == 0,
-          "clear invalid Vulkan presentation option");
+    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "0") == 0,
+          "replace the invalid Vulkan presentation option");
     CHECK(_putenv_s("RECOMP_GPU_SCALE", "native") == 0 &&
           _putenv_s("RECOMP_GPU_OUTPUT", "100x100") == 0,
           "request a native output below the supported scale");
@@ -3730,8 +3876,8 @@ static int run_tests(const char *xbe_path)
           "enable Vulkan mip sampling");
     CHECK(_putenv_s("RECOMP_GPU_VSH_VERIFY", "1") == 0,
           "enable Vulkan vertex-program verification");
-    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "1") == 0,
-          "enable Vulkan presentation provider");
+    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "") == 0,
+          "leave Vulkan presentation at its default");
     CHECK(_putenv_s("RECOMP_PRESENT_VSYNC", "1") == 0,
           "enable FIFO Vulkan presentation");
     CHECK(_putenv_s("RECOMP_PRESENT_FILTER", "point") == 0,
@@ -3747,6 +3893,7 @@ static int run_tests(const char *xbe_path)
     }
     CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
     CHECK(bruteforce_vulkan_test_installed(), "successful startup registers");
+    CHECK(bruteforce_vulkan_test_native_present(), "Vulkan presents by default");
     CHECK(run_render_test(), "run Vulkan rendering fixture");
     CHECK(!bruteforce_vulkan_test_texture_aniso(),
           "RECOMP_GPU_ANISO=0 leaves anisotropy off");
@@ -3759,7 +3906,7 @@ static int run_tests(const char *xbe_path)
     CHECK(run_repeated_present_fixture(), "repeat Vulkan frames");
     CHECK(set_launcher_option_values(0),
           "clear the launcher values for options Vulkan leaves off or ignores");
-    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "") == 0,
+    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "0") == 0,
           "disable Vulkan presentation provider");
     CHECK(_putenv_s("RECOMP_PRESENT_VSYNC", "") == 0,
           "clear Vulkan presentation pacing option");
@@ -3771,6 +3918,8 @@ static int run_tests(const char *xbe_path)
           "enable asynchronous Vulkan visibility reports");
     result = bruteforce_vulkan_install(NULL);
     CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
+    CHECK(!bruteforce_vulkan_test_native_present(),
+          "RECOMP_VULKAN_PRESENT=0 keeps the CPU-presented diagnostic");
     CHECK(run_async_visibility_test(),
           "run asynchronous Vulkan visibility fixture");
     CHECK(bruteforce_vulkan_test_validation_errors() == 0,
@@ -3812,7 +3961,7 @@ static int run_tests(const char *xbe_path)
     CHECK(run_present_filter_failure_test(),
           "run the Vulkan presentation filter failure fixture");
     bruteforce_vulkan_shutdown();
-    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "") == 0,
+    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "0") == 0,
           "disable the presenter after the filter fixture");
     xbox_MemoryLayoutShutdown();
     CHECK(_putenv_s("RECOMP_GPU_MIPS", "") == 0,
@@ -3856,12 +4005,25 @@ static int run_tests(const char *xbe_path)
     CHECK(timed, "run frame-time Vulkan fixture");
     CHECK(_putenv_s("RECOMP_GPU_FRAME_TIME", "") == 0 &&
           _putenv_s("RECOMP_GPU_FRAME_TIME_MS", "") == 0, "clear GPU frame times");
+    CHECK(_putenv_s("RECOMP_GPU_DRAW_CENSUS", frame_time) == 0, "request the draw census");
+    timed = run_child(xbe_path, "2", "--census", "draw-census");
+    remove(frame_time);
+    CHECK(timed, "run draw-census Vulkan fixture");
+    CHECK(_putenv_s("RECOMP_GPU_ZPASS", "async") == 0, "select asynchronous visibility");
+    timed = run_child(xbe_path, "2", "--census", "asynchronous draw-census");
+    remove(frame_time);
+    CHECK(timed, "run asynchronous draw-census Vulkan fixture");
+    CHECK(_putenv_s("RECOMP_GPU_ZPASS", "") == 0 &&
+          _putenv_s("RECOMP_GPU_DRAW_CENSUS", "") == 0, "clear the draw census");
     return 1;
 }
 
 int main(int argc, char **argv)
 {
     int result;
+    /* Fixtures that need the presenter turn it on themselves. */
+    if (!getenv("RECOMP_VULKAN_PRESENT"))
+        (void)_putenv_s("RECOMP_VULKAN_PRESENT", "0");
     if (argc == 3 && strcmp(argv[2], "--scaled") == 0)
         result = run_scaled_tests(argv[1]);
     else if (argc == 3 && strcmp(argv[2], "--native") == 0)
@@ -3870,13 +4032,15 @@ int main(int argc, char **argv)
         result = run_ratio_tests(argv[1]);
     else if (argc == 3 && strcmp(argv[2], "--time") == 0)
         result = run_frame_time_tests(argv[1]);
+    else if (argc == 3 && strcmp(argv[2], "--census") == 0)
+        result = run_census_tests(argv[1]);
     else if (argc == 3 && strcmp(argv[2], "--shaders") == 0)
         result = run_shader_tests(argv[1]);
     else if (argc == 3 && strcmp(argv[2], "--cost") == 0)
         result = run_cost_measurement(argv[1]);
     else if (argc != 2) {
         fprintf(stderr, "usage: vulkan_test <synthetic.xbe>"
-                        " [--scaled|--native|--ratio|--time|--shaders|--cost]\n");
+                        " [--scaled|--native|--ratio|--time|--census|--shaders|--cost]\n");
         return 2;
     } else
         result = run_tests(argv[1]);

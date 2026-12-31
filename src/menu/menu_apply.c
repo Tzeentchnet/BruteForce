@@ -55,6 +55,7 @@ void menu_apply(const MenuValues *before, const MenuValues *after)
         gpu_present_set_options(getenv("RECOMP_PRESENT_VSYNC"), getenv("RECOMP_PRESENT_FILTER"),
                                 getenv("RECOMP_PRESENT_FSR_SHARPNESS"));
         gpu_scale_request_upscale(getenv("RECOMP_GPU_UPSCALE"), getenv("RECOMP_GPU_FSR_SHARPNESS"));
+        gpu_scale_request_mip_bias(getenv("RECOMP_GPU_UPSCALE_MIP_BIAS"));
         bruteforce_vulkan_present_reload_options();
     }
     menu_chord(after, &hold, &press);

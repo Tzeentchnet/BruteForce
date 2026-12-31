@@ -1813,7 +1813,7 @@ def test_scale_ratio_divides_native_scale(tmp_path):
     result = render_compatibility_fixture("scale-api-ratio", tmp_path / "unused.raw")
     assert result.returncode == 0, result.stderr
     assert "scale ratio verified" in result.stdout
-    assert "RECOMP_GPU_SCALE_RATIO must be 1, 1.5, 1.7 or 2" in result.stderr
+    assert "RECOMP_GPU_SCALE_RATIO must be 1, 1.3, 1.5, 1.7 or 2" in result.stderr
     assert "RECOMP_GPU_SCALE_RATIO is only valid with RECOMP_GPU_SCALE=native" in result.stderr
     assert "rendering at 1/1.7 of the output picture per axis" in result.stderr
 

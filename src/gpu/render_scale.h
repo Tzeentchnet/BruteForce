@@ -86,6 +86,9 @@ int gpu_scale_request(const char *scale, const char *ratio);
  * thread takes the new values once. */
 int gpu_scale_request_upscale(const char *filter, const char *sharpness);
 int gpu_scale_take_upscale(GpuUpscaleConfig *config);
+/* The same for RECOMP_GPU_UPSCALE_MIP_BIAS. */
+int gpu_scale_request_mip_bias(const char *text);
+int gpu_scale_take_mip_bias(GpuUpscaleMipBias *config);
 /* Whether the next output update can change the render size. */
 int gpu_scale_update_due(void);
 int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *update);

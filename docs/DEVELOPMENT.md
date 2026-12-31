@@ -109,7 +109,7 @@ The README's picture is made with this command. The pictures in
 | `menu-keys-1`, `menu-keys-2` | `2 0`, `2 23` |
 | `menu-advanced` | `3 0` |
 | `menu-change-key` | `2 0`, with `capture` |
-| `menu-restart` | `0 9`, with `language=fr close` |
+| `menu-restart` | `0 10`, with `language=fr close` |
 
 The `launcher-*` pictures are the launcher window's own drawing (`PrintWindow`)
 with the default settings and, except for Keys & buttons, high enough to show the
@@ -227,7 +227,8 @@ poll followed by exact aged completion,
 invalid mip-option rejection, level-zero render-target mip fallback, forced
 2D lower-level selection and rewrite invalidation, positive-X cube lower-level
 selection, short-pitch rejection, and shutdown after callback-thread
-quiescence. The fixture also enables the default-off native presenter,
+quiescence. The fixture also uses the native presenter, with
+`RECOMP_VULKAN_PRESENT` unset to show that it is the default,
 creates a real Win32 Vulkan surface and FIFO swap chain, verifies exact-frame
 native routing, three-slot READY-source coalescing, mandatory readback,
 forced CPU routing, source-allowed clean guest-owned CPU fallback, resize
@@ -676,7 +677,11 @@ cmake --build build\smoke --config Release --parallel 4 --target `
   bruteforce_frame_stats_test bruteforce_gpu_audit_test `
   bruteforce_d3d11_test bruteforce_gpu_shared_present_test `
   bruteforce_renderer_startup_test bruteforce_surface_layout_test `
-  bruteforce_guest_snapshot_test bruteforce_menu_test bruteforce_vulkan_test
+  bruteforce_guest_snapshot_test bruteforce_menu_test bruteforce_vulkan_test `
+  bruteforce_draw_census_test bruteforce_fsr_probe bruteforce_fsr_fake
+$env:BRUTEFORCE_TEST_DRAW_CENSUS = "$PWD\build\smoke\Release\bruteforce_draw_census_test.exe"
+$env:BRUTEFORCE_TEST_FSR_PROBE = "$PWD\build\smoke\Release\bruteforce_fsr_probe.exe"
+$env:BRUTEFORCE_TEST_FSR_FAKE = "$PWD\build\smoke\Release\bruteforce_fsr_fake.dll"
 $env:BRUTEFORCE_TEST_MENU = "$PWD\build\smoke\Release\bruteforce_menu_test.exe"
 $env:BRUTEFORCE_TEST_GUEST_SNAPSHOT = "$PWD\build\smoke\Release\bruteforce_guest_snapshot_test.exe"
 $env:BRUTEFORCE_TEST_HOST = "$PWD\build\smoke\Release\bruteforce.exe"
@@ -894,6 +899,19 @@ equal, and other programs on the GPU. None of this measures the game.
 simulated menus at 6 to 143 flips per second: a press that gets lost, a wrong
 menu entry, an unknown screen, a slow start and a still briefing before the
 tutorial. The simulated screens follow recorded draw counts, not the game.
+
+`tests\test_draw_census.py` covers the draw-matching census
+(`RECOMP_GPU_DRAW_CENSUS`) and its summary with made-up draws: repeated, reordered,
+animated, new, blended and never counted. The Vulkan fixture's `--census` child
+draws them with real pixel counts, once with synchronous and once with asynchronous
+visibility reports. How many draws of the game match is not covered.
+
+`tests\test_fsr_probe.py` covers `bruteforce_fsr_probe`, the program that tries
+AMD's FSR library, with a stand-in library (`tests\fsr_fake.c`) that offers nothing,
+refuses or crashes. It needs a Vulkan device for some cases. AMD's library is not
+part of the project. If you have a copy, set `BRUTEFORCE_TEST_FSR_LIBRARY` to its
+path, and one more test draws with it and checks that a reversed jitter or motion
+direction makes the picture worse.
 
 For the focused mipmap and texture-regression matrix, use the same synthetic
 build and set `BRUTEFORCE_TEST_D3D11` as above:

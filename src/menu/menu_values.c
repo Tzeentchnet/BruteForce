@@ -390,7 +390,8 @@ static void set_upper(MenuVariable set, void *context, const char *prefix, const
 void menu_environment(const MenuValues *values, MenuVariable set, void *context)
 {
     static const char *const ratios[][2] = {
-        { "native", "1" }, { "quality", "1.5" }, { "balanced", "1.7" }, { "performance", "2" },
+        { "native", "1" }, { "ultra_quality", "1.3" }, { "quality", "1.5" },
+        { "balanced", "1.7" }, { "performance", "2" },
     };
     static const char *const sticks[] = { "left_stick", "right_stick" };
     const char *filter = menu_option_value(values, "present_filter");
@@ -406,7 +407,8 @@ void menu_environment(const MenuValues *values, MenuVariable set, void *context)
     set(context, "RECOMP_PRESENT_VSYNC", menu_option_value(values, "vsync"));
     set(context, "RECOMP_GPU_UPSCALE", strcmp(filter, "fsr1") == 0 ? "fsr1" : "catmull");
     set(context, "RECOMP_GPU_FSR_SHARPNESS", sharpness);
-    for (i = 0; i < 4; ++i)
+    set(context, "RECOMP_GPU_UPSCALE_MIP_BIAS", menu_option_value(values, "upscale_textures"));
+    for (i = 0; i < 5; ++i)
         if (strcmp(resolution, ratios[i][0]) == 0)
             ratio = ratios[i][1];
     set(context, "RECOMP_GPU_SCALE", *ratio ? "native" : resolution);

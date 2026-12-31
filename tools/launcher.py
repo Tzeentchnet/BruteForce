@@ -71,7 +71,8 @@ SETTINGS = tuple(
 BY_KEY = {setting.key: setting for setting in SETTINGS}
 # The internal resolutions that follow the window, with the ratio of the output
 # to the rendered picture per axis: AMD's for the FSR 1 quality modes.
-OUTPUT_RATIOS = {"native": "1", "quality": "1.5", "balanced": "1.7", "performance": "2"}
+OUTPUT_RATIOS = {"native": "1", "ultra_quality": "1.3", "quality": "1.5", "balanced": "1.7",
+                 "performance": "2"}
 # Settings the launcher derives from others, written so that RecompLauncher's
 # conditions (exact values only, no "or") can grey out the options that need a
 # hardware renderer.
@@ -444,6 +445,7 @@ def game_environment(values, base_env=None):
         "RECOMP_PRESENT_FSR_SHARPNESS": settings["fsr_sharpness"],
         "RECOMP_GPU_UPSCALE": "fsr1" if settings["present_filter"] == "fsr1" else "catmull",
         "RECOMP_GPU_FSR_SHARPNESS": settings["fsr_sharpness"],
+        "RECOMP_GPU_UPSCALE_MIP_BIAS": settings["upscale_textures"],
         "RECOMP_PRESENT_VSYNC": settings["vsync"],
         "RECOMP_AUDIO": settings["audio"],
         "RECOMP_APU_DSP": settings["audio_dsp"],

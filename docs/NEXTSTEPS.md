@@ -643,10 +643,12 @@ artifacts that the fixtures do not cover, and G5 is recorded.
 
 ### B-U. Better FSR 1, then FSR 3.1 and FSR 4.1.2 (planned 2026-12-30)
 
-**Status (2026-12-30):** U2 is done. U3 is implemented and captured in one
-retail run, but unreviewed. U1 has its table for a fast and a slow GPU. A lower
-render size does not raise the frame rate on either, because the CPU is the
-limit. Nothing else here is implemented. This section
+**Status (2026-12-31):** U2 is done. U3 is implemented, captured in one
+retail run and now a switch in both menus, but unreviewed. U1 has its table for a
+fast and a slow GPU. A lower render size does not raise the frame rate on either,
+because the CPU is the limit. The user decided to go on with U6 onward (decision 5).
+U6's census and U9's probe exist and pass synthetic tests; both now wait for
+hardware or a game run. Nothing else here is implemented. This section
 improves the FSR 1 path that item 11 built, then adds temporal upscaling: FSR
 3.1 for any capable GPU, and FSR 4.1.2 for supported AMD GPUs, including the
 handhelds and laptops that run its lightweight ("Lite") model. The design,
@@ -731,15 +733,15 @@ changes slightly. Every new option is off by default.
    still worth it. One launch per GPU is enough if nothing else uses the GPU.
    *Met on two GPUs, an RTX 5070 and an integrated Radeon with two compute
    units: the CPU is the limit at every size, up to 1440 lines on the Radeon.
-   The decision on U6 onward is now open.* AMD's own
+   The user decided on 2026-12-31 to go on (decision 5).* AMD's own
    times for the lightweight model are 2.5 ms on a Ryzen Z2 Extreme and 5.6 ms
    on a Z2 A at 1920x1080, so on a handheld a lower render size must save more
    than that before FSR 4 can raise the frame rate.
 2. **U2: Modes relative to the output.** *Done 2026-12-30*
-   ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 14).
-   `RECOMP_GPU_SCALE_RATIO` renders at 1/1.5, 1/1.7 or 1/2 of the output per
-   axis on both renderers, and both launchers offer it as Quality, Balanced
-   and Performance. FSR 1 beyond 2x per axis is logged. Performance has had
+   ([COMPLETED](COMPLETED.md#b-internal-upscaling) items 14 and 24).
+   `RECOMP_GPU_SCALE_RATIO` renders at 1/1.3, 1/1.5, 1/1.7 or 1/2 of the output per
+   axis on both renderers, and both launchers offer it as Ultra Quality, Quality,
+   Balanced and Performance. FSR 1 beyond 2x per axis is logged. Performance has had
    one retail run on D3D11; the others, and Vulkan, have had none.
    Remaining: the framework presenter, which enlarges the 480p preset and
    CPU-renderer frames on D3D11, does not log it.
@@ -751,11 +753,12 @@ changes slightly. Every new option is off by default.
    backends, and nothing changes when the picture is not enlarged.
    One retail run captured it on and off: textures are visibly sharper, and
    shimmer is not settled ([FINDINGS](FINDINGS.md#2026-12-30-upscaling-mip-bias-on-and-off-retail-captures)).
-   *Remaining gate:* the user reviews
-   `analysis\upscale-bias-capture-20261230\compare.html` and the moving
-   picture, then decides whether the launchers set it, and at `auto` or a
-   weaker value, since AMD asks for a negative bias without giving one. FSR
-   3.1 and FSR 4 ask for a further -1.
+   Since 2026-12-31 it is the option **Sharper textures** in both menus, off by
+   default. It changes at once, so it can be compared in play.
+   *Remaining gate:* the user reviews the moving picture that way, and
+   `analysis\upscale-bias-capture-20261230\compare.html`, then decides whether it
+   becomes the default, and at `auto` or a weaker value, since AMD asks for a
+   negative bias without giving one. FSR 3.1 and FSR 4 ask for a further -1.
 4. **U4: Draw the HUD at output size.** Mark the end of the world scene in
    stream order with the title markers E5 also needs
    ([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates) item 40),
@@ -772,7 +775,9 @@ changes slightly. Every new option is off by default.
 
 **Temporal foundation, on Vulkan.**
 
-6. **U6: Draw-matching census, a go/no-go step.** Count how many world draws,
+6. **U6: Draw-matching census, a go/no-go step.** *Tool done 2026-12-31, no game
+   run yet* ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 26,
+   [USER_GUIDE](USER_GUIDE.md#counting-draws-that-can-be-matched)). Count how many world draws,
    and how much of the screen, can be matched to the same draw one frame
    earlier. Start with a hash of the program, indices and object-space
    inputs, which needs no framework change. Record which world batches are
@@ -802,9 +807,13 @@ changes slightly. Every new option is off by default.
    particles, thin geometry, the HUD and camera cuts.
 9. **U9: FSR 4.1.2, including the lightweight model, for testing.** The
    tester supplies AMD's signed DLL (decision 1 below); nothing in the
-   repository, setup or a release provides it. Begin with a small standalone
-   probe that loads the DLL, creates a Vulkan device and prints the versions
-   offered, so the tester can check their device before any game integration.
+   repository, setup or a release provides it. *The standalone probe is done
+   (2026-12-31;* [COMPLETED](COMPLETED.md#b-internal-upscaling) *item 25).* On both
+   GPUs of this PC the DLL offers FSR 3.1.6 and 2.3.4, not 4.1.2
+   ([FINDINGS](FINDINGS.md#2026-12-31-what-amds-fsr-library-offers-on-this-pc)).
+   *Next:* the tester runs it on the ROG Ally
+   ([USER_GUIDE](USER_GUIDE.md#testing-amds-fsr-library-on-another-pc)). Only if
+   it reports 4.1.2 there can the lightweight model be tested in the game.
    Then load the DLL from a folder the tester names, accept only the pinned
    hash, enable the device features it needs only when it is selected, and
    log the active provider and version. *Gate:* a missing or unknown DLL and
@@ -824,7 +833,7 @@ for F-V2 (native Vulkan presentation as Vulkan's default) and F-V5 (matched
 parity), because a temporal upscaler would hide or amplify errors in the
 frames it accumulates.
 
-**Decisions (user, 2026-12-30):**
+**Decisions (user, 2026-12-30; the fifth 2026-12-31):**
 
 1. **AMD's closed DLL may be used for testing when it is available, but it is
    not part of this repository.** Do not commit it, package it in a release
@@ -843,6 +852,10 @@ frames it accumulates.
    lightweight model would need another tester.
 4. **The FSR 1 work (U1 to U5) runs beside the Vulkan work (F-V).** U6 onward
    keeps the order above.
+5. **U6 onward goes ahead (user, 2026-12-31).** The user asked for more FSR
+   options, FSR 4.1.2 with its lightweight model on the ROG Ally included, and for
+   Vulkan to leave its experimental state. That answers U1's question. U6's own
+   gate, a decision on the measured coverage, still applies.
 
 *Done when:* U1 to U5 meet their gates or are closed with a reason; FSR 3.1
 passes U8 on NVIDIA and AMD; FSR 4.1.2 passes U9 on the tester's hardware or
@@ -1500,12 +1513,14 @@ Steps, in order:
    validated run on NVIDIA and AMD followed with implicit layers redirected
    past the stale loader entry. See
    [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice).
-2. **F-V2: Make native presentation the Vulkan default.** Close F6's open
+2. **F-V2: Make native presentation the Vulkan default.** *Code done 2026-12-31,
+   gate open:* `RECOMP_VULKAN_PRESENT` is on unless set to `0`, and the
+   cross-vendor fixtures pass with validation
+   ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 5).
+   The run reviewed by the operator is still to be made. Close F6's open
    physical fullscreen and audio-on movie review, the F7 DPI check under
    patch 0060, and the movement-phase rise in no-exact-source CPU
-   presentations, using bounded counters. Then default
-   `RECOMP_VULKAN_PRESENT` to 1 when `RECOMP_GPU=vulkan`, keeping `0` as the
-   CPU-presented diagnostic. Mandatory readback, PFB, semaphore and flip
+   presentations, using bounded counters. Mandatory readback, PFB, semaphore and flip
    ordering are unchanged. *Gate:* cross-vendor WSI fixtures pass with
    validation; one audio-on retail run, reviewed by the operator, covers
    movies, menus, Basic Controls, fullscreen and a resize on a 150% display.
@@ -1525,16 +1540,11 @@ Steps, in order:
       [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice).
       Still open: the retail look, folded into F-V2's operator-reviewed
       run alongside the presenter filters.
-   3. Persistent `VkPipelineCache`, keyed on the driver and device UUID, the
-      DXC identity and the binding ABI (part of F4's cache identity), only
-      if a bounded trace shows first-use pipeline hitches. Otherwise record
-      it as not needed. *Trace in place 2026-12-15:* stored retail logs show
-      about 30 pipelines a run, most created at level load and a few during
-      play. Each creation now logs its flip and time, and `bench.py`
-      summarizes them
-      ([FINDINGS](FINDINGS.md#vulkan-pipeline-creation-in-retail-runs-f-v3-step-3-2026-12-15)).
-      Still open: the retail creation times, taken from F-V2's
-      operator-reviewed run with no extra game run, and then the decision.
+   3. *Closed 2026-12-31 as not needed.* The driver already keeps the pipelines
+      on disk, so a persistent `VkPipelineCache` would not shorten the first
+      launch, the only slow one. See
+      [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice)
+      item 4.
    4. GPU texture decode only if F-V6 attributes the gap to the 17.59%
       texture-snapshot cost or to CPU decode. Until then, the launchers
       disable the option for Vulkan.
@@ -1582,7 +1592,8 @@ Steps, in order:
    count, options and run count. At three game runs this fits the campaign
    limit; any repeat needs approval. *Gate:* Vulkan meets the threshold the
    user sets before the campaign.
-7. **F-V7: Promote the label and the documentation.** Drop the Experimental
+7. **F-V7: Promote the label and the documentation.** The label is still there:
+   F-V2, F-V4, F-V5 and F-V6 each need the game to run. Drop the Experimental
    label, rewrite the user guide's Vulkan section as a supported renderer
    with requirements (Vulkan 1.3 driver, the listed features) and
    troubleshooting (`RECOMP_VULKAN_DEVICE`, validation), and update STATUS,
@@ -1692,7 +1703,8 @@ derived from the disc.
 12. **Upscaling (2026-12-30):** improve FSR 1 beside the Vulkan work, then
     add FSR 3.1 and FSR 4.1.2 on Vulkan only. AMD's closed FSR 4 DLL is for
     testing with a copy the tester supplies; it is never part of the
-    repository. Details are in
+    repository. On 2026-12-31 the user chose to go on past the FSR 1 work.
+    Details are in
     [B-U](#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
 
 Still open: access to a native 4K display. Optional 5.1 output is deferred.

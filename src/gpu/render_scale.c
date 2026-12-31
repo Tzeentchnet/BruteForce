@@ -37,9 +37,10 @@ static int s_stepping;
 /* What the options menu asked for, until the renderer takes it. */
 static SRWLOCK s_wanted_lock = SRWLOCK_INIT;
 static struct {
-    int size, native, upscale;
+    int size, native, upscale, mip_bias;
     float scale, ratio;
     GpuUpscaleConfig config;
+    GpuUpscaleMipBias bias;
 } s_wanted;
 /* Flips a changed size may be refused, as while the shared frame is in use. */
 #define MAX_REFUSED_FLIPS 120u
@@ -54,9 +55,10 @@ static unsigned s_refused_flips;
 /* Until the window's picture is known, native mode assumes this many lines. */
 #define INITIAL_OUTPUT_LINES 960u
 
-/* AMD's Quality, Balanced and Performance ratios, and 1 for the full output. */
+/* AMD's Ultra Quality (FSR 1 only), Quality, Balanced and Performance ratios,
+ * and 1 for the full output. */
 static const struct { const char *text; float value; } s_ratios[] = {
-    {"1", 1.0f}, {"1.5", 1.5f}, {"1.7", 1.7f}, {"2", 2.0f}
+    {"1", 1.0f}, {"1.3", 1.3f}, {"1.5", 1.5f}, {"1.7", 1.7f}, {"2", 2.0f}
 };
 
 static int valid_ratio(float ratio)
@@ -322,7 +324,8 @@ int gpu_scale_prepare_config(GpuScaleConfig *config)
             return 0;
         }
         if (!parse_ratio(ratio, &config->ratio)) {
-            fprintf(stderr, "[GPU-SCALE] RECOMP_GPU_SCALE_RATIO must be 1, 1.5, 1.7 or 2\n");
+            fprintf(stderr, "[GPU-SCALE] RECOMP_GPU_SCALE_RATIO must be 1, 1.3, 1.5, 1.7"
+                            " or 2\n");
             return 0;
         }
     }
@@ -514,6 +517,32 @@ int gpu_scale_take_upscale(GpuUpscaleConfig *config)
     taken = s_wanted.upscale;
     s_wanted.upscale = 0;
     *config = s_wanted.config;
+    ReleaseSRWLockExclusive(&s_wanted_lock);
+    return taken;
+}
+
+int gpu_scale_request_mip_bias(const char *text)
+{
+    GpuUpscaleMipBias config;
+
+    if (!gpu_scale_parse_mip_bias(text, &config))
+        return 0;
+    AcquireSRWLockExclusive(&s_wanted_lock);
+    s_wanted.mip_bias = 1;
+    s_wanted.bias = config;
+    ReleaseSRWLockExclusive(&s_wanted_lock);
+    return 1;
+}
+
+int gpu_scale_take_mip_bias(GpuUpscaleMipBias *config)
+{
+    int taken;
+
+    AcquireSRWLockExclusive(&s_wanted_lock);
+    taken = s_wanted.mip_bias;
+    s_wanted.mip_bias = 0;
+    if (taken)
+        *config = s_wanted.bias;
     ReleaseSRWLockExclusive(&s_wanted_lock);
     return taken;
 }

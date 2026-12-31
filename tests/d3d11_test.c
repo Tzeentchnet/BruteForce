@@ -2491,6 +2491,10 @@ static int set_upscale_bias(int mips)
             "a cached sampler is replaced when the picture is enlarged");
     bruteforce_d3d11_test_mip_bias(720);
     REQUIRE(sampler_bias(mipped) == own, "supersampling restores the title's bias");
+    REQUIRE(gpu_scale_request_mip_bias("0"), "turn the bias off from the menu");
+    bruteforce_d3d11_test_mip_bias(1920);
+    REQUIRE(sampler_bias(mipped) == own, "a bias turned off is gone at the next flip");
+    REQUIRE(gpu_scale_request_mip_bias("auto"), "turn the bias on again");
     bruteforce_d3d11_test_mip_bias(1920);
     return 1;
 }
@@ -2726,11 +2730,12 @@ static int near_value(float a, float b)
 static int test_scale_ratio(void)
 {
     static const char *const invalid[] = {
-        "0", "1.3", "1.50", "2.0", "3", "-1.5", "1.5x", " 1.5", "quality", "nan"
+        "0", "1.2", "1.30", "1.50", "2.0", "3", "-1.5", "1.5x", " 1.5", "quality", "nan"
     };
     static const struct { const char *ratio, *output; float scale; } fixed[] = {
         {"", "1920x1440", 3.0f}, {"1", "1920x1440", 3.0f}, {"1.5", "1920x1440", 2.0f},
         {"2", "1920x1440", 1.5f}, {"1.7", "1920x1440", 1.7647f},
+        {"1.3", "1920x1440", 2.3077f},
         {"1.5", "3840x2160", 3.0f}, {"2", "1080x1920", 1.0f},
         /* Not below the console's 480 lines, nor above a shorter picture. */
         {"2", "1280x960", 1.0f}, {"1.5", "800x600", 1.0f}, {"2", "640x480", 1.0f},
@@ -3026,6 +3031,7 @@ static int commit_output(uint32_t width, uint32_t height)
 /* The options menu changes the render size while the game runs. */
 static int test_scale_request(void)
 {
+    GpuUpscaleMipBias bias = {0, -3.0f};
     GpuScaleConfig config;
     GpuScaleUpdate update;
     GpuUpscaleConfig upscale;
@@ -3082,6 +3088,13 @@ static int test_scale_request(void)
     REQUIRE(!gpu_scale_take_upscale(&upscale) && !gpu_scale_request_upscale("lanczos", NULL) &&
             !gpu_scale_request_upscale("fsr1", "3") && !gpu_scale_take_upscale(&upscale),
             "no upscaling request yet");
+    REQUIRE(!gpu_scale_take_mip_bias(&bias) && !gpu_scale_request_mip_bias("1") &&
+            !gpu_scale_take_mip_bias(&bias) && bias.bias == -3.0f,
+            "a refused texture bias changes nothing");
+    REQUIRE(gpu_scale_request_mip_bias("auto") && gpu_scale_take_mip_bias(&bias) &&
+            bias.automatic && !gpu_scale_take_mip_bias(&bias) &&
+            gpu_scale_request_mip_bias(NULL) && gpu_scale_take_mip_bias(&bias) &&
+            !bias.automatic && bias.bias == 0.0f, "a texture bias request is taken once");
     REQUIRE(gpu_scale_request_upscale("fsr1", "0.5") && gpu_scale_take_upscale(&upscale) &&
             upscale.filter == GPU_UPSCALE_FSR1 && upscale.sharpness == 0.5f &&
             !gpu_scale_take_upscale(&upscale), "an upscaling request is taken once");

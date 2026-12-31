@@ -79,6 +79,7 @@ changes last until the game closes.
 | Resolution | 4K | At once; to or from 480p after a restart | How finely the game draws. |
 | Upscaling | Smooth | At once | How a picture smaller than the window is enlarged. |
 | FSR 1 sharpness | High | At once | Used only with FSR 1. |
+| Sharper textures | Off | At once | Uses finer texture levels while the picture is enlarged; see below. |
 | Texture filtering | Mipmaps | After a restart | Off, mipmaps, or mipmaps with 8x anisotropic filtering. |
 | VSync | On | At once | Prevents tearing. It does not change the game's frame rate. |
 | Window mode | Window | At once | A window or borderless fullscreen. F11 and Alt+Enter also switch, without saving. |
@@ -110,10 +111,11 @@ setting, so there is no widescreen option (see
 
 **Resolution.** The numbered choices are 4:3 picture heights: 4K is a 2880x2160
 picture inside a 3840x2160 output. **Match the window** follows the window's
-size. **Quality**, **Balanced** and **Performance** follow it too, but draw 67%,
-59% and 50% of its height (never below 480 lines) and enlarge the result with
-the **Upscaling** choice. They are made for FSR 1, whose intended range is up to
-2x. How much faster they are has not been measured. A picture taller than the
+size. **Ultra Quality**, **Quality**, **Balanced** and **Performance** follow it
+too, but draw 77%, 67%, 59% and 50% of its height (never below 480 lines) and
+enlarge the result with the **Upscaling** choice. They are made for FSR 1, whose
+intended range is up to 2x. On the two graphics chips measured they were not
+faster, because the processor was the limit. A picture taller than the
 output is averaged down to fit, which smooths edges; there is no MSAA or FXAA.
 480p is the console's own size and takes another path through the renderer, so
 changing to or from it needs a restart. If your graphics card refuses a new
@@ -124,8 +126,15 @@ in the scaled GPU final pass. **Sharp pixels** uses point filtering, which
 applies only at 480p and to the CPU renderer; the scaled GPU pass keeps
 Catmull-Rom. **FSR 1** (experimental) uses AMD FidelityFX Super Resolution 1 in
 both places. It helps only when the resolution is below the window's: with
-Quality, Balanced or Performance, with 720p or 1080p on a 1440p or 4K display,
+Ultra Quality, Quality, Balanced or Performance, with 720p or 1080p on a 1440p or 4K display,
 at 480p, or with the CPU renderer. At 4K on a smaller display it does nothing.
+
+**Sharper textures** (experimental) picks the texture levels that a picture at the
+window's size would use, so enlarged floors and walls lose less detail. It works
+with any Upscaling choice, but only while the resolution is below the window's and
+**Texture filtering** is on. Fine textures may shimmer when the view moves. Nobody
+has judged that in play yet, so it is off by default. It sets
+`RECOMP_GPU_UPSCALE_MIP_BIAS` ([details](RENDERING.md#the-fsr-1-path-against-amds-conditions)).
 
 With Windows display scaling above 100% (for example 150% on a 1440p
 display), the game is DPI aware (framework patch 0060). Fullscreen uses the
@@ -270,7 +279,7 @@ defaults and Save settings buttons are the same on every tab.
 **Vulkan (experimental)** is one of the renderers. It needs a graphics driver
 with Vulkan 1.3; the build supplies everything else. The launcher sets
 `RECOMP_GPU=vulkan` with native Vulkan presentation
-(`RECOMP_VULKAN_PRESENT=1`). Resolution, vertex programs, visibility reports,
+(`RECOMP_VULKAN_PRESENT=1`, also the game's own default). Resolution, vertex programs, visibility reports,
 texture filtering, upscaling, VSync, the window options and the options menu
 work as on Direct3D 11. These options are disabled for Vulkan, with the reason
 shown beside them, and are sent as off:

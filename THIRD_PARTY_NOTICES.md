@@ -110,6 +110,14 @@ headers to the toolkit, at `src/video/fidelityfx_fsr`, for the presenter's
 `RECOMP_PRESENT_FILTER=fsr1`. That patch also adds the licence text and a
 notice entry to the toolkit's own `LICENSES/` and `NOTICE`.
 
+The declarations of AMD's FSR interface in `src/gpu/fsr_api.h` are rewritten from
+four MIT-licensed headers of
+[FidelityFX SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0):
+`ffx_api.h`, `ffx_api_types.h`, `ffx_api_vk.h` and `ffx_upscale.h`. Their licence is
+below. AMD's library itself, `amd_fidelityfx_upscaler_vk.dll`, is not included,
+downloaded or linked. Only the separate test program `bruteforce_fsr_probe` can load
+it, from a copy its user supplies; the game cannot.
+
 ## AMD FidelityFX Super Resolution 1 MIT license
 
 Copyright (c) 2021 Advanced Micro Devices, Inc. All rights reserved.
@@ -127,6 +135,28 @@ all copies or substantial portions of the Software.
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+## AMD FidelityFX SDK 2.4.0 MIT license
+
+Copyright (C) 2026 Advanced Micro Devices, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN

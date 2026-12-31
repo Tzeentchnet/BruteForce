@@ -111,7 +111,7 @@ add_custom_command(
         "${CMAKE_CURRENT_SOURCE_DIR}/src/fidelityfx_fsr/ffx_fsr1.h"
     VERBATIM)
 set(BRUTEFORCE_GPU_SOURCES src/gpu/combiner_state.c src/gpu/d3d11_backend.c
-    src/gpu/gpu_frame_time.c src/gpu/guest_snapshot.c
+    src/gpu/draw_census.c src/gpu/gpu_frame_time.c src/gpu/guest_snapshot.c
     src/gpu/render_scale.c src/gpu/render_scale_d3d11.c src/gpu/rc_hlsl.c src/gpu/renderer_startup.c
     src/gpu/shader_cache.c src/gpu/surface_layout.c src/gpu/texture_layout.c
     src/gpu/vsh_hlsl.c src/gpu/vsh_spirv.c src/gpu/texture_decode.c src/gpu/texture_filter.c
@@ -354,8 +354,8 @@ target_link_libraries(bruteforce_guest_snapshot_test PRIVATE xboxrecomp)
 
 add_executable(bruteforce_vulkan_test EXCLUDE_FROM_ALL
     tests/vulkan_test.c tests/vulkan_filter_reference.c
-    src/gpu/combiner_state.c src/gpu/gpu_frame_time.c src/gpu/guest_snapshot.c
-    src/gpu/vulkan_backend.c src/gpu/vulkan_present.c src/perf_counters.c
+    src/gpu/combiner_state.c src/gpu/draw_census.c src/gpu/gpu_frame_time.c
+    src/gpu/guest_snapshot.c src/gpu/vulkan_backend.c src/gpu/vulkan_present.c src/perf_counters.c
     src/gpu/vsh_spirv.c src/gpu/render_scale.c src/gpu/render_scale_d3d11.c
     src/gpu/renderer_startup.c src/gpu/surface_layout.c src/gpu/texture_filter.c
     src/gpu/texture_layout.c
@@ -370,6 +370,31 @@ target_include_directories(bruteforce_vulkan_test PRIVATE
     "${XBOXRECOMP_DIR}/src/kernel")
 # The filter fixture compares the presenter with the D3D11 resolve on WARP.
 target_link_libraries(bruteforce_vulkan_test PRIVATE xboxrecomp d3d11 d3dcompiler gdi32)
+
+# Reports what AMD's FSR library offers on a computer. It needs no game and no
+# compiler runtime, so that a tester can copy it to a handheld.
+add_executable(bruteforce_fsr_probe EXCLUDE_FROM_ALL src/fsr_probe.c src/gpu/fsr_api.c)
+target_compile_definitions(bruteforce_fsr_probe PRIVATE WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_include_directories(bruteforce_fsr_probe PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" "${BRUTEFORCE_VULKAN_HEADERS_DIR}/include")
+target_link_libraries(bruteforce_fsr_probe PRIVATE bcrypt)
+target_link_options(bruteforce_fsr_probe PRIVATE /ENTRY:wmainCRTStartup)
+set_property(TARGET bruteforce_fsr_probe PROPERTY
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
+# Stands in for AMD's library in the probe's tests.
+add_library(bruteforce_fsr_fake MODULE EXCLUDE_FROM_ALL tests/fsr_fake.c)
+target_compile_definitions(bruteforce_fsr_fake PRIVATE WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+target_include_directories(bruteforce_fsr_fake PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" "${BRUTEFORCE_VULKAN_HEADERS_DIR}/include")
+
+add_executable(bruteforce_draw_census_test EXCLUDE_FROM_ALL
+    tests/draw_census_test.c src/gpu/draw_census.c)
+target_compile_definitions(bruteforce_draw_census_test PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_include_directories(bruteforce_draw_census_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" "${XBOXRECOMP_DIR}/src")
+target_link_libraries(bruteforce_draw_census_test PRIVATE host_time)
 
 add_executable(bruteforce_color_unpack_test EXCLUDE_FROM_ALL
     tests/color_unpack_test.c "${XBOXRECOMP_DIR}/src/kernel/nv2a_combiner.c")

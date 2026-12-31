@@ -612,8 +612,7 @@ The launcher and graphical `build.py` runs select `d3d11` by default.
 `RECOMP_GPU=cpu` selects the CPU rasterizer, the correctness reference;
 `RECOMP_GPU=null` is a measurement probe that draws nothing.
 
-`RECOMP_GPU=vulkan` explicitly selects the non-default Vulkan 1.3 bring-up
-backend:
+`RECOMP_GPU=vulkan` explicitly selects the non-default Vulkan 1.3 renderer:
 
 ```powershell
 python tools\dependencies.py --verify
@@ -622,17 +621,10 @@ python tools\build.py run --experimental-tutorial
 Remove-Item Env:\RECOMP_GPU
 ```
 
-Both launchers turn on native Vulkan presentation when Vulkan is selected.
-Started this way, from the command line, Vulkan uses the framework's CPU
-presenter unless you enable the native path explicitly:
-
-```powershell
-$env:RECOMP_GPU = "vulkan"
-$env:RECOMP_VULKAN_PRESENT = "1"
-python tools\build.py run --experimental-tutorial
-Remove-Item Env:\RECOMP_VULKAN_PRESENT
-Remove-Item Env:\RECOMP_GPU
-```
+Vulkan presents its own frames, from a launcher and from the command line alike.
+`RECOMP_VULKAN_PRESENT=0` hands them to the framework's CPU presenter instead. That
+is a diagnostic: every frame then reaches the window at 640x480. (Before
+2026-12-31 it was what the command line did unless told otherwise.)
 
 The native path owns its Win32 Vulkan surface and swap chain, preserves the
 picture aspect ratio, and scales as described below. `RECOMP_PRESENT_VSYNC=0`
@@ -652,8 +644,7 @@ occlusion queries and the required color/depth formats.
 Native presentation additionally requires `VK_KHR_surface`,
 `VK_KHR_win32_surface`, `VK_KHR_swapchain`, source/destination blit
 support, and rendering to and sampling `B8G8R8A8` and `A2B10G10R10` images
-for its filters; these requirements do not affect the default
-CPU-presented route.
+for its filters. `RECOMP_VULKAN_PRESENT=0` does without these.
 `RECOMP_VULKAN_VALIDATION=1` enables Vulkan
 validation, but requires `VK_LAYER_KHRONOS_validation` and
 `VK_EXT_debug_utils` to be installed; the project does not bundle the
@@ -670,8 +661,7 @@ that has anisotropic filtering. `RECOMP_GPU_PSCACHE=1` and
 log line. The full table is in
 [RENDERING](RENDERING.md#vulkan-option-support).
 
-With `RECOMP_VULKAN_PRESENT=1`, Vulkan presentation scales the picture as
-Direct3D 11 does. A frame rendered at `RECOMP_GPU_SCALE` below the window
+Vulkan presentation scales the picture as Direct3D 11 does. A frame rendered at `RECOMP_GPU_SCALE` below the window
 size uses `RECOMP_GPU_UPSCALE`: Catmull-Rom by default, or FSR 1 with
 `RECOMP_GPU_FSR_SHARPNESS`. Above the window size it is box-filtered.
 Other frames, such as movies and frames at scale 1, use
@@ -679,7 +669,7 @@ Other frames, such as movies and frames at scale 1, use
 `RECOMP_PRESENT_FSR_SHARPNESS` where the frame is enlarged. So the
 launcher's Upscaling choice works the same on both renderers. A sharpness
 outside 0 to 2 stops Vulkan startup, where Direct3D 11's presenter logs it
-and uses 0.2. Without `RECOMP_VULKAN_PRESENT=1`, frames reach the window
+and uses 0.2. With `RECOMP_VULKAN_PRESENT=0`, frames reach the window
 through the framework's presenter, where `RECOMP_PRESENT_FILTER` applies
 and `RECOMP_GPU_UPSCALE` does not. This is synthetic-tested on NVIDIA and
 AMD but has not yet been reviewed in play.
@@ -753,14 +743,11 @@ and `RECOMP_GPU_VSH_VERIFY=<n>` reruns every nth accepted batch in a compute
 shader and compares its output with the CPU interpreter. Verification is a
 slow diagnostic and is inactive unless requested.
 
-Vulkan's native presentation and window clipping remain explicit,
-default-off bring-up paths. Vulkan accepts fixed numeric `RECOMP_GPU_SCALE`
-values and `RECOMP_GPU_SCALE=native`; native mode follows window changes
-only with `RECOMP_VULKAN_PRESENT=1`. On a display scaled above 100%, native
-mode follows the window's logical size, not its physical pixels, because the
-executable does not yet declare DPI awareness; Windows then stretches the
-picture. At 150% scaling, a window 1,276 physical pixels wide renders at
-about 851. Vulkan has no direct raw guest-stream vertex
+Window clipping remains an explicit, default-off path. Vulkan accepts fixed
+numeric `RECOMP_GPU_SCALE` values and `RECOMP_GPU_SCALE=native`; native mode
+follows the window, but not with `RECOMP_VULKAN_PRESENT=0`. The window is
+measured in real pixels; on a display scaled above 100% that has been checked
+with Direct3D 11 only. Vulkan has no direct raw guest-stream vertex
 fetch. Surface layout
 changes after creation and incompatible render-target overlaps fail
 explicitly. The retained matched tutorial capture predates the GPU-VSH path,
@@ -966,12 +953,13 @@ inside the output window. A numeric value selects physical pixels per
 `4.5`. Numeric values from 0.5 through 10 are accepted when their resulting
 resources fit the 16384-pixel dimension limit. With `RECOMP_GPU=vulkan`,
 Vulkan renders at the selected size, returns a box-downsampled 4:3 guest
-picture, and with `RECOMP_VULKAN_PRESENT=1` presents the physical image.
-Vulkan native mode follows the native presentation window; with CPU
-presentation it stays at its initial scale of 2. A native scale change
+picture, and presents the physical image.
+Vulkan native mode follows the native presentation window; with
+`RECOMP_VULKAN_PRESENT=0` it stays at its initial scale of 2. A native scale change
 clears depth/stencil surfaces until the game redraws them, as on D3D11.
-Scaled Vulkan rendering has passed synthetic fixtures but has not been
-validated in retail play.
+Scaled Vulkan rendering has passed synthetic fixtures and has run in the
+tutorial on an integrated Radeon, but its picture has not been compared with
+Direct3D 11's in the game.
 `RECOMP_GPU_OUTPUT=WxH` can provide a fixed diagnostic output only with
 `RECOMP_GPU_SCALE=native`; otherwise native mode follows window and
 fullscreen changes through a scale epoch. Use decimal dimensions with a
@@ -983,9 +971,9 @@ selects a 2880x2160 picture at 4.5x, and a portrait `1080x1920` selects
 diagnostic Native setting.
 
 `RECOMP_GPU_SCALE_RATIO` renders below the output in native mode, on D3D11
-and Vulkan. It must be `1` (the default), `1.5`, `1.7` or `2`, the ratio of
-the output to the rendered picture in each direction; the launchers' Quality,
-Balanced and Performance set the last three. For example, `2` renders a
+and Vulkan. It must be `1` (the default), `1.3`, `1.5`, `1.7` or `2`, the ratio of
+the output to the rendered picture in each direction; the launchers' Ultra Quality,
+Quality, Balanced and Performance set the last four. For example, `2` renders a
 2160-line picture at 1080 lines. The render height does not go below 480
 lines. Any other value, or a ratio without `RECOMP_GPU_SCALE=native`, stops
 startup with a `[GPU-SCALE]` diagnostic. The launchers replace an inherited
@@ -1025,26 +1013,27 @@ downsampled as before. Without `RECOMP_GPU_SCALE` it is inactive and says
 so at startup. It changes only presented pixels. Guest readback, the CPU
 reference and captures of guest surfaces are not affected. Other values of
 either option stop startup with a `[GPU-SCALE]` diagnostic. Vulkan applies
-both options with `RECOMP_VULKAN_PRESENT=1`, which the launchers set; without
-it, it checks them and logs that `fsr1` does not apply.
+both options too. With `RECOMP_VULKAN_PRESENT=0` it checks them and logs that
+`fsr1` does not apply.
 
-FSR 1 is designed for enlarging up to 2x in each direction. The Quality,
-Balanced and Performance resolutions stay within that. A preset far below the
+FSR 1 is designed for enlarging up to 2x in each direction. The Ultra Quality,
+Quality, Balanced and Performance resolutions stay within that. A preset far below the
 display goes beyond it, for example 480p or 720p on a 4K display, and may
 look softer or show artefacts. The log then says `FSR 1 is enlarging ...`,
 except for the 480p preset and the CPU renderer on D3D11, where the framework
-presenter does not report it. FSR 3.1 and FSR 4 are not available.
+presenter does not report it. FSR 3.1 and FSR 4 are not in the game; what AMD's
+library offers on a PC can be [tested without the game](#testing-amds-fsr-library-on-another-pc).
 
-`RECOMP_GPU_UPSCALE_MIP_BIAS` (experimental, off by default) chooses sharper
-texture levels while the picture is enlarged, with any upscale filter.
+`RECOMP_GPU_UPSCALE_MIP_BIAS` (experimental, off by default; **Sharper textures** in
+the launcher and the game's menu) chooses sharper texture levels while the picture is enlarged, with any upscale filter.
 `auto` picks the levels that rendering at the output size would use. A number
 from `-4` to `0` sets the bias directly; `0` is off. It needs mipmaps
-(`RECOMP_GPU_MIPS=1`), a `RECOMP_GPU_SCALE` below the output and, on Vulkan,
-`RECOMP_VULKAN_PRESENT=1`. The log says when it is inactive and which bias is
+(`RECOMP_GPU_MIPS=1`) and a `RECOMP_GPU_SCALE` below the output, and does nothing
+on Vulkan with `RECOMP_VULKAN_PRESENT=0`. The log says when it is inactive and which bias is
 in use. Other values stop startup. Unlike the upscale filters it changes the
 rendered picture, so guest readback changes slightly too. It may make fine
-textures shimmer in motion, which nobody has reviewed yet, so the launchers
-do not set it.
+textures shimmer in motion, which nobody has reviewed yet. The launchers set it to
+`auto` or `0` and replace an inherited value.
 
 The CPU renderer and the 480p preset are stretched by the framework
 presenter instead. `RECOMP_PRESENT_FILTER=fsr1` (toolkit patch 0059) gives
@@ -1143,7 +1132,7 @@ The numbers are output lines per rendered line, as in
 `RECOMP_GPU_SCALE_RATIO`, but anything from 0.5 to 4 is allowed. A value
 below 1 renders more lines than the window shows, so `0.6667` in a 1440-line
 window is the 4K preset. Each size must be different, from 2 to 8 of them. Use
-`RECOMP_GPU=vulkan` with `RECOMP_VULKAN_PRESENT=1` for Vulkan.
+`RECOMP_GPU=vulkan` for Vulkan.
 
 The game plays itself to the tutorial's still opening view, as in any
 benchmark run. The picture then changes sharpness every 20 frames
@@ -1552,6 +1541,59 @@ classify animation or establish correctness automatically. The optional mask
 uses the selected tolerance. Alpha is ignored. A CPU reference and xemu
 provide useful independent comparisons, but neither alone proves
 original-hardware correctness.
+
+### Testing AMD's FSR library on another PC
+
+`bruteforce_fsr_probe.exe` shows which FSR versions AMD's library offers on a PC,
+for example whether a ROG Ally gets FSR 4.1.2. It needs neither the game nor an
+installation, only a graphics driver with Vulkan. Build it in a project folder where
+[setup](#build-and-run) has run:
+
+```powershell
+cmake -S . -B build\smoke -G "Visual Studio 17 2022" -A x64 `
+  "-DBRUTEFORCE_GEN_DIR=$PWD\tests\fixtures\generated"
+cmake --build build\smoke --config Release --target bruteforce_fsr_probe
+```
+
+The program is `build\smoke\Release\bruteforce_fsr_probe.exe`. On the PC to test:
+
+1. Put it in an empty folder.
+2. Get AMD's library, `amd_fidelityfx_upscaler_vk.dll`, from
+   [FidelityFX SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/releases/tag/v2.4.0),
+   folder `Kits\FidelityFX\signedbin`, and put it in the same folder. It is AMD's own
+   file; this project does not include it, and the program loads no other version.
+3. On a handheld, plug in the charger and close other games.
+4. Start the program with a double click. It takes up to a minute.
+5. Send back `fsr-report.txt`, which it writes in the same folder. The report names
+   the graphics chip and its driver. It names a folder of the PC only if the library
+   is missing or can't be loaded.
+
+`FSR versions offered` is the answer. If the list holds 4.1.2, AMD's library has a
+model for that chip; it picks the lightweight one by itself. If not, the list still
+says which FSR 3 and 2 versions work. The program draws a test scene with each
+version and reports its GPU time, its memory, and how close the result is to a
+full-size picture, where more dB is closer. FSR should beat `plain enlarging`.
+
+`--pictures <folder>` saves the test pictures, `--all-modes` adds Balanced and
+Performance, and `--help` lists the rest.
+
+### Counting draws that can be matched
+
+FSR 3.1 and FSR 4 need to know where everything was one frame earlier, so the
+renderer must find each draw again in the previous frame. To measure how often it
+could, set `RECOMP_GPU_DRAW_CENSUS=<file>` with `RECOMP_GPU=vulkan`. It is off by
+default and writes a CSV file, whose `hash_us` column shows what the search costs
+each frame. Sum the file up with:
+
+```powershell
+python tools\draw_census.py <file>
+```
+
+It prints, for every 10 seconds (`--seconds`) and for the whole file, which share of
+the solid world's draws and pixels was found again, and how much is blended,
+drawn by the CPU or flat like the HUD. The columns are explained in
+[draw_census.h](../src/gpu/draw_census.h). If the file cannot be created, the
+renderer does not start.
 
 ## Experimental window clipping
 

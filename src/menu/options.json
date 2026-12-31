@@ -17,9 +17,10 @@
   "options": [
     {
       "key": "resolution", "tab": "Game", "label": "Resolution",
-      "help": "How finely the game draws. Choose a lower one if the game runs slowly. Above your screen's height, the extra detail smooths jagged edges. Quality, Balanced and Performance follow the window and are made for FSR 1.",
+      "help": "How finely the game draws. Choose a lower one if the game runs slowly. Above your screen's height, the extra detail smooths jagged edges. The choices from Ultra Quality to Performance follow the window and are made for FSR 1.",
       "choices": [["1", "480p (original)"], ["1.5", "720p"], ["2.25", "1080p"], ["3", "1440p"],
-                  ["4.5", "4K"], ["native", "Match the window"], ["quality", "Quality (67%)"],
+                  ["4.5", "4K"], ["native", "Match the window"],
+                  ["ultra_quality", "Ultra Quality (77%)"], ["quality", "Quality (67%)"],
                   ["balanced", "Balanced (59%)"], ["performance", "Performance (50%)"]],
       "default": "4.5", "applies": "now", "renderers": ["d3d11", "vulkan"], "restart_values": ["1"],
       "unused": {"cpu": "Used only by the Direct3D 11 and Vulkan renderers."}
@@ -37,6 +38,13 @@
                   ["0", "Highest"]],
       "default": "0.2", "applies": "now",
       "needs": [{"key": "present_filter", "value": "fsr1", "reason": "Used only when Upscaling is FSR 1."}]
+    },
+    {
+      "key": "upscale_textures", "tab": "Game", "label": "Sharper textures",
+      "help": "Uses more detailed textures while a smaller picture is enlarged, as if it were drawn at the window's size. Fine patterns may shimmer as you move. Needs Texture filtering. No effect when Resolution is at or above the window's.",
+      "choices": [["0", "Off"], ["auto", "On"]],
+      "default": "0", "applies": "now", "renderers": ["d3d11", "vulkan"],
+      "unused": {"cpu": "Used only by the Direct3D 11 and Vulkan renderers."}
     },
     {
       "key": "texture_filtering", "tab": "Game", "label": "Texture filtering",

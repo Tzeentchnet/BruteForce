@@ -186,7 +186,7 @@ def test_launcher_maps_every_setting_and_preserves_unrelated_environment():
         "RECOMP_GPU": "d3d11", "RECOMP_FULLSCREEN": "1",
         "RECOMP_WINDOW_SCALE": "3", "RECOMP_PRESENT_FILTER": "point",
         "RECOMP_PRESENT_FSR_SHARPNESS": "0.2", "RECOMP_GPU_UPSCALE": "catmull",
-        "RECOMP_GPU_FSR_SHARPNESS": "0.2",
+        "RECOMP_GPU_FSR_SHARPNESS": "0.2", "RECOMP_GPU_UPSCALE_MIP_BIAS": "0",
         "RECOMP_PRESENT_VSYNC": "0", "RECOMP_GPU_VSH": "0",
         "RECOMP_AUDIO": "1", "RECOMP_APU_DSP": "fold",
         "RECOMP_GPU_TEX_DECODE": "0", "RECOMP_GPU_PSCACHE": "1",
@@ -249,6 +249,12 @@ def test_upscaling_choice_sets_the_presenter_and_the_gpu_resolve():
     assert upscale({"present_filter": "point"}) == ("point", "catmull", "0.2", "0.2")
     assert upscale({"present_filter": "fsr1"}) == ("fsr1", "fsr1", "0.2", "0.2")
     assert upscale({"present_filter": "fsr1", "fsr_sharpness": "2"}) == ("fsr1", "fsr1", "2", "2")
+    # Sharper textures stay off until they have been reviewed in play.
+    for value, inherited in (("0", "auto"), ("auto", "-1")):
+        env = launcher.game_environment(
+            {} if value == "0" else {"upscale_textures": value},
+            {"RECOMP_GPU_UPSCALE_MIP_BIAS": inherited})
+        assert env["RECOMP_GPU_UPSCALE_MIP_BIAS"] == value
     # The launcher decides all four, whatever the environment held.
     inherited = dict.fromkeys(UPSCALE_VARIABLES, "1.5")
     assert upscale({}, inherited) == ("linear", "catmull", "0.2", "0.2")
@@ -396,11 +402,11 @@ def test_fixed_resolution_clears_inherited_native_output(resolution):
 
 @pytest.mark.parametrize("renderer", ["d3d11", "vulkan"])
 def test_quality_modes_follow_the_window_at_amds_ratios(tmp_path, renderer):
-    for mode, ratio in (("native", "1"), ("quality", "1.5"), ("balanced", "1.7"),
-                        ("performance", "2")):
+    for mode, ratio in (("native", "1"), ("ultra_quality", "1.3"), ("quality", "1.5"),
+                        ("balanced", "1.7"), ("performance", "2")):
         env = launcher.game_environment(
             {"resolution": mode, "renderer": renderer},
-            {"recomp_gpu_scale_ratio": "1.3", "RECOMP_GPU_SCALE": "3"},
+            {"recomp_gpu_scale_ratio": "1.2", "RECOMP_GPU_SCALE": "3"},
         )
         assert (env["RECOMP_GPU_SCALE"], env["RECOMP_GPU_SCALE_RATIO"]) == ("native", ratio)
         assert "recomp_gpu_scale_ratio" not in env
@@ -413,7 +419,7 @@ def test_quality_modes_follow_the_window_at_amds_ratios(tmp_path, renderer):
     assert launcher.load_settings(path)["resolution"] == "balanced"
     # Every mode has a label naming its share of the window's height.
     labels = dict(launcher.BY_KEY["resolution"].choices)
-    for mode in ("quality", "balanced", "performance"):
+    for mode in ("ultra_quality", "quality", "balanced", "performance"):
         assert f"({100 / float(launcher.OUTPUT_RATIOS[mode]):.0f}%)" in labels[mode]
 
 

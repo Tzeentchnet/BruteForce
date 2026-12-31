@@ -3990,10 +3990,12 @@ static ID3D11SamplerState *get_sampler(uint32_t addr_u, uint32_t addr_v, uint32_
  * window cannot fill the cache. The context keeps the ones it has bound. */
 static void update_mip_bias(uint32_t output_height)
 {
-    float bias = s_tex_mips && !gpu_upscale_diag_bias_off()
-                 ? gpu_scale_mip_bias(&s_mip_bias_config, output_height) : 0.0f;
+    float bias;
     int i;
 
+    gpu_scale_take_mip_bias(&s_mip_bias_config);
+    bias = s_tex_mips && !gpu_upscale_diag_bias_off()
+           ? gpu_scale_mip_bias(&s_mip_bias_config, output_height) : 0.0f;
     if (bias == s_mip_bias)
         return;
     for (i = 0; i < s_nsamp; ++i)

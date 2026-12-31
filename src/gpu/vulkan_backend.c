@@ -1,10 +1,11 @@
 /*
- * Vulkan 1.3 bring-up backend (RECOMP_GPU=vulkan).
+ * Vulkan 1.3 backend (RECOMP_GPU=vulkan).
  *
  * This implements the official Nv2aBackend contract, CPU-transformed
  * Nv2aBackendExt batches, gathered-input GPU vertex-program batches, and
- * mandatory readback. The default route publishes guest memory through
- * xboxrecomp; an optional host provider also consumes completed Vulkan images.
+ * mandatory readback. A host provider presents the completed Vulkan images;
+ * RECOMP_VULKAN_PRESENT=0 leaves it out, and xboxrecomp then presents the
+ * guest memory that readback publishes.
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -29,6 +30,7 @@
 #include "nv2a_backend_ext.h"
 #include "xbox_memory_layout.h"
 #include "combiner_state.h"
+#include "draw_census.h"
 #include "gpu_frame_time.h"
 #include "guest_snapshot.h"
 #include "render_scale.h"
@@ -211,6 +213,11 @@ typedef struct VulkanCommandSlot {
     double zpass_divisors[VULKAN_BATCH_OPERATIONS];
     uint64_t zpass_sequences[VULKAN_BATCH_OPERATIONS];
     unsigned zpass_count;
+    /* RECOMP_GPU_DRAW_CENSUS: the draws counted by each query. */
+    uint64_t zpass_census[VULKAN_BATCH_OPERATIONS];
+    uint64_t census_draws[VULKAN_BATCH_OPERATIONS];
+    double census_divisors[VULKAN_BATCH_OPERATIONS];
+    unsigned census_count;
 } VulkanCommandSlot;
 
 typedef struct VulkanVisibilityReport {
@@ -461,6 +468,8 @@ typedef struct VulkanState {
     uint32_t queue_family;
     VkCommandPool command_pool;
     VkQueryPool zpass_query_pool;
+    VkQueryPool census_query_pool;      /* only while the draw census runs */
+    uint64_t census_draw;               /* the draw being recorded, or 0 */
     VulkanCommandSlot slots[VULKAN_COMMAND_SLOTS];
     VulkanCommandSlot *recording_slot;
     unsigned next_slot;
@@ -1173,8 +1182,27 @@ static void resolve_zpass_query(VulkanCommandSlot *slot)
         } else {
             s_vk.zpass_total += count;
         }
+        draw_census_pixels(slot->zpass_census[i], (double)count);
     }
     slot->zpass_count = 0;
+}
+
+static void resolve_census_queries(VulkanCommandSlot *slot)
+{
+    uint64_t counts[VULKAN_BATCH_OPERATIONS];
+    unsigned i;
+    VkResult result;
+
+    if (!slot->census_count)
+        return;
+    result = s_vk.fn.GetQueryPoolResults(
+        s_vk.device, s_vk.census_query_pool,
+        (uint32_t)(slot - s_vk.slots) * VULKAN_BATCH_OPERATIONS, slot->census_count,
+        sizeof counts, counts, sizeof counts[0], VK_QUERY_RESULT_64_BIT);
+    for (i = 0; i < slot->census_count; ++i)
+        draw_census_pixels(slot->census_draws[i], result == VK_SUCCESS
+                           ? (double)counts[i] / slot->census_divisors[i] : -1.0);
+    slot->census_count = 0;
 }
 
 static VulkanCommandSlot *find_submission(uint64_t serial)
@@ -1199,6 +1227,7 @@ static void retire_submission(VulkanCommandSlot *slot)
     }
     slot->submitted = 0;
     resolve_zpass_query(slot);
+    resolve_census_queries(slot);
     s_vk.completed_submission_serial = slot->submission_serial;
     slot->submission_serial = 0;
 }
@@ -2983,10 +3012,12 @@ static VkSampler get_sampler(const Nv2aTexture *texture,
  * waits; it runs between frames, and only when the bias changes. */
 static void update_mip_bias(uint32_t output_height)
 {
-    float bias = s_vk.texture_mips
-               ? gpu_scale_mip_bias(&s_vk.mip_bias_config, output_height) : 0.0f;
+    float bias;
     unsigned i;
 
+    gpu_scale_take_mip_bias(&s_vk.mip_bias_config);
+    bias = s_vk.texture_mips
+         ? gpu_scale_mip_bias(&s_vk.mip_bias_config, output_height) : 0.0f;
     if (bias == s_vk.mip_bias)
         return;
     if (s_vk.sampler_count) {
@@ -4126,11 +4157,53 @@ static void fill_vertices(const Nv2aBatch *batch, VulkanVertex *vertices)
     }
 }
 
+/* Adds a draw to RECOMP_GPU_DRAW_CENSUS. The next query counts its pixels. */
+static void census_draw(const Nv2aSurface *surface, const Nv2aRenderState *state,
+                        const Nv2aXVsBatch *program, enum DrawCensusKind kind,
+                        uint32_t vertices)
+{
+    DrawCensusDraw draw;
+
+    s_vk.census_draw = 0;
+    if (!draw_census_requested())
+        return;
+    memset(&draw, 0, sizeof draw);
+    draw.kind = kind;
+    draw.width = surface->width / (surface->aa_sx ? surface->aa_sx : 1);
+    draw.height = surface->height / (surface->aa_sy ? surface->aa_sy : 1);
+    draw.vertices = vertices;
+    if (program) {
+        draw.kind = draw_census_kind(state->color_mask, state->depth_test_enable != 0,
+                                     state->blend_enable != 0);
+        draw.program = program->program;
+        draw.program_bytes = (size_t)program->ninstr * sizeof *program->program;
+        draw.constants = program->consts;
+        draw.constant_bytes = 192 * sizeof *program->consts;
+        draw.inputs = program->inputs;
+        draw.input_bytes = (size_t)program->nverts * program->ninputs * 4 *
+                           sizeof *program->inputs;
+        draw.indices = program->indices;
+        draw.index_bytes = (size_t)program->nindices * sizeof *program->indices;
+        draw.input_mask = program->input_mask;
+    }
+    s_vk.census_draw = draw_census_add(&draw);
+}
+
+/* The queries' numbers: the title's visibility test has the slot's own from 0,
+ * and the census those from here. Only one of them can count a draw. */
+#define CENSUS_QUERY VULKAN_BATCH_OPERATIONS
+
 static int prepare_zpass_query(VulkanCommandSlot *slot)
 {
     uint32_t query;
-    if (!s_vk.zpass_enabled)
-        return -1;
+    if (!s_vk.zpass_enabled) {
+        if (!s_vk.census_draw)
+            return -1;
+        s_vk.fn.CmdResetQueryPool(
+            slot->command, s_vk.census_query_pool,
+            (uint32_t)(slot - s_vk.slots) * VULKAN_BATCH_OPERATIONS + slot->census_count, 1);
+        return CENSUS_QUERY + (int)slot->census_count;
+    }
     if (slot->zpass_count == VULKAN_BATCH_OPERATIONS)
         runtime_failure("allocating a visibility query",
                         VK_ERROR_OUT_OF_HOST_MEMORY);
@@ -4146,8 +4219,9 @@ static void start_zpass_query(VulkanCommandSlot *slot, int query_index)
     if (query_index < 0)
         return;
     query = (uint32_t)(slot - s_vk.slots) * VULKAN_BATCH_OPERATIONS +
-            (uint32_t)query_index;
-    s_vk.fn.CmdBeginQuery(slot->command, s_vk.zpass_query_pool, query,
+            (uint32_t)query_index % VULKAN_BATCH_OPERATIONS;
+    s_vk.fn.CmdBeginQuery(slot->command, query_index >= CENSUS_QUERY
+                          ? s_vk.census_query_pool : s_vk.zpass_query_pool, query,
                           VK_QUERY_CONTROL_PRECISE_BIT);
 }
 
@@ -4160,8 +4234,9 @@ static void end_zpass_query(VulkanCommandSlot *slot,
     if (query_index < 0)
         return;
     query = (uint32_t)(slot - s_vk.slots) * VULKAN_BATCH_OPERATIONS +
-            (uint32_t)query_index;
-    s_vk.fn.CmdEndQuery(slot->command, s_vk.zpass_query_pool, query);
+            (uint32_t)query_index % VULKAN_BATCH_OPERATIONS;
+    s_vk.fn.CmdEndQuery(slot->command, query_index >= CENSUS_QUERY
+                        ? s_vk.census_query_pool : s_vk.zpass_query_pool, query);
     /*
      * Count guest-screen pixels: undo the guest AA sample factor and the
      * physical-to-logical render-scale area ratio of this target.
@@ -4172,6 +4247,14 @@ static void end_zpass_query(VulkanCommandSlot *slot,
         target->ph != target->layout.height)
         divisor *= ((double)target->pw * target->ph) /
                    ((double)target->layout.width * target->layout.height);
+    if (query_index >= CENSUS_QUERY) {
+        slot->census_divisors[slot->census_count] = divisor;
+        slot->census_draws[slot->census_count++] = s_vk.census_draw;
+        s_vk.census_draw = 0;
+        return;
+    }
+    slot->zpass_census[slot->zpass_count] = s_vk.census_draw;
+    s_vk.census_draw = 0;
     slot->zpass_sequences[slot->zpass_count] = s_vk.zpass_queries;
     slot->zpass_divisors[slot->zpass_count++] = divisor;
     s_vk.zpass_queries++;
@@ -4264,6 +4347,7 @@ static void vulkan_draw(const Nv2aSurface *input, const Nv2aBatch *batch)
     constants.alpha[1] = batch->state->alpha_ref;
     unpack_color(batch->state->blend_color, blend);
     perf_start = vulkan_perf_begin();
+    census_draw(input, batch->state, NULL, DRAW_CENSUS_SCREEN, batch->count);
     count_zpass = prepare_zpass_query(slot);
     begin_rendering(slot->command, surface, depth);
     start_zpass_query(slot, count_zpass);
@@ -4513,6 +4597,7 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
         &s_vk.perf.descriptor_calls);
     unpack_color(batch->state->blend_color, blend);
     perf_start = vulkan_perf_begin();
+    census_draw(input, batch->state, NULL, DRAW_CENSUS_CPU, batch->count);
     count_zpass = prepare_zpass_query(slot);
     begin_rendering(slot->command, surface, depth);
     start_zpass_query(slot, count_zpass);
@@ -4734,6 +4819,7 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
     unpack_color(xb->state->blend_color, blend);
 
     perf_start = vulkan_perf_begin();
+    census_draw(input, xb->state, batch, DRAW_CENSUS_SOLID, batch->nindices);
     count_zpass = prepare_zpass_query(slot);
     begin_rendering(slot->command, surface, depth);
     start_zpass_query(slot, count_zpass);
@@ -5545,6 +5631,7 @@ static void vulkan_flip(void)
         s_vk.diagnostic_last_flip = s_vk.flips;
     }
     gpu_frame_time_flip();
+    draw_census_flip();
 }
 
 static const Nv2aBackend s_backend = {
@@ -5622,6 +5709,7 @@ static void destroy_state(void)
         if (idle && s_vk.zpass_async)
             complete_zpass_reports();
     }
+    draw_census_close();
     if (s_vk.device) {
         for (i = 0; i < VULKAN_COMMAND_SLOTS; ++i) {
             s_vk.slots[i].submitted = 0;
@@ -5692,6 +5780,8 @@ static void destroy_state(void)
             s_vk.fn.DestroyDescriptorSetLayout(s_vk.device, s_vk.descriptor_layout, NULL);
         if (s_vk.zpass_query_pool)
             s_vk.fn.DestroyQueryPool(s_vk.device, s_vk.zpass_query_pool, NULL);
+        if (s_vk.census_query_pool)
+            s_vk.fn.DestroyQueryPool(s_vk.device, s_vk.census_query_pool, NULL);
         for (i = 0; i < VULKAN_COMMAND_SLOTS; ++i)
             if (s_vk.slots[i].fence)
                 s_vk.fn.DestroyFence(s_vk.device, s_vk.slots[i].fence, NULL);
@@ -5985,6 +6075,14 @@ static BruteforceRendererStartupResult create_device_objects(void)
         return startup_result(BRUTEFORCE_RENDERER_STARTUP_INITIALIZATION_FAILED,
                               "command-queue", vk_result,
                               "cannot create the visibility query pool");
+    if (draw_census_requested()) {
+        vk_result = s_vk.fn.CreateQueryPool(
+            s_vk.device, &query_pool, NULL, &s_vk.census_query_pool);
+        if (vk_result != VK_SUCCESS)
+            return startup_result(BRUTEFORCE_RENDERER_STARTUP_INITIALIZATION_FAILED,
+                                  "command-queue", vk_result,
+                                  "cannot create the draw census query pool");
+    }
     memset(bindings, 0, sizeof bindings);
     for (i = 0; i < 4; ++i) {
         bindings[i * 2].binding = i * 2;
@@ -6281,7 +6379,7 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
         !parse_bool_option("RECOMP_GPU_COMPARE_IN_PLACE", 1,
                            &s_vk.compare_in_place, &result) ||
         !parse_bool_option("RECOMP_GPU_ANISO", 0, &s_vk.texture_aniso, &result) ||
-        !parse_bool_option("RECOMP_VULKAN_PRESENT", 0, &s_vk.native_present, &result) ||
+        !parse_bool_option("RECOMP_VULKAN_PRESENT", 1, &s_vk.native_present, &result) ||
         !parse_bool_option("RECOMP_VULKAN_FIXED_SHADERS", 1, &s_vk.fixed_shaders, &result) ||
         !parse_device_option(&requested_device, &requested, &result) ||
         !check_option_support(&result))
@@ -6306,11 +6404,15 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
         return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
                               "configuration", VK_SUCCESS,
                               "RECOMP_GPU_FRAME_TIME cannot be created");
+    if (!draw_census_parse())
+        return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
+                              "configuration", VK_SUCCESS,
+                              "RECOMP_GPU_DRAW_CENSUS cannot be created");
     /* The Vulkan presenter draws the upscale; without it, readback hands the
      * guest-sized frame to the framework presenter, which never sees it. */
     if (upscale.filter == GPU_UPSCALE_FSR1 && !s_vk.native_present)
         fprintf(stderr, "[GPU-SCALE] RECOMP_GPU_UPSCALE=fsr1 applies on Vulkan only"
-                        " with RECOMP_VULKAN_PRESENT=1; the CPU-presented route"
+                        " with native presentation; RECOMP_VULKAN_PRESENT=0"
                         " uses RECOMP_PRESENT_FILTER\n");
     /* As on D3D11, anisotropy applies only to sampled guest mip chains; without
      * them it is inactive and does not require samplerAnisotropy. */
@@ -6324,7 +6426,7 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
                 getenv("RECOMP_GPU_UPSCALE_MIP_BIAS"),
                 !s_vk.texture_mips ? " is inactive without RECOMP_GPU_MIPS=1" :
                 !scale.requested ? " is inactive without RECOMP_GPU_SCALE" :
-                !s_vk.native_present ? " is inactive without RECOMP_VULKAN_PRESENT=1"
+                !s_vk.native_present ? " is inactive with RECOMP_VULKAN_PRESENT=0"
                                      : " applies while the picture is enlarged");
     s_vk.zpass_async = zpass && strcmp(zpass, "async") == 0;
     s_vk.vsh_verify.enabled = vsh_verify && atoi(vsh_verify) > 0;
@@ -6365,8 +6467,8 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
         result = startup_result(
             BRUTEFORCE_RENDERER_STARTUP_INITIALIZATION_FAILED,
             "presentation-provider", VK_SUCCESS,
-            "RECOMP_VULKAN_PRESENT=1 requires VK_KHR_surface"
-            " and VK_KHR_win32_surface");
+            "Vulkan presentation requires VK_KHR_surface and VK_KHR_win32_surface;"
+            " RECOMP_VULKAN_PRESENT=0 presents through the CPU");
         goto failed;
     }
     application.pApplicationName = "Brute Force";
@@ -6567,8 +6669,8 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
     if (gpu_scale_native() && !gpu_scale_fixed_output(NULL, NULL) &&
         !s_vk.present_registered)
         fprintf(stderr, "[GPU-SCALE] Vulkan native scale follows the"
-                        " RECOMP_VULKAN_PRESENT=1 output picture; with CPU"
-                        " presentation it stays at %.3f\n", gpu_scale_value());
+                        " presented picture; with RECOMP_VULKAN_PRESENT=0"
+                        " it stays at %.3f\n", gpu_scale_value());
     if (s_vk.texture_mips)
         fprintf(stderr, "[GPU-MIPS] Vulkan guest mip chains enabled;"
                         " linear textures and render-target aliases remain"
@@ -6608,6 +6710,11 @@ int bruteforce_vulkan_test_installed(void)
 long bruteforce_vulkan_test_validation_errors(void)
 {
     return InterlockedCompareExchange(&s_vk.validation_errors, 0, 0);
+}
+
+int bruteforce_vulkan_test_native_present(void)
+{
+    return s_vk.present_registered;
 }
 
 int bruteforce_vulkan_test_texture_aniso(void)

@@ -190,101 +190,97 @@ build and game before each launch and keeps each boot's output in
 `launcher.log` alongside `xbox_kernel.log`. The launcher returns when the game
 closes and reports a nonzero exit.
 
-The Game tab selects the language of the game's text, menus and speech:
-English (the default), Español, Français, Deutsch or Italiano, the five
-languages on the supported disc. The launcher passes the choice to the game
-as `RECOMP_LANGUAGE`, the console language the game reads at start-up; change
-it before pressing Play. The game keeps a language-specific cache of its
-voice banks and formats it again on the first start after a change. Spanish has been run into the tutorial; French, German
-and Italian use the same path but have not been run (see
-[FINDINGS](FINDINGS.md#2026-12-11-console-language-selection)). Settings
-files saved before this option start in English.
+You can change the options in three places, and all three use the same
+`settings.json` in the [data folder](#data-folder):
 
-The Controls tab sets the keys and controller buttons for each Xbox control.
-Its **Game action** column says what each control does in the game's default
-controller layout, as the controller page of the game's manual gives it:
-the right trigger fires, the left trigger uses the inventory item, A jumps,
-and so on. The "squad" parts are squad commands: hold the D-pad toward squad
-members to select them, then press A, B, X or Y. The column is taken from
-the manual and has not been checked control by control in the game.
-RecompLauncher's Keyboard & Mouse and Controller lists name each control the
-same way, for example "Right trigger: Fire".
-The table scrolls: its headings stay in place, and the line under it counts
-the controls above and below the visible rows (for example "▼ 20 more
-controls below"); scroll with the mouse wheel over the table or with its
-scroll bar. The keyboard, mouse and a controller all play as player 1,
-together. **Change...**
-opens a box that takes up to four key presses or mouse clicks (left, right or
-middle) for one control; the first press replaces its keys, and a key given
-to one control is taken off any other that had it. The Controller column
-picks the button of your controller for each of the sixteen Xbox buttons
-(Black and White default to the left and right shoulder buttons), and the
-last two rows choose which of your sticks moves each of the game's sticks.
-**Reset controls** puts back the defaults below; **Restore defaults** resets
-them with everything else. The launcher passes only the controls you change,
-as `RECOMP_KEY_<CONTROL>` (keyboard, xboxrecomp #405) and
-`RECOMP_PAD_MAP_<CONTROL>` (controller, framework patch 0055), and replaces
-any of these variables already set in the environment. A key name the game
-cannot read, such as the mouse wheel, is listed at the top of the game's log
-and skipped. A retail run confirmed the keyboard bindings reach the game;
-controller remapping has been checked only by the synthetic fixture, not with
-a controller attached.
+- **In the game:** press Escape, or hold RB and press Start on a controller
+  ([below](#options-menu-in-the-game)).
+- **On the game's page in RecompLauncher.**
+- **In the launcher window.** It saves on Save or Play, and reads the file again
+  when the game closes.
 
-Under the table, **Mouse aim** (off by default) turns the camera and aims
-with the mouse, by as much as the mouse moves: there is no top speed, and a
-slow movement is not lost. **Mouse aim speed** (1–10, default 8) scales a
-turn of 0.05° per mouse count from a third (1) to eight times (10); the
-default, 8, is four times, 0.2° per count, so 450 counts (about ½ inch at
-800 DPI) turn 90°. Speed 4 felt slow with a real mouse, and 8 natural.
-**Invert mouse Y** swaps up and down. A controller's right stick still turns
-at the game's own speeds alongside the mouse. While the game window is in
-front the pointer is hidden and held inside the window's picture area; F9
-releases it and captures it again, and it is released whenever another
-window is in front. Movement made while released is ignored. With mouse aim
-on, the left mouse button also fires (right trigger) and the right button
-zooms (right stick click), and the table shows them there. Each gets its
-button only while its keys are the defaults (3 for fire, Ctrl for zoom) and
-no other control has that button: change those keys, or give the button to
-another control with **Change...**, and your choice is used instead. With mouse aim
-off, the buttons are not bound. A zoomed weapon slows the stick but, as far
-as the code shows, not the mouse.
+Names, explanations, choices and defaults are the same everywhere, because all
+three come from one table, [`options.json`](../src/menu/options.json). Only
+**Build configuration** is the launcher window's alone. An option that has no
+effect with your other choices is greyed out, and its text says why.
 
-The launcher passes `RECOMP_MKB=1` with `RECOMP_MKB_KEYS=0` (the bindings
-keep the keys and buttons), `RECOMP_MKB_LOOK=direct` (the movement goes to
-the game's look code instead of the right stick), `RECOMP_MKB_SENS` (the
-speed: 32 divided by the stored value, from 0.333 to 8, default 4) and
-`RECOMP_MKB_INVERT_Y`, or `RECOMP_MKB=0` when it is off, and replaces these if
-already set. `BRUTEFORCE_MOUSE_DEGREES` (default 0.05, up to 10) sets the
-turn per count before that scaling. The mouse layer's other variables, such
-as `RECOMP_MKB_TRACE`, are left as they are; `RECOMP_MKB_FULL`,
-`RECOMP_MKB_DZ`, `RECOMP_MKB_ACC` and `RECOMP_MKB_SMOOTH` only shape the
-older stick-based aim. A `mouse_smoothing` value saved by an older launcher
-is ignored. The mouse buttons go out as `RECOMP_KEY_RIGHT_TRIGGER=3, mouse1`
-and `RECOMP_KEY_RIGHT_THUMB=ctrl, mouse2`. A retail run with injected mouse
-movement turned exactly 0.05° per count at `RECOMP_MKB_SENS=1`; the default
-speed 8 comes from playing with a real mouse. Settings saved earlier keep
-their speed; the new default applies to new settings and to **Reset
-controls**.
+### Options menu in the game
 
-The Display tab selects windowed or borderless fullscreen, initial window
-size, upscaling, FSR 1 sharpening, and presentation VSync. Alt+Enter or F11
-toggles fullscreen during play. Window sizing and upscaling do not
-themselves increase internal resolution or add widescreen. **Upscaling**
-chooses how a picture smaller than the window is enlarged. **Smooth** (the
-default) uses linear filtering in the presenter and Catmull-Rom in the
-scaled GPU final pass. **Sharp pixels** uses point filtering, which applies
-only at 480p and to the CPU renderer; the scaled GPU pass keeps Catmull-Rom.
-**FSR 1** (experimental) uses AMD FidelityFX Super Resolution 1 in both
-places, with **FSR 1 sharpening** from 0 (sharpest) to 2 (default 0.2). FSR
-helps only when the internal resolution is below the display's: with the
-**Quality**, **Balanced** or **Performance** internal resolution, 720p or
-1080p on a 1440p or 4K display, 480p, or the CPU renderer. At the 4K default
-on a smaller display the picture is averaged down, and FSR does nothing.
+Escape opens and closes the menu. On a controller, hold RB and press Start;
+**Options menu buttons** changes that to Back + Start or to both stick clicks.
+RB is also the game's White button (special ability), so the game sees it when
+you hold it first. It does not see the Start press.
+
+| | Controller | Keyboard |
+| --- | --- | --- |
+| Move | D-pad or left stick | Arrows or W, A, S, D |
+| Change a value | Left and right, or A | Left and right, or Enter |
+| Switch tabs | LB and RB | Q and E, or Tab |
+| Put back the default | Y | Delete |
+| Add another key to a control | X | Insert |
+| Close | B, or Start | Escape |
+
+A mouse or a touch screen works too: click or tap a tab, a value's arrows, or
+the buttons named along the bottom. The bottom of the menu explains the option
+you are on and gives its default.
+
+**The game does not pause.** It keeps running behind the menu, but gets no
+keyboard, mouse or controller input until the menu is closed and the buttons
+are released. Pause the game first if you are in a fight.
+
+Changes are saved as you make them. Most video and control options apply at
+once. Those that need a restart are marked **after restart**, and closing the
+menu asks whether to restart now. **Restart game** and **Quit game** are on the
+Game tab. Both lose anything since your last save, as closing the window does.
+
+The text grows with the window. On a 7-inch 1280 x 800 handheld it is about
+3 mm high.
+
+The menu exists only when one of the launchers starts the game, because they
+name the settings file (`BRUTEFORCE_SETTINGS`). `build.py run` and `bench.py`
+have no menu. If the file can't be read or written, the menu says so and your
+changes last until the game closes.
+
+### Video
+
+| Option | Default | Applies | What it does |
+| --- | --- | --- | --- |
+| Window mode | Window | At once | A window or borderless fullscreen. F11 and Alt+Enter also switch, without saving. |
+| Window size | 2x | At once | 1x to 3x the console's 640 x 480. It shrinks to fit the desktop. |
+| Resolution | 4K | At once; to or from 480p after a restart | How finely the game draws. |
+| Upscaling | Smooth | At once | How a picture smaller than the window is enlarged. |
+| FSR 1 sharpness | High | At once | Used only with FSR 1. |
+| Texture filtering | Mipmaps | After a restart | Off, mipmaps, or mipmaps with 8x anisotropic filtering. |
+| VSync | On | At once | Prevents tearing. It does not change the game's frame rate. |
+| Renderer | Direct3D 11 | After a restart | Direct3D 11, [Vulkan](#vulkan-in-the-launchers) (experimental) or the CPU reference. |
+
+The picture is always 4:3. The game reads only the console's 60 Hz video
+setting, so there is no widescreen option (see
+[the video flags](#video-and-language-variables)).
+
+**Resolution.** The numbered choices are 4:3 picture heights: 4K is a 2880x2160
+picture inside a 3840x2160 output. **Match the window** follows the window's
+size. **Quality**, **Balanced** and **Performance** follow it too, but draw 67%,
+59% and 50% of its height (never below 480 lines) and enlarge the result with
+the **Upscaling** choice. They are made for FSR 1, whose intended range is up to
+2x. How much faster they are has not been measured. A picture taller than the
+output is averaged down to fit, which smooths edges; there is no MSAA or FXAA.
+480p is the console's own size and takes another path through the renderer, so
+changing to or from it needs a restart. If your graphics card refuses a new
+size, the game keeps the old one and the log says so.
+
+**Upscaling.** **Smooth** uses linear filtering in the presenter and Catmull-Rom
+in the scaled GPU final pass. **Sharp pixels** uses point filtering, which
+applies only at 480p and to the CPU renderer; the scaled GPU pass keeps
+Catmull-Rom. **FSR 1** (experimental) uses AMD FidelityFX Super Resolution 1 in
+both places. It helps only when the resolution is below the window's: with
+Quality, Balanced or Performance, with 720p or 1080p on a 1440p or 4K display,
+at 480p, or with the CPU renderer. At 4K on a smaller display it does nothing.
 
 With Windows display scaling above 100% (for example 150% on a 1440p
 display), the game is DPI aware (framework patch 0060). Fullscreen uses the
 display's real pixels instead of a scaled-down desktop that Windows then
-stretches. The initial window size is multiplied by the scaling, so the
+stretches. The window size is multiplied by the scaling, so the
 window looks as large as before, now drawn at full resolution. The log's
 `[FBWIN] DPI awareness` line gives the window's DPI and size.
 `RECOMP_DPI_AWARE=0` restores the old, stretched behaviour. This was checked
@@ -293,6 +289,154 @@ in retail play on one 1440p display at 150%. The variables are described under
 If the D3D11 presenter falls back to GDI, its filtering and VSync settings
 do not apply.
 
+### Controls
+
+| Option | Default | Applies | What it does |
+| --- | --- | --- | --- |
+| Options menu buttons | RB + Start | At once | The controller buttons that open the menu. |
+| Move with, Look with | Left stick, Right stick | At once | Which of your sticks works as each of the game's. |
+| Mouse aim | Off | At once | The mouse looks and aims. |
+| Mouse speed | 8 | At once | 1 (slowest) to 10 (fastest). |
+| Invert mouse up/down | Off | At once | |
+
+The keyboard, mouse and a controller all play as player 1, together.
+
+**Mouse aim** turns the camera and aims by as much as the mouse moves: there is
+no top speed, and a slow movement is not lost. **Mouse speed** scales a turn of
+0.05° per mouse count from a third (1) to eight times (10); the default, 8, is
+four times, 0.2° per count, so 450 counts (about ½ inch at 800 DPI) turn 90°.
+Speed 4 felt slow with a real mouse, and 8 natural. A controller's right stick
+still turns at the game's own speeds alongside the mouse. While the game window
+is in front the pointer is hidden and held inside the window's picture area; F9
+releases it and captures it again, and it is released whenever another window is
+in front or the options menu is open. Movement made while released is ignored. A
+zoomed weapon slows the stick but, as far as the code shows, not the mouse.
+
+With mouse aim on, the left mouse button also fires (right trigger) and the
+right button zooms (right stick click), and the Keys & buttons tab shows them
+there. Each gets its button only while its keys are the defaults (3 for fire,
+Ctrl for zoom) and no other control has that button: change those keys, or give
+the button to another control, and your choice is used instead. With mouse aim
+off, the buttons are not bound.
+
+### Keys & buttons
+
+This tab sets the keys and the controller button for each Xbox control. It also
+says what each control does in the game's default controller layout, as the
+controller page of the game's manual gives it: the right trigger fires, the
+left trigger uses the inventory item, A jumps, and so on. The "squad" parts are
+squad commands: hold the D-pad toward squad members to select them, then press
+A, B, X or Y. These descriptions are taken from the manual and have not been
+checked control by control in the game. RecompLauncher's Keyboard and mouse and
+Controller lists name each control the same way, for example "Right trigger:
+Fire".
+
+- **In the game's menu,** choose a row's key or button and press A or Enter,
+  then press the new one within five seconds. X or Insert adds a key instead of
+  replacing it. Y or Delete puts the default back, and again leaves the control
+  without one. A button that another control had trades places with yours.
+- **In the launcher window,** **Change...** opens a box that takes the keys. The
+  Controller column has a list of buttons, and **Reset controls** puts back the
+  tab's defaults. The table scrolls, and the line under it counts the controls
+  out of view.
+
+A control takes up to four keys or mouse buttons. A key given to one control is
+taken off any other that had it. Escape opens the menu and can't be bound; a
+settings file that binds it gets a line in the log. A key name the game cannot
+read, such as the mouse wheel, is also listed at the top of the log and skipped.
+Black and White default to the left and right shoulder buttons.
+
+A retail run confirmed the keyboard bindings reach the game; controller
+remapping has been checked only by the synthetic fixture, not with a controller
+attached.
+
+### Game
+
+| Option | Default | Applies | What it does |
+| --- | --- | --- | --- |
+| Language | English | After a restart | Text, menus and speech: English, Español, Français, Deutsch or Italiano, the five languages on the supported disc. |
+| Sound | On | After a restart | Music, speech, effects and cutscene sound. |
+| Sound processor | Simple | After a restart | Accurate runs the Xbox's own sound programs and is experimental. |
+
+The game keeps a language-specific cache of its voice banks and formats it again
+on the first start after a change. Spanish has been run into the tutorial;
+French, German and Italian use the same path but have not been run (see
+[FINDINGS](FINDINGS.md#2026-12-11-console-language-selection)).
+
+In the game, this tab also has **Restore all defaults**, **Restart game** and
+**Quit game**.
+
+### Advanced
+
+These options are for testing and comparison, and all of them need a restart.
+RecompLauncher shows them with its advanced options.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| Shader cache | On | Keeps compiled shaders between sessions. Direct3D 11 only. |
+| Near-plane clipping | HUD-safe | What is drawn at the very front of the view; see below. |
+| Window clipping | Off | Applies the clipping rectangles the game sets ([details](#experimental-window-clipping)). |
+| Vertex programs | Graphics card | CPU is slower. |
+| Texture decoding | Graphics card | CPU is slower. Direct3D 11 only. |
+| Visibility reports | Asynchronous | Synchronous makes the game wait for the graphics card each time. |
+| Shared GPU presentation | Off | Shows the picture without a copy through main memory. Always on above 480p. Direct3D 11 only. |
+| Depth texture aliases | Off | Experimental. Direct3D 11 at 480p only. |
+| Depth/stencil aliases | Off | Experimental; also turns on depth texture aliases. Direct3D 11 at 480p only. |
+| Build configuration | Release | Launcher window only. Choose the one that matches the most recent build. |
+
+**Near-plane clipping: HUD-safe** uses the screen-zero near plane for ordinary
+and alpha-blended programmable UI draws, but keeps zero-depth additive draws
+behind a small positive plane. Positive-depth additive geometry is unaffected.
+**Legacy** and **Screen-zero** remain available for comparison; the latter can
+increase bloom. HUD-safe and Screen-zero cannot be combined with
+`RECOMP_CLIP_NEAR_Z=0`, which stops the launch with an error. Their
+original-hardware fidelity still needs retail and reference validation.
+
+**Depth/stencil aliases** is an experimental diagnostic for the reported
+excessive bloom, not a confirmed fix. It markedly darkened one stationary
+gameplay view even with shared presentation off; whether that brightness is
+correct remains unknown. The user also observed the HUD and excessive glow
+disappearing together in the live window. To isolate its effect, leave shared
+GPU presentation and the other options unchanged. At another resolution than
+480p both aliases are saved but not sent to the game; older launchers refused
+to start instead.
+
+### What the launchers send to the game
+
+The chosen values override the corresponding environment variables for the
+launched process only; unrelated environment variables are inherited. The menu
+sets the same variables in the running game before each part reads them again.
+
+- **Controls:** only the controls you change, as `RECOMP_KEY_<CONTROL>`
+  (keyboard, xboxrecomp #405) and `RECOMP_PAD_MAP_<CONTROL>` (controller,
+  framework patch 0055). Any of these variables already set is replaced.
+- **Mouse aim:** `RECOMP_MKB=1` with `RECOMP_MKB_KEYS=0` (the bindings keep the
+  keys and buttons), `RECOMP_MKB_LOOK=direct` (the movement goes to the game's
+  look code instead of the right stick), `RECOMP_MKB_SENS` (the speed: 32
+  divided by the stored value, from 0.333 to 8, default 4) and
+  `RECOMP_MKB_INVERT_Y`, or `RECOMP_MKB=0` when it is off. The mouse buttons go
+  out as `RECOMP_KEY_RIGHT_TRIGGER=3, mouse1` and
+  `RECOMP_KEY_RIGHT_THUMB=ctrl, mouse2`. `BRUTEFORCE_MOUSE_DEGREES` (default
+  0.05, up to 10) sets the turn per count before the scaling. The layer's other
+  variables, such as `RECOMP_MKB_TRACE`, are left as they are; `RECOMP_MKB_FULL`,
+  `RECOMP_MKB_DZ`, `RECOMP_MKB_ACC` and `RECOMP_MKB_SMOOTH` only shape the older
+  stick-based aim. A retail run with injected mouse movement turned exactly
+  0.05° per count at `RECOMP_MKB_SENS=1`.
+- **Resolution:** `RECOMP_GPU_SCALE` (4.5 for 4K), with
+  `RECOMP_GPU_SCALE_RATIO` for the choices that follow the window. A scaled
+  resolution turns on shared GPU presentation.
+
+Graphical `build.py` runs also default to D3D11 unless `RECOMP_GPU` explicitly
+selects another path, and since 2026-12-16 they use the launcher's default
+graphics settings: render scale 4.5 (`RECOMP_GPU_SCALE`, left native when a
+depth or stencil alias is set to `1`), asynchronous visibility
+(`RECOMP_GPU_ZPASS`), HUD-safe near-zero clipping
+(`RECOMP_PROGRAM_NEAR_ZERO`) and mipmaps (`RECOMP_GPU_MIPS`), with both aliases
+off. A variable that is already set wins. `build.py run` does not read the
+launcher's `settings.json`, and `bench.py` keeps its own native defaults. The
+planned Vulkan-first default and D3D12 startup fallback are design work only;
+Direct3D 11 stays the default and nothing falls back automatically.
+
 For controller-only play, the independent Windows experiment
 `RECOMP_DISPLAY_AWAKE=1` requests that the display stay awake only while the
 visible top-level game host is foreground and not minimized. It releases the
@@ -300,83 +444,6 @@ request when backgrounded, minimized, closed or shut down. Unset or `0`
 leaves this behavior off; other values log an error and leave it off. Windows
 API failures are reported and retried on subsequent state updates. This is
 not a launcher default and has only synthetic window-state coverage so far.
-
-The Graphics tab selects the default D3D11 renderer, the experimental
-Vulkan renderer (see [Vulkan in the launchers](#vulkan-in-the-launchers))
-or the CPU reference, internal resolution, GPU or CPU vertex and texture processing, the
-persistent pixel shader cache (on by default) and visibility reports
-(asynchronous by default). Internal-resolution choices are
-**Native (match output)**, **Quality**, **Balanced**, **Performance**, 2160p
-(4K, the default), 1440p, 1080p, 720p and the 480p guest resolution. The
-numbered ones are 4:3 picture heights: for example, 2160p is a 2880x2160
-rendered picture inside a 3840x2160 output. Quality, Balanced and Performance
-follow the window as Native does, but draw 67%, 59% and 50% of its picture
-height (never below 480 lines) and enlarge the result with the **Upscaling**
-choice. They are made for FSR 1, whose intended range is up to 2x. How much
-faster they are has not been measured. None of these choices adds widescreen;
-true Hor+ is not implemented. A picture height above the
-output's is box-downsampled to fit, which acts as supersampling; there is no
-MSAA or FXAA option. The Graphics tab also chooses mipmaps and anisotropic
-filtering. The Experimental tab exposes
-window clipping, programmable near-plane clipping, depth and stencil aliases,
-and shared GPU presentation. The launcher defaults to Direct3D 11 at 2160p
-(4K, `RECOMP_GPU_SCALE=4.5`, which turns on shared GPU presentation),
-mipmaps without anisotropy,
-asynchronous visibility reports and the shader cache, with experimental
-options off or using their existing defaults; existing saved choices are
-retained. Settings files from earlier launchers (settings version 4 or
-older) stored every option, so they cannot tell the old Synchronous and
-cache-Off defaults from a deliberate choice: when they are loaded,
-Synchronous becomes Asynchronous and cache Off becomes On. Choose
-Synchronous or Off again to keep it; it is then retained. Settings version 5
-files (up to release v0.1.3) likewise saved 480p, the old default, as a choice,
-so when they are loaded 480p becomes 4K, unless the depth or stencil aliases
-are on, which need 480p. The launcher writes the upgraded file back
-(settings version 7), so this happens once and a later choice of 480p is
-kept, also when RecompLauncher edits the file. Graphical
-`build.py` runs also default to D3D11 unless `RECOMP_GPU` explicitly selects
-another path, and since 2026-12-16 they use the launcher's default graphics
-settings: render scale 4.5 (`RECOMP_GPU_SCALE`, left native when a depth or
-stencil alias is set to `1`), asynchronous visibility (`RECOMP_GPU_ZPASS`),
-HUD-safe near-zero clipping (`RECOMP_PROGRAM_NEAR_ZERO`) and mipmaps
-(`RECOMP_GPU_MIPS`), with both aliases off. A variable that is already set
-wins. `build.py run` does not read the launcher's `settings.json`, and
-`bench.py` keeps its own native defaults. The individual GPU paths have the limitations below.
-The planned Vulkan-first default and D3D12 startup fallback are design work
-only; Direct3D 11 stays the default and nothing falls back automatically.
-
-The guest-visible EEPROM video preference defaults to NTSC 4:3 480i/60.
-Set either option to the exact value `1` before launch to advertise widescreen
-or 480p to the title:
-
-```powershell
-$env:RECOMP_VIDEO_WIDESCREEN = "1"
-$env:RECOMP_VIDEO_480P = "1"
-python tools\build.py run --config Release --experimental-tutorial
-Remove-Item Env:\RECOMP_VIDEO_WIDESCREEN
-Remove-Item Env:\RECOMP_VIDEO_480P
-```
-
-Unset variables, `0`, and values other than `1` leave the corresponding mode
-off. These flags change the preference returned to guest code; they do not by
-themselves change the host window, internal render resolution, presentation
-aspect, or title camera. Brute Force reads only the 60 Hz flag, so neither
-opt-in is expected to change its picture (static review,
-[FINDINGS](FINDINGS.md#2026-12-12-the-title-reads-only-the-60-hz-video-flag));
-keep both diagnostic. For that reason the launchers offer no widescreen
-setting, and the Game tab says that the game is 4:3.
-
-The console language works the same way outside the launcher.
-`RECOMP_LANGUAGE` takes `en`, `de`, `fr`, `es` or `it` (or the console's
-numbers 1, 3, 4, 5 and 6); unset means English. The framework also accepts
-`ja`, `ko`, `zh` and `pt`, but Brute Force ships none of them and falls back
-to English. Any other value is English, with a warning in the log:
-
-```powershell
-$env:RECOMP_LANGUAGE = "es"
-python tools\build.py run --config Release --experimental-tutorial
-Remove-Item Env:\RECOMP_LANGUAGE
-```
 
 The tutorial configuration, and so the launcher, delivers the title's
 software-method traps through the framework's `RECOMP_PGRAPH_TRAP=1`. This
@@ -396,64 +463,89 @@ A `[GPU] trap not serviced in 100 ms; cleared` line in the log means the
 framework trap gave up waiting for the title's handler; report it with the
 run. The legacy trap stops the game instead.
 
-The Audio tab defaults to **Simple (recommended)**. Launcher settings from
-versions 1-3 that selected the old Accurate default migrate once to Simple;
-after that migration, explicitly selecting Accurate is retained. Accurate is
-labelled experimental.
+### Video and language variables
 
-The launcher defaults to **HUD without additive bloom**. This mode uses the
-screen-zero near plane for ordinary and alpha-blended programmable UI draws,
-but keeps zero-depth additive draws behind a small positive plane. Positive-
-depth additive geometry is unaffected. Version-1 launcher settings that used
-the old inherited default migrate to this mode. **Legacy** and **Screen-zero
-(HUD and glow)** remain available for comparison. The latter can increase
-bloom. HUD-safe and screen-zero modes cannot be combined with
-`RECOMP_CLIP_NEAR_Z=0`; their original-hardware fidelity still needs retail
-and reference validation.
+The guest-visible EEPROM video preference defaults to NTSC 4:3 480i/60.
+Set either option to the exact value `1` before launch to advertise widescreen
+or 480p to the title:
 
-For the reported excessive bloom, the D3D11-only **Packed depth/stencil
-aliases** option is an experimental diagnostic, not a confirmed fix. It
-markedly darkened one stationary gameplay view even with shared presentation
-off; whether that brightness is correct remains unknown. The user also
-observed the HUD and excessive glow disappearing together in the live
-window. To isolate the alias's effect, leave shared GPU presentation and
-other options unchanged; set the alias option back to Off to restore the
-previous behavior. It has no effect on the CPU renderer.
+```powershell
+$env:RECOMP_VIDEO_WIDESCREEN = "1"
+$env:RECOMP_VIDEO_480P = "1"
+python tools\build.py run --config Release --experimental-tutorial
+Remove-Item Env:\RECOMP_VIDEO_WIDESCREEN
+Remove-Item Env:\RECOMP_VIDEO_480P
+```
 
-Settings are saved to `settings.json` in the [data folder](#data-folder) on
-Save or Play. The chosen values override the corresponding environment variables for
-the launched process only; unrelated environment variables are inherited.
-An invalid settings file is reported and left unchanged. Choose the build
-configuration that matches the most recent build.
+Unset variables, `0`, and values other than `1` leave the corresponding mode
+off. These flags change the preference returned to guest code; they do not by
+themselves change the host window, internal render resolution, presentation
+aspect, or title camera. Brute Force reads only the 60 Hz flag, so neither
+opt-in is expected to change its picture (static review,
+[FINDINGS](FINDINGS.md#2026-12-12-the-title-reads-only-the-60-hz-video-flag));
+keep both diagnostic. For that reason there is no widescreen option, and the
+Video tab says that the game is 4:3.
+
+The console language works the same way outside the launcher.
+`RECOMP_LANGUAGE` takes `en`, `de`, `fr`, `es` or `it` (or the console's
+numbers 1, 3, 4, 5 and 6); unset means English. The framework also accepts
+`ja`, `ko`, `zh` and `pt`, but Brute Force ships none of them and falls back
+to English. Any other value is English, with a warning in the log:
+
+```powershell
+$env:RECOMP_LANGUAGE = "es"
+python tools\build.py run --config Release --experimental-tutorial
+Remove-Item Env:\RECOMP_LANGUAGE
+```
 
 ### Vulkan in the launchers
 
-Both launchers offer **Vulkan (experimental)** as a renderer. It needs a
-graphics driver with Vulkan 1.3; the build supplies everything else. The
-launcher sets `RECOMP_GPU=vulkan` with native Vulkan presentation
-(`RECOMP_VULKAN_PRESENT=1`). Internal resolution, vertex programs,
-visibility reports, mipmaps and anisotropic filtering, upscaling, VSync and
-the window options work as on Direct3D 11. These options are disabled for
-Vulkan, with the reason shown beside them, and are sent as off:
+**Vulkan (experimental)** is one of the renderers. It needs a graphics driver
+with Vulkan 1.3; the build supplies everything else. The launcher sets
+`RECOMP_GPU=vulkan` with native Vulkan presentation
+(`RECOMP_VULKAN_PRESENT=1`). Resolution, vertex programs, visibility reports,
+texture filtering, upscaling, VSync, the window options and the options menu
+work as on Direct3D 11. These options are disabled for Vulkan, with the reason
+shown beside them, and are sent as off:
 
 | Option | Why it is off on Vulkan |
 | --- | --- |
 | Texture decoding | Vulkan decodes textures on the CPU. |
-| Persistent pixel-shader cache | Vulkan's shaders are compiled when the game is built. |
+| Shader cache | Vulkan's shaders are compiled when the game is built. |
 | Shared GPU presentation | Vulkan presents its own frames. |
-| Depth texture and packed depth/stencil aliases | Direct3D 11 only while experimental. |
+| Depth texture and depth/stencil aliases | Direct3D 11 only while experimental. |
 
 Your saved choices for those options are kept for when you switch back to
-Direct3D 11. If Vulkan cannot start, the game stops before it runs; it never
-falls back to another renderer. The launcher window then shows the stage and
-reason from the game's log, and `--play` prints them and returns exit code
-122. Choose Direct3D 11 to play without Vulkan. Retail review of Vulkan
-presentation is still open; see [STATUS](STATUS.md).
+Direct3D 11. If Vulkan cannot start, the game stops before it runs, so its
+options menu can't be reached; it never falls back to another renderer. The
+launcher window then shows the stage and reason from the game's log, and
+`--play` prints them and returns exit code 122. Choose Direct3D 11 in the
+launcher to play without Vulkan. Retail review of Vulkan presentation is still
+open; see [STATUS](STATUS.md).
 
-Settings version 7 adds `hardware_renderer`, which the launcher always
-derives from the renderer (`0` for CPU, `1` otherwise) so that RecompLauncher
-can grey out the options that need a hardware renderer. An older file gains
-it the next time the launcher or `--play` reads it.
+### Settings file versions
+
+The current version is 8. An invalid file, or one of a newer version, is
+reported and left unchanged. An older file is brought up to date when the
+launcher or `--play` reads it, and written back, so each change is made once and
+your later choices are kept, also when RecompLauncher edits the file:
+
+- **Versions 1–3:** the old Accurate sound default becomes Simple. In version 1,
+  the old inherited near-plane default becomes HUD-safe.
+- **Version 4 and older** stored every option, so the old Synchronous and
+  shader-cache-Off defaults cannot be told from a deliberate choice:
+  Synchronous becomes Asynchronous and Off becomes On.
+- **Version 5** (release v0.1.3) likewise saved 480p, the old default, as
+  a choice: it becomes 4K, unless the depth or stencil aliases are on, which
+  need 480p.
+- **Version 7** added `hardware_renderer`, which always follows the renderer
+  (`0` for CPU, `1` otherwise), so that RecompLauncher can grey out the options
+  that need a hardware renderer.
+- **Version 8** added `menu_buttons` and dropped the near-plane choice **Leave
+  to the environment**, which became Legacy, what it meant without the variable.
+
+Files saved before an option existed get its default. A `mouse_smoothing` value
+saved by an older launcher is ignored.
 
 ## Data folder
 
@@ -529,18 +621,21 @@ Both launcher steps run `Brute Force.cmd` with arguments. Without arguments,
   the same tutorial configuration as the launcher window with the saved
   settings and waits for the game to close, returning its exit code. It
   writes the game's output to `logs\bruteforce.log` in the data folder, or to
-  `--log <file>`. Exit code 120 means the build is missing or stale, 121
-  means the saved settings are invalid or conflict, and 122 means the
+  `--log <file>`. When you choose **Restart** in the game's options menu, the
+  game exits with code 75 and `--play` starts it again with the settings it
+  saved; code 75 never leaves `--play`. Exit code 120 means the build is missing
+  or stale, 121 means the saved settings can't be used, and 122 means the
   Vulkan renderer could not start (the reason is printed and in the log).
 
 RecompLauncher passes its own `recompdata` folder as the
 [data folder](#data-folder), so a launcher install keeps its settings, saves,
-caches and logs with the game. It shows the launcher settings on the game's
-page by editing that folder's `settings.json`, without the build
-configuration; its Controls group has a Keyboard & Mouse list and a
-Controller list, where you press a chip and then the new key or controller
-button, and the mouse aim settings (speed and invert Y appear once Mouse aim
-is on), and backs up `saves\UDATA\4d53001e` and `saves\TDATA\4d53001e`.
+caches and logs with the game. It shows the [options](#launcher) on the game's
+page by editing that folder's `settings.json`, in the same groups as the game's
+own menu but without the build configuration. Its Keys & buttons group has a
+Keyboard and mouse list and a Controller list, where you press a chip and then
+the new key or controller button, and the Advanced group appears with its
+advanced options. It backs up `saves\UDATA\4d53001e` and
+`saves\TDATA\4d53001e`.
 Its ReShade looks are turned off because the game starts through a script.
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`, which drafts a
@@ -1032,7 +1127,7 @@ linear path is not a compatibility fallback or a launcher setting.
 
 Guest mipmaps are a D3D11/Vulkan switch. Anisotropy is a separate
 D3D11/Vulkan enhancement on top of them. Both accept only `0` or `1`; the executable
-and benchmarks default both to `0`. The launcher's Graphics tab sets them
+and benchmarks default both to `0`. **Texture filtering** sets them
 through one choice: Mipmaps (`RECOMP_GPU_MIPS=1`, the launcher default),
 Mipmaps + 8x anisotropic (both `1`), or Off. Neither is yet checked against
 the console. Outside the launcher, set them directly:

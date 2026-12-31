@@ -126,6 +126,7 @@ and [packed-alias investigation](./FINDINGS.md#packed-depthstencil-aliases-and-s
 | Null renderer and surface-read probe | [null_backend.c](../src/gpu/null_backend.c) |
 | Frame handoff and optional shared presentation | [upstream snapshot synchronization](https://github.com/sp00nznet/xboxrecomp/pull/300), [patch 0024](../patches/xboxrecomp/0024-gpu-shared-presentation.patch), [patch 0028](../patches/xboxrecomp/0028-scaled-gpu-presentation.patch), [patch 0062](../patches/xboxrecomp/0062-repeat-shared-frame.patch) |
 | Framework presenter: device loss, FSR 1 stretch, DPI awareness | [patch 0038](../patches/xboxrecomp/0038-presenter-device-loss.patch), [patch 0059](../patches/xboxrecomp/0059-present-fsr1.patch), [patch 0060](../patches/xboxrecomp/0060-dpi-aware-window.patch) |
+| Options menu: its table, behaviour, drawing and live changes | [options.json](../src/menu/options.json), [menu.c](../src/menu/menu.c), [menu_model.c](../src/menu/menu_model.c), [menu_view.c](../src/menu/menu_view.c), [menu_apply.c](../src/menu/menu_apply.c), [patch 0066](../patches/xboxrecomp/0066-window-overlay.patch) |
 | Measurements and capture | [bench.py](../tools/bench.py), [patch 0014](../patches/xboxrecomp/0014-frame-statistics.patch), [patch 0026](../patches/xboxrecomp/0026-flip-id-frame-captures.patch), [patch 0027](../patches/xboxrecomp/0027-presenter-source-captures.patch) |
 
 The setup-created `.deps\xboxrecomp` checkout contains the patched
@@ -1641,6 +1642,45 @@ the optional guest flip-pacing mechanism are distinct. See
 [PERFPLAN.md](./PERFPLAN.md) for unimplemented on-demand readback and pacing
 work.
 
+### Options menu and live changes
+
+The [options menu](USER_GUIDE.md#options-menu-in-the-game) is a picture that the
+window thread lays over the finished frame. That thread shows every renderer's
+frames and presents on every refresh, so the menu works the same way over all of
+them and keeps responding when the game makes no new frames. Through the window
+overlay of framework patch 0066, the menu receives the window's messages first
+and hands back one BGRA image (premultiplied alpha, the size of the client area)
+with a revision number. The image is uploaded again only when that number
+changes. Each presenter blends it last, after its own filter, at the window's
+resolution:
+
+- the framework's D3D11 presenter, with one more draw;
+- GDI, on the CPU, into the picture it is about to show;
+- the Vulkan presenter ([vulkan_present.c](../src/gpu/vulkan_present.c)), with
+  `present_overlay_ps` at the end of its final pass.
+
+The menu never touches a guest surface, a flip or a fence, and nothing waits for
+it: the game runs on behind it and only its input is cut off. Pausing the game by
+holding its flips would break the synchronization rules above. Captures of the
+game's own picture do not contain the menu.
+
+A choice that can change at once goes through the same environment variables
+that the launchers set; the part that owns them then reads them again:
+
+| Change | Taken over by | When |
+| --- | --- | --- |
+| Resolution, between any choices other than 480p | `render_scale.c`, as a requested scale | At the renderer's next flip, with the same transaction as a window resize |
+| Resolution, to or from 480p | - | After a restart: 480p uses the unscaled frame path and shared presentation that are set up at the start |
+| Upscaling and FSR 1 sharpness | The scaled resolve or the Vulkan presenter, and the framework's presenter | Next frame |
+| VSync | The presenter that owns the swap chain | Next presented frame |
+| Window mode and size | The window | At once |
+| Renderer, texture filtering, sound, language and everything under Advanced | - | After a restart |
+
+A new scale that can't be used at a flip, for example because the shared frame is
+busy, is tried again at the following flips. After 120 refusals the old scale
+stays, with a line in the log. Synthetic tests cover the changes on WARP, an NVIDIA and an AMD
+GPU. The menu has not been used in the game yet.
+
 ## Upscaling
 
 This section covers how a picture rendered below the output size is enlarged.
@@ -1849,14 +1889,16 @@ them falls back silently. Frame generation is out of scope.
 The following describes a fresh launcher configuration with no inherited
 overrides to unmanaged settings. Saved launcher choices can differ.
 [launcher.py](../tools/launcher.py) is authoritative for the current
-setting-to-environment mapping.
+setting-to-environment mapping. The options menu in the game has the same
+mapping in [menu_values.c](../src/menu/menu_values.c), and a test compares the
+two over random settings files.
 
 | Setting | Fresh launcher default | Notes |
 | --- | --- | --- |
 | Renderer | D3D11 hardware | The launcher and graphical `build.py` runs select D3D11 unless `RECOMP_GPU` explicitly selects `vulkan`, `cpu` or `null`. Vulkan is an experimental choice in both launchers, which also set `RECOMP_VULKAN_PRESENT=1` for it; CPU remains the correctness reference, and `null` is a probe. `RECOMP_D3D11_WARP=1` selects the D3D11 software device. |
 | Internal resolution | 2160p (`RECOMP_GPU_SCALE=4.5`) | Native, Quality, Balanced, Performance, 1440p, 1080p, 720p and 480p guest are available for D3D11 and Vulkan. The first four follow the window and set `RECOMP_GPU_SCALE=native` with a `RECOMP_GPU_SCALE_RATIO`. The CPU renderer remains at guest resolution. The executable without a launcher, and the benchmarks, keep scale 1. |
 | Vertex programs / texture decoding | GPU / GPU where supported | CPU fallbacks remain; `RECOMP_GPU_VSH=0` and `RECOMP_GPU_TEX_DECODE=0` are comparison switches. |
-| Guest mipmaps / anisotropy | On / off | The Graphics tab's one choice sets `RECOMP_GPU_MIPS=1` (supported supplied chains on D3D11 and Vulkan) and optionally `RECOMP_GPU_ANISO=1` (eligible samplers on D3D11 and Vulkan). The executable without a launcher, and the benchmarks, keep both off. |
+| Guest mipmaps / anisotropy | On / off | **Texture filtering** sets `RECOMP_GPU_MIPS=1` (supported supplied chains on D3D11 and Vulkan) and optionally `RECOMP_GPU_ANISO=1` (eligible samplers on D3D11 and Vulkan). The executable without a launcher, and the benchmarks, keep both off. |
 | Visibility | Asynchronous | The executable without a launcher stays synchronous; `RECOMP_GPU_ZPASS=sync` is the comparison path. |
 | Clean readback elision | Off | `RECOMP_GPU_SKIP_CLEAN_READBACK=1` is an environment-only experiment; dirty and diagnostic frames retain readback. |
 | Persistent pixel-shader cache | On | The executable without a launcher leaves it off; `RECOMP_GPU_PSCACHE=0` disables it. |

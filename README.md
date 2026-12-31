@@ -58,34 +58,39 @@ of date. It reuses the files from your disc.
   RecompLauncher, and set the game up again.
 - **"Unsupported executable"** The disc image is a different version of the
   game. The message shows which region and version it found.
-- **Black screen when the game starts** Set **Visibility reports** to
-  **Synchronous** in the game's settings. This fixed it for one player.
+- **Black screen when the game starts** Set **Visibility reports** (under
+  Advanced) to **Synchronous** in the game's settings. This fixed it for one
+  player.
 - **Anything else** [Open an issue](https://github.com/Tzeentchnet/BruteForce/issues)
   and attach the log. A failed build step names its log file; the game's own
   log is in the data folder's `logs` folder.
 
 ## Settings
 
-Change these on the game's page in RecompLauncher before you press Play. The
-[user guide](docs/USER_GUIDE.md#launcher) explains every option and its
-limits.
+Press **Escape** in the game, or hold **RB** and press **Start** on a
+controller, to open the options menu. The window, resolution, upscaling, VSync
+and controls change at once; for the rest, the menu offers to restart the game.
+The game keeps running behind the menu, so pause it first. The same options are
+on the game's page in RecompLauncher, and the
+[user guide](docs/USER_GUIDE.md#launcher) explains every one.
 
-- **Language:** English, Spanish, French, German or Italian, for text, menus
-  and speech.
-- **Controls:** keyboard keys, controller buttons and sticks, and optional
-  mouse aim (off by default). The keyboard, mouse and a controller all play as
-  player 1. Remapping hasn't been tried with a real controller yet.
-- **Display:** windowed or borderless fullscreen (Alt+Enter or F11 switches
-  while playing), window size, upscaling and VSync.
-- **Graphics:** internal resolution from 480p to 4K (the default) or relative
-  to your window, mipmaps and anisotropic filtering. If the game runs slowly,
-  choose a lower resolution.
+![The options menu's Video tab: window mode, window size, resolution, upscaling, FSR 1 sharpness, texture filtering, VSync and renderer, with an explanation of the selected option below](docs/images/settings.png)
+
+*The options menu with the default settings, at the size of a 1280x800 handheld
+screen.*
+
+- **Video:** window or fullscreen (Alt+Enter or F11 also switches), resolution
+  from 480p to 4K (the default) or relative to your window, upscaling, texture
+  filtering and VSync. If the game runs slowly, choose a lower resolution.
   Direct3D 11 is the renderer to use; Vulkan is experimental.
-
-![The Graphics settings: renderer, internal resolution, vertex programs, texture decoding, shader cache, visibility reports, and mipmaps with anisotropic filtering, each with a short explanation](docs/images/settings.png)
-
-*The default graphics settings in the project's own launcher. RecompLauncher
-offers the same ones on the game's page.*
+- **Controls:** keyboard and mouse play, optional mouse aim (off by default)
+  and the sticks. The keyboard, mouse and a controller all play as player 1.
+- **Keys & buttons:** the key and controller button for each action. Remapping
+  hasn't been tried with a real controller yet.
+- **Game:** English, Spanish, French, German or Italian, for text, menus and
+  speech, and the sound setting.
+- **Advanced:** options for finding out what causes a problem. Leave these as
+  they are otherwise.
 
 The picture is always 4:3, with black bars in a wider window. Widescreen isn't
 available yet.

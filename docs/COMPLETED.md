@@ -177,9 +177,10 @@ a wait-any) `72fca06403b68db74f1fe2976728fa10b49b71c6`, with 0062 (repeated
 refreshes keep the shared frame) `483fedfc61221c770368126eb9f362ddc4ebfc0c`,
 with 0063 (the host error behind a failed file access)
 `01be0658a16d5f33d2bb93b05fb32dfdf1c82830`, with 0064 (the memory identity
-epoch) `f0bde6502d82b0725af58e706743e0075c4ccb8e`, and with 0065 (the staged
+epoch) `f0bde6502d82b0725af58e706743e0075c4ccb8e`, with 0065 (the staged
 walk reports its position before every command)
-`c38022a4422f733c54aa4170f873bf18416a4a95`.
+`c38022a4422f733c54aa4170f873bf18416a4a95`, and with 0066 (the window overlay)
+`74c3765a37f194cb7815f3c747c68f39fc5d1ac5`.
 
 The preceding v0.18.0 pin (`37b61d589168adee3680fabd51805ee81427bf07`, 47
 patches, tree `a4ff697fa73b7b17347f6dc277a8d58bec6afc96`) passed its clean
@@ -1118,6 +1119,31 @@ long-session acceptance remain open.
   with the old walk and none of about 48,500 with the new one. This is the likely
   cause of a lockup in one launch, and perhaps of issue #11, but neither is proven
   ([FINDINGS](FINDINGS.md#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)).
+- **The options were audited and put into one menu, also in the game
+  (2026-12-31; synthetic).** What the audit found, and what was done:
+  - The launcher window and RecompLauncher had separate lists and texts, spread
+    over six tabs. Now one table,
+    [`options.json`](../src/menu/options.json), feeds both and the game's menu:
+    27 options and 24 remappable controls in five tabs (Video, Controls, Keys &
+    buttons, Game, Advanced), with one name, explanation and default each.
+  - Comparison options for developers stood among the player's options. They are
+    under Advanced, which says that the defaults are recommended.
+  - The sharpness choices of FSR 1 were numbers where 0 was the sharpest. They
+    now run from Lowest to Highest.
+  - With depth or stencil aliases on and a resolution above 480p, the launchers
+    refused to start the game. The aliases are now greyed out there, with the
+    reason, and not sent.
+  - The near-plane choice Leave to the environment is gone; a saved one becomes
+    Legacy (settings version 8).
+  - Nothing could be changed in the game or with a controller. Escape or a
+    controller combination now opens the menu, and the window, resolution,
+    upscaling, VSync and controls change at once (framework patch 0066,
+    [UPSTREAM](UPSTREAM.md) item 71;
+    [RENDERING](RENDERING.md#options-menu-and-live-changes)).
+
+  The tests are in [DEVELOPMENT](DEVELOPMENT.md#tests). The menu has not been
+  used in the game; the open steps are in
+  [NEXTSTEPS](NEXTSTEPS.md#d-remaining-pipeline-and-compatibility-work).
 
 ## F. Vulkan-default renderer migration
 

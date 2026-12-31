@@ -5398,7 +5398,7 @@ static void update_native_output(void)
     if (!gpu_scale_requested() || !s_vk.present_registered ||
         recomp_present_provider_output_size(&width, &height) != 1)
         return;
-    if (gpu_scale_native() && !gpu_scale_fixed_output(NULL, NULL))
+    if (gpu_scale_update_due())
         apply_native_output(width, height);
     update_mip_bias(height);
 }

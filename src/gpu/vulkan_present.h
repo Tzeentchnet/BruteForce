@@ -52,6 +52,9 @@ typedef enum BruteforceVulkanPresentFilter {
 BruteforceRendererStartupResult bruteforce_vulkan_present_register(
     const BruteforceVulkanPresentDevice *device);
 int bruteforce_vulkan_present_unregister(void);
+/* Read RECOMP_PRESENT_VSYNC, _FILTER and _FSR_SHARPNESS and RECOMP_GPU_UPSCALE
+ * and _FSR_SHARPNESS again, for the options menu. Window thread only. */
+int bruteforce_vulkan_present_reload_options(void);
 
 BruteforceVulkanPresentSource *bruteforce_vulkan_present_begin_source(
     uint32_t width, uint32_t height, uint64_t frame_id);

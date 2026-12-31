@@ -3016,6 +3016,79 @@ static int test_scale_steps(void)
     return 1;
 }
 
+static int commit_output(uint32_t width, uint32_t height)
+{
+    GpuScaleUpdate update;
+    gpu_scale_step();
+    return gpu_scale_prepare_output(width, height, &update) && gpu_scale_commit_output(&update);
+}
+
+/* The options menu changes the render size while the game runs. */
+static int test_scale_request(void)
+{
+    GpuScaleConfig config;
+    GpuScaleUpdate update;
+    GpuUpscaleConfig upscale;
+    uint32_t w, h;
+    unsigned i;
+
+    REQUIRE(!gpu_scale_request("3", NULL) && !gpu_scale_update_due(),
+            "nothing to change before the start");
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE", "3") == 0 && gpu_scale_prepare_config(&config) &&
+            gpu_scale_commit_config(&config) && !gpu_scale_update_due(), "start at a fixed scale");
+    REQUIRE(!gpu_scale_request("1", NULL) && !gpu_scale_request("0", NULL) &&
+            !gpu_scale_request("nan", NULL) && !gpu_scale_request(NULL, NULL) &&
+            !gpu_scale_request("native", "3") && commit_output(1920, 1440) &&
+            gpu_scale_value() == 3.0f && gpu_scale_epoch() == 0,
+            "480p and values the game cannot use are refused");
+
+    REQUIRE(gpu_scale_request("1.5", NULL) && gpu_scale_value() == 3.0f && !gpu_scale_update_due(),
+            "a request waits for the renderer's flip");
+    gpu_scale_step();
+    REQUIRE(gpu_scale_update_due() && gpu_scale_prepare_output(1920, 1440, &update) &&
+            update.changed && update.scale_changed && !update.native && update.scale == 1.5f,
+            "plan another fixed scale");
+    update.native = 1;
+    REQUIRE(!gpu_scale_commit_output(&update) && gpu_scale_value() == 3.0f, "reject a mutated plan");
+    REQUIRE(commit_output(1920, 1440) && gpu_scale_value() == 1.5f && gpu_scale_epoch() == 1 &&
+            !gpu_scale_native() && !gpu_scale_output_size(&w, &h) && !gpu_scale_update_due(),
+            "a fixed scale does not follow the picture");
+    REQUIRE(gpu_scale_request("1.5", NULL) && commit_output(1920, 1440) &&
+            gpu_scale_epoch() == 1, "the same scale changes nothing");
+
+    REQUIRE(gpu_scale_request("native", "2") && commit_output(1920, 1440) && gpu_scale_native() &&
+            gpu_scale_ratio() == 2.0f && gpu_scale_value() == 1.5f && gpu_scale_epoch() == 1 &&
+            gpu_scale_output_size(&w, &h) && w == 1920 && h == 1440,
+            "following the window at the same size keeps the epoch");
+    REQUIRE(commit_output(1280, 960) && gpu_scale_value() == 1.0f && gpu_scale_epoch() == 2,
+            "and the window's size counts from then on");
+    REQUIRE(gpu_scale_request("native", "") && commit_output(1280, 960) &&
+            gpu_scale_ratio() == 1.0f && gpu_scale_value() == 2.0f, "native without a ratio");
+    REQUIRE(gpu_scale_request("native", "1.5") && gpu_scale_request("4.5", NULL) &&
+            commit_output(1280, 960) && gpu_scale_value() == 4.5f && !gpu_scale_native() &&
+            gpu_scale_ratio() == 1.0f, "the last of two requests counts");
+
+    /* A size that can never be made is given up, and another one still works. */
+    REQUIRE(gpu_scale_request("10", NULL), "ask for a size the renderer refuses");
+    for (i = 0; i < 121; ++i) {
+        gpu_scale_step();
+        REQUIRE(gpu_scale_update_due(), "retry for two seconds of flips");
+    }
+    gpu_scale_step();
+    REQUIRE(!gpu_scale_update_due() && gpu_scale_value() == 4.5f, "then keep the old size");
+    REQUIRE(gpu_scale_request("3", NULL) && commit_output(1280, 960) && gpu_scale_value() == 3.0f,
+            "a later request works");
+
+    REQUIRE(!gpu_scale_take_upscale(&upscale) && !gpu_scale_request_upscale("lanczos", NULL) &&
+            !gpu_scale_request_upscale("fsr1", "3") && !gpu_scale_take_upscale(&upscale),
+            "no upscaling request yet");
+    REQUIRE(gpu_scale_request_upscale("fsr1", "0.5") && gpu_scale_take_upscale(&upscale) &&
+            upscale.filter == GPU_UPSCALE_FSR1 && upscale.sharpness == 0.5f &&
+            !gpu_scale_take_upscale(&upscale), "an upscaling request is taken once");
+    puts("scale requests verified");
+    return 1;
+}
+
 static int scale_init_on_worker(void)
 {
     REQUIRE(!bruteforce_d3d11_test_initialize_device(),
@@ -3341,6 +3414,67 @@ static int test_scale_steps_window(void)
     gpu_present_shutdown();
     DestroyWindow(window);
     puts("scale step window verified");
+    return 1;
+}
+
+/* The options menu's changes at the renderer's flip, from RECOMP_GPU_SCALE=2
+ * in a 1200-line window. */
+static int test_scale_request_window(void)
+{
+    enum { SIDE = 512, FRAMES = 4 };
+    static const struct { const char *scale, *ratio, *upscale; float value; int fsr; } steps[] = {
+        { "2", NULL, NULL, 2.0f, 0 },
+        { "1.5", NULL, NULL, 1.5f, 0 },
+        { "1.5", NULL, "fsr1", 1.5f, 1 },
+        { "native", "2", "fsr1", 1.25f, 1 },
+        { "native", "1", "catmull", 2.5f, 1 },
+        { "3", NULL, "fsr1", 3.0f, 1 },
+    };
+    const Pos p[4] = {{0, 0, 0, 1}, {SIDE, 0, 0, 1}, {SIDE, SIDE, 0, 1}, {0, SIDE, 0, 1}};
+    static const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    static const uint32_t red[4] = {0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u};
+    BruteforceD3D11TestSnapshot now;
+    uint32_t color = xbox_ContiguousAlloc(SIDE * SIDE * 4, 4096);
+    uint32_t depth = xbox_ContiguousAlloc(SIDE * SIDE * 4, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    HWND window;
+    unsigned step, frame;
+
+    REQUIRE(color && depth && vb && _putenv_s("RECOMP_PRESENT_VSYNC", "0") == 0,
+            "prepare the request window");
+    window = CreateWindowExA(0, "STATIC", "request fixture", WS_POPUP,
+                             0, 0, 1600, 1200, NULL, NULL, GetModuleHandleA(NULL), NULL);
+    REQUIRE(window != NULL && gpu_present_init(window, SIDE, SIDE),
+            "initialize synthetic hidden D3D11 presenter");
+    identity_matrix();
+    surface(color, SIDE, depth);
+    combiners(0);
+    for (step = 0; step < sizeof steps / sizeof steps[0]; ++step) {
+        if (step)
+            REQUIRE(gpu_scale_request(steps[step].scale, steps[step].ratio) &&
+                    (!steps[step].upscale || gpu_scale_request_upscale(steps[step].upscale, "0.5")),
+                    "ask for the next size");
+        for (frame = 0; frame < FRAMES; ++frame) {
+            clear(0xF3, 0xFF000000u, 0xFFFFFF00u);
+            draw(8, p, red, uv, 4, vb);
+            flip();
+            REQUIRE(((uint32_t *)guest(color))[SIDE * SIDE / 2] == 0xFFFF0000u,
+                    "every size shows the same picture");
+            REQUIRE(consume_scale_window_frame(color), "consume the frame");
+        }
+        REQUIRE(bruteforce_d3d11_test_snapshot(color, depth, &now), "read the new resources");
+        printf("request %u: scale %.4f color %u depth %u shared %ux%u%s\n", step, now.scale,
+               now.color_width, now.depth_width, now.shared_width, now.shared_height,
+               now.shared_fsr ? " with FSR 1" : "");
+        REQUIRE(now.scale == steps[step].value &&
+                now.color_width == (uint32_t)(SIDE * steps[step].value) &&
+                now.depth_width == now.color_width && now.shared_width == 1600 &&
+                now.shared_height == 1200 && (now.shared_fsr != 0) == steps[step].fsr,
+                "the renderer took the new size and filter");
+    }
+    gpu_present_shutdown();
+    DestroyWindow(window);
+    puts("scale request window verified");
     return 1;
 }
 
@@ -5044,6 +5178,8 @@ int main(int argc, char **argv)
         return test_scale_ratio() ? 0 : 1;
     if (strcmp(argv[2], "scale-api-steps") == 0)
         return test_scale_steps() ? 0 : 1;
+    if (strcmp(argv[2], "scale-api-request") == 0)
+        return test_scale_request() ? 0 : 1;
     if (strcmp(argv[2], "scale-api-mip-bias") == 0)
         return test_upscale_mip_bias() ? 0 : 1;
     if (strcmp(argv[2], "scale-api-upscale") == 0)
@@ -5113,6 +5249,8 @@ int main(int argc, char **argv)
         return test_scale_transaction(argv[2]) ? 0 : 1;
     if (strstr(argv[2], "scale-small"))
         return test_scale_small_change() ? 0 : 1;
+    if (strstr(argv[2], "scale-request-window"))
+        return test_scale_request_window() ? 0 : 1;
     if (strstr(argv[2], "scale-steps-window"))
         return test_scale_steps_window() ? 0 : 1;
     if (strstr(argv[2], "scale-steps"))

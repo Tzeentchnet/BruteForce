@@ -133,6 +133,7 @@ enum VulkanPresentPipeline {
     VULKAN_PRESENT_PIPELINE_CATMULL,
     VULKAN_PRESENT_PIPELINE_EASU,
     VULKAN_PRESENT_PIPELINE_RCAS,
+    VULKAN_PRESENT_PIPELINE_OVERLAY,
     VULKAN_PRESENT_PIPELINE_COUNT
 };
 
@@ -189,9 +190,17 @@ typedef struct VulkanPresentState {
     VkPipelineLayout filter_layout;
     VkPipeline filter_pipelines[VULKAN_PRESENT_PIPELINE_COUNT];
     VkDescriptorPool filter_pool;
-    VkDescriptorSet filter_sets[2];
+    VkDescriptorSet filter_sets[3];
     VulkanPresentImage filter_output;
     VulkanPresentImage filter_easu;
+    /* A window overlay (present_provider.h): its picture, and the window-sized
+     * image it is blended over the frame in. */
+    VulkanPresentBuffer overlay_upload;
+    VulkanPresentImage overlay_image;
+    VulkanPresentImage overlay_target;
+    uint32_t overlay_revision;
+    int overlay_uploaded;
+    int overlay_failed;
     uint64_t filter_frames[BRUTEFORCE_VULKAN_PRESENT_FILTER_COUNT];
     /* What filter_output holds: a source's serial, or 0 for anything else. */
     uint64_t filtered_serial;
@@ -545,6 +554,18 @@ static int parse_options(void)
         filter && strcmp(filter, "point") == 0 ? VULKAN_PRESENT_SETTING_POINT :
         filter && strcmp(filter, "fsr1") == 0 ? VULKAN_PRESENT_SETTING_FSR1 :
         VULKAN_PRESENT_SETTING_LINEAR;
+    return 1;
+}
+
+int bruteforce_vulkan_present_reload_options(void)
+{
+    int vsync = s_present.vsync;
+    if (!s_present.initialized ||
+        GetCurrentThreadId() != s_present.window_thread || !parse_options())
+        return 0;
+    /* The swap chain's present mode is chosen when it is made. */
+    if (vsync != s_present.vsync)
+        s_present.extent.width = s_present.extent.height = 0;
     return 1;
 }
 
@@ -1222,6 +1243,10 @@ static void destroy_filter_resources(void)
     unsigned i;
     destroy_image(&s_present.filter_output);
     destroy_image(&s_present.filter_easu);
+    destroy_image(&s_present.overlay_image);
+    destroy_image(&s_present.overlay_target);
+    destroy_buffer(&s_present.overlay_upload);
+    s_present.overlay_uploaded = 0;
     for (i = 0; i < VULKAN_PRESENT_PIPELINE_COUNT; ++i) {
         if (s_present.filter_pipelines[i])
             s_present.fn.DestroyPipeline(
@@ -1252,7 +1277,7 @@ static void destroy_filter_resources(void)
     s_present.filter_layout = VK_NULL_HANDLE;
     s_present.filter_set_layout = VK_NULL_HANDLE;
     s_present.filter_sampler = VK_NULL_HANDLE;
-    s_present.filter_sets[0] = s_present.filter_sets[1] = VK_NULL_HANDLE;
+    memset(s_present.filter_sets, 0, sizeof s_present.filter_sets);
 }
 
 static int create_shader_module(const uint32_t *code, size_t size,
@@ -1303,6 +1328,9 @@ static int create_filter_resources(void)
           "present_easu_ps", VULKAN_PRESENT_EASU_FORMAT },
         { bruteforce_vk_present_rcas_ps, BRUTEFORCE_VK_PRESENT_RCAS_PS_SIZE,
           "present_rcas_ps", VULKAN_PRESENT_OUTPUT_FORMAT },
+        { bruteforce_vk_present_overlay_ps,
+          BRUTEFORCE_VK_PRESENT_OVERLAY_PS_SIZE, "present_overlay_ps",
+          VULKAN_PRESENT_OUTPUT_FORMAT },
     };
     VkSamplerCreateInfo sampler = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     VkDescriptorSetLayoutBinding bindings[2];
@@ -1317,7 +1345,7 @@ static int create_filter_resources(void)
     VkDescriptorPoolCreateInfo pool = {
         VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO
     };
-    VkDescriptorSetLayout set_layouts[2];
+    VkDescriptorSetLayout set_layouts[3];
     VkDescriptorSetAllocateInfo allocate = {
         VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO
     };
@@ -1429,12 +1457,13 @@ static int create_filter_resources(void)
         goto failed;
     }
 
-    /* One set for the first pass's source, one for RCAS's intermediate. */
+    /* One set for the first pass's source, one for RCAS's intermediate and
+     * one for the overlay. */
     pool_sizes[0].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    pool_sizes[0].descriptorCount = 2;
+    pool_sizes[0].descriptorCount = 3;
     pool_sizes[1].type = VK_DESCRIPTOR_TYPE_SAMPLER;
-    pool_sizes[1].descriptorCount = 2;
-    pool.maxSets = 2;
+    pool_sizes[1].descriptorCount = 3;
+    pool.maxSets = 3;
     pool.poolSizeCount = 2;
     pool.pPoolSizes = pool_sizes;
     result = s_present.fn.CreateDescriptorPool(
@@ -1443,9 +1472,9 @@ static int create_filter_resources(void)
         present_error("creating the presentation filter pool", result);
         goto failed;
     }
-    set_layouts[0] = set_layouts[1] = s_present.filter_set_layout;
+    set_layouts[0] = set_layouts[1] = set_layouts[2] = s_present.filter_set_layout;
     allocate.descriptorPool = s_present.filter_pool;
-    allocate.descriptorSetCount = 2;
+    allocate.descriptorSetCount = 3;
     allocate.pSetLayouts = set_layouts;
     result = s_present.fn.AllocateDescriptorSets(
         s_present.device.device, &allocate, s_present.filter_sets);
@@ -1474,6 +1503,11 @@ static int create_filter_resources(void)
                                 VK_COLOR_COMPONENT_G_BIT |
                                 VK_COLOR_COMPONENT_B_BIT |
                                 VK_COLOR_COMPONENT_A_BIT;
+    /* The overlay's colours are premultiplied. */
+    attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+    attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     blend.attachmentCount = 1;
     blend.pAttachments = &attachment;
     dynamic.dynamicStateCount = 2;
@@ -1493,6 +1527,7 @@ static int create_filter_resources(void)
     for (i = 0; i < VULKAN_PRESENT_PIPELINE_COUNT; ++i) {
         stages[1].module = s_present.filter_ps[i];
         stages[1].pName = passes[i].entry;
+        attachment.blendEnable = i == VULKAN_PRESENT_PIPELINE_OVERLAY;
         rendering.pColorAttachmentFormats = &passes[i].format;
         result = s_present.fn.CreateGraphicsPipelines(
             s_present.device.device, VK_NULL_HANDLE, 1, &pipeline, NULL,
@@ -1763,8 +1798,9 @@ static int ensure_filter_image(VulkanPresentImage *image, VkFormat format,
 }
 
 /*
- * One full-screen triangle from the image in set into target, which is
- * discarded first and left readable by the next pass or the final blit.
+ * One full-screen triangle from the image in set into target, left readable
+ * by the next pass or the final blit. The target's contents are discarded
+ * first, except under an overlay, which finds the frame just blitted there.
  */
 static void record_filter_pass(VkCommandBuffer command,
                                enum VulkanPresentPipeline pass,
@@ -1778,19 +1814,25 @@ static void record_filter_pass(VkCommandBuffer command,
     VkRenderingInfo rendering = { VK_STRUCTURE_TYPE_RENDERING_INFO };
     VkViewport viewport;
     VkRect2D area;
+    int over = pass == VULKAN_PRESENT_PIPELINE_OVERLAY;
 
-    image_barrier(command, target->image, VK_IMAGE_LAYOUT_UNDEFINED,
+    image_barrier(command, target->image,
+                  over ? VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                       : VK_IMAGE_LAYOUT_UNDEFINED,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_PIPELINE_STAGE_TRANSFER_BIT |
                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                  0, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+                  over ? VK_ACCESS_TRANSFER_WRITE_BIT : 0,
+                  VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
     area.offset.x = area.offset.y = 0;
     area.extent.width = target->width;
     area.extent.height = target->height;
     color.imageView = target->view;
     color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    color.loadOp = over ? VK_ATTACHMENT_LOAD_OP_LOAD
+                        : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     rendering.renderArea = area;
     rendering.layerCount = 1;
@@ -1958,6 +2000,94 @@ static void record_filter(VkCommandBuffer command, VulkanPresentImage *source,
                   VK_ACCESS_TRANSFER_READ_BIT);
 }
 
+/*
+ * The images for a window overlay, before anything is acquired. An overlay
+ * made for another window size is left out, and one that cannot be shown is
+ * reported once: the frame is presented without it.
+ */
+static const RecompOverlayImage *prepare_overlay(void)
+{
+    const RecompOverlayImage *overlay = recomp_window_overlay_image();
+    VkDeviceSize bytes;
+
+    if (!overlay || overlay->width != s_present.extent.width ||
+        overlay->height != s_present.extent.height || s_present.overlay_failed)
+        return NULL;
+    bytes = (VkDeviceSize)overlay->width * overlay->height * sizeof(uint32_t);
+    if (!s_present.overlay_image.image ||
+        s_present.overlay_image.width != overlay->width ||
+        s_present.overlay_image.height != overlay->height) {
+        /* Every earlier use completed: each present waits for its fence. */
+        destroy_image(&s_present.overlay_image);
+        destroy_image(&s_present.overlay_target);
+        destroy_buffer(&s_present.overlay_upload);
+        s_present.overlay_uploaded = 0;
+        if (present_test_failure("overlay") ||
+            !create_host_buffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                &s_present.overlay_upload) ||
+            !create_image(overlay->width, overlay->height,
+                          VULKAN_PRESENT_OUTPUT_FORMAT,
+                          VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                          VK_IMAGE_USAGE_SAMPLED_BIT,
+                          &s_present.overlay_image) ||
+            !create_image(overlay->width, overlay->height,
+                          VULKAN_PRESENT_OUTPUT_FORMAT,
+                          VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+                          &s_present.overlay_target)) {
+            fprintf(stderr, "[GPU-Vulkan-WSI] cannot show the %ux%u window"
+                            " overlay\n", overlay->width, overlay->height);
+            destroy_image(&s_present.overlay_image);
+            destroy_buffer(&s_present.overlay_upload);
+            s_present.overlay_failed = 1;
+            return NULL;
+        }
+    }
+    return overlay;
+}
+
+/* Copy a changed overlay picture into its image. */
+static void record_overlay_upload(VkCommandBuffer command,
+                                  const RecompOverlayImage *overlay)
+{
+    VkBufferImageCopy copy;
+    int first = s_present.overlay_image.layout == VK_IMAGE_LAYOUT_UNDEFINED;
+
+    if (s_present.overlay_uploaded &&
+        s_present.overlay_revision == overlay->revision)
+        return;
+    memcpy(s_present.overlay_upload.mapped, overlay->pixels,
+           (size_t)overlay->width * overlay->height * sizeof(uint32_t));
+    image_barrier(command, s_present.overlay_image.image,
+                  s_present.overlay_image.layout,
+                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  first ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+                        : VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  first ? 0 : VK_ACCESS_SHADER_READ_BIT,
+                  VK_ACCESS_TRANSFER_WRITE_BIT);
+    memset(&copy, 0, sizeof copy);
+    copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    copy.imageSubresource.layerCount = 1;
+    copy.imageExtent.width = overlay->width;
+    copy.imageExtent.height = overlay->height;
+    copy.imageExtent.depth = 1;
+    s_present.fn.CmdCopyBufferToImage(
+        command, s_present.overlay_upload.buffer,
+        s_present.overlay_image.image,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+    image_barrier(command, s_present.overlay_image.image,
+                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    s_present.overlay_image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    s_present.overlay_revision = overlay->revision;
+    s_present.overlay_uploaded = 1;
+}
+
 static int provider_present(void *context, const uint32_t *pixels,
                             uint32_t width, uint32_t height,
                             int allow_source, uint64_t frame_id)
@@ -1982,6 +2112,8 @@ static int provider_present(void *context, const uint32_t *pixels,
     uint32_t source_width;
     uint32_t source_height;
     BruteforceVulkanPresentFilter filter;
+    const RecompOverlayImage *overlay;
+    VkImage target;
     VkOffset2D picture_offset;
     VkExtent2D picture;
     float sharpness;
@@ -2037,6 +2169,7 @@ static int provider_present(void *context, const uint32_t *pixels,
         release_source(source);
         return prepared;
     }
+    overlay = prepare_overlay();
     acquire_result = present_test_failure("acquire-surface-lost")
         ? VK_ERROR_SURFACE_LOST_KHR
         : s_present.fn.AcquireNextImageKHR(
@@ -2063,6 +2196,7 @@ static int provider_present(void *context, const uint32_t *pixels,
             release_source(source);
             return prepared;
         }
+        overlay = prepare_overlay();
         acquire_result = s_present.fn.AcquireNextImageKHR(
             s_present.device.device, s_present.swapchain, UINT64_MAX,
             s_present.acquired, VK_NULL_HANDLE, &image_index);
@@ -2122,32 +2256,55 @@ static int provider_present(void *context, const uint32_t *pixels,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
         VK_ACCESS_TRANSFER_WRITE_BIT);
+    /* Under an overlay the frame is made in its own image, then copied. */
+    target = s_present.swap_images[image_index];
+    if (overlay) {
+        record_overlay_upload(s_present.command, overlay);
+        target = s_present.overlay_target.image;
+        image_barrier(
+            s_present.command, target, VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, VK_ACCESS_TRANSFER_WRITE_BIT);
+    }
     memset(&range, 0, sizeof range);
     range.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
     range.levelCount = 1;
     range.layerCount = 1;
     s_present.fn.CmdClearColorImage(
-        s_present.command, s_present.swap_images[image_index],
+        s_present.command, target,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
     /* The clear and the blit both write the picture: without this, a driver
      * may overlap them (the AMD iGPU did), leaving cleared blocks. */
     image_barrier(
-        s_present.command, s_present.swap_images[image_index],
+        s_present.command, target,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     if (filter_pass(filter))
         blit_picture(s_present.command, s_present.filter_output.image,
-                     picture.width, picture.height,
-                     s_present.swap_images[image_index], picture_offset,
+                     picture.width, picture.height, target, picture_offset,
                      picture, VK_FILTER_NEAREST);
     else
         blit_picture(s_present.command, source_image->image, source_width,
-                     source_height, s_present.swap_images[image_index],
-                     picture_offset, picture,
+                     source_height, target, picture_offset, picture,
                      filter == BRUTEFORCE_VULKAN_PRESENT_FILTER_LINEAR
                          ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+    if (overlay) {
+        VkOffset2D corner = {0, 0};
+        VulkanPresentConstants unused;
+        memset(&unused, 0, sizeof unused);
+        bind_filter_source(s_present.filter_sets[2],
+                           s_present.overlay_image.view);
+        record_filter_pass(s_present.command, VULKAN_PRESENT_PIPELINE_OVERLAY,
+                           s_present.filter_sets[2], &s_present.overlay_target,
+                           &unused, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        blit_picture(s_present.command, target, s_present.extent.width,
+                     s_present.extent.height,
+                     s_present.swap_images[image_index], corner,
+                     s_present.extent, VK_FILTER_NEAREST);
+    }
 #ifdef BRUTEFORCE_VULKAN_TESTING
     image_barrier(
         s_present.command, s_present.swap_images[image_index],

@@ -53,6 +53,7 @@ typedef struct GpuScaleConfig {
 
 typedef struct GpuScaleUpdate {
     float scale, ratio;
+    int native;
     uint32_t width, height;
     unsigned epoch;
     uint64_t revision;
@@ -75,6 +76,18 @@ int gpu_scale_output_size(uint32_t *width, uint32_t *height);
 /* Call once per flip before the output update. While the step gate exists, the
  * next update takes the current step's ratio; otherwise, the configured one. */
 void gpu_scale_step(void);
+/* Another render size while the game runs, for the options menu, from any
+ * thread: the values of RECOMP_GPU_SCALE and RECOMP_GPU_SCALE_RATIO. The
+ * renderer takes it at the next flip. Returns 0 where it needs a restart: from
+ * or to the console's own 480p, which renders and presents another way, or
+ * with a fixed output or measuring steps. */
+int gpu_scale_request(const char *scale, const char *ratio);
+/* The same for RECOMP_GPU_UPSCALE and RECOMP_GPU_FSR_SHARPNESS. The renderer
+ * thread takes the new values once. */
+int gpu_scale_request_upscale(const char *filter, const char *sharpness);
+int gpu_scale_take_upscale(GpuUpscaleConfig *config);
+/* Whether the next output update can change the render size. */
+int gpu_scale_update_due(void);
 int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *update);
 int gpu_scale_commit_output(const GpuScaleUpdate *update);
 /* The bias to add to mipped samplers for a picture of this many lines. */

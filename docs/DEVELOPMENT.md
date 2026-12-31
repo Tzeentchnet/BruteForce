@@ -50,6 +50,52 @@ has its own selection:
 python -m pytest -q tests\test_launcher.py -k "vulkan or renderer or recomplauncher or window_controls"
 ```
 
+The options and their texts are in one table,
+[`src/menu/options.json`](../src/menu/options.json). The launcher reads it, the
+build turns it into a C header for the game's menu, and the settings in
+`recomplauncher.json` are generated from it. After changing the table, write the
+manifest again and check it:
+
+```powershell
+python tools\options.py --manifest
+python tools\options.py --check
+```
+
+To add an option that changes at once, add its variables to `game_environment()`
+in [launcher.py](../tools/launcher.py) and to `menu_environment()` in
+[menu_values.c](../src/menu/menu_values.c), and let
+[menu_apply.c](../src/menu/menu_apply.c) tell the part that uses it. An option
+marked `restart` needs only the launcher and its entry in the table.
+
+The game's options menu has its own test program, which needs no game data,
+window or controller:
+
+```powershell
+cmake --build build\smoke --config Release --target bruteforce_menu_test
+$env:BRUTEFORCE_TEST_MENU = "$PWD\build\smoke\Release\bruteforce_menu_test.exe"
+python -m pytest -q tests\test_menu.py tests\test_launcher.py
+```
+
+It stands in for the framework's window and controllers and covers opening and
+closing with the keyboard and each controller combination, every kind of row,
+key and button capture, the mouse, the restart, quit and default questions,
+saving, damaged or newer settings files, and which variables a change sets.
+`tests\test_menu.py` also compares the menu with the launcher over random
+settings files: both must send the same live variables and give the same reasons
+for greyed-out options. It checks that every option has an explanation short
+enough for a handheld screen.
+
+To see the menu, let the program draw it into a bitmap. The arguments are the
+size, the tab, the row, and optionally settings, `plain` for a plain background,
+`capture` or `close`:
+
+```powershell
+build\smoke\Release\bruteforce_menu_test.exe --picture build\menu.bmp 1280 800 0 2 plain
+```
+
+The README's picture is made with this command. The test does not cover the
+menu over the running game, a real controller, or touch.
+
 To validate `recomplauncher.json` itself, check it against the published
 schema at <https://recomplauncher.com/schema/recomplauncher.json> with any
 JSON Schema (draft 7) validator.
@@ -387,7 +433,7 @@ grid. `input_keyboard` includes selected PR #405's rebinding checks
 compares the default key map with a frozen copy of the original resolver.
 The launchers' side is in `tests\test_launcher.py`: the controls environment
 for launcher and RecompLauncher key and button names, name round trips, the
-Controls tab's key moves and saving, its Game action column, its pinned
+Keys & buttons tab's key moves and saving, its In the game column, its pinned
 headings and the line counting rows scrolled out of view, and the
 manifest's Keyboard & Mouse and Controller bindings against the launcher's
 defaults and game actions. They also cover mouse
@@ -395,11 +441,11 @@ aim: the `RECOMP_MKB_*` variables for the defaults and tuned choices
 (direct look, and the sensitivity each speed gives, a third to eight times
 in order, with speed 8 the default), that the launcher replaces inherited
 copies and leaves the layer's other variables alone, that a
-`mouse_smoothing` saved by an older launcher is dropped, and that the tuning
-boxes follow the Mouse aim switch. With mouse aim on, the left mouse button
+`mouse_smoothing` saved by an older launcher is dropped, and that Mouse speed
+and Invert mouse up/down follow the Mouse aim switch. With mouse aim on, the left mouse button
 goes to fire (right trigger) and the right one to zoom (right stick click)
 while those are on their default keys, and not to a control with its own
-keys or a button bound elsewhere; the Controls table
+keys or a button bound elsewhere; the Keys & buttons table
 shows them and follows the switch, and choosing the shown keys keeps the
 default.
 
@@ -447,6 +493,18 @@ area asked for at its own DPI, and `WM_DPICHANGED` is checked windowed and
 fullscreen (21 checks). The fixture prints the display's DPI. It does not
 cover moving between monitors with different scales, or the compositor's
 stretch.
+
+`window_overlay` (patch 0066, Windows; makes windows but never shows them)
+covers what a menu over the game needs, in three programs. `window` checks that
+an overlay gets the window's messages first and that the game gets them when the
+overlay does not take them, that GDI blends a half-transparent picture and skips
+one of the wrong size, and that scale and fullscreen changes work, including a
+scale chosen in fullscreen. `d3d11` reads back presented pixels with and without
+an overlay, and after changing the filter, sharpness and VSync; it is skipped
+without a hardware D3D11 device. `input` checks that a suspended game sees
+connected controllers at rest while the menu reads all of them, that a changed
+remap applies at once, that the button that opens the menu is hidden while the
+other is held, and that the mouse layer can be turned on later.
 
 `nv2a_clear_rect` (patch 0053) drives the executor's CPU path with no back
 end. A clear with no rectangle sent still covers the whole clip. Letterbox
@@ -508,6 +566,7 @@ $fixtures = @(
   "input_mkb",
   "input_mkb_capture",
   "fb_present_dpi",
+  "window_overlay",
   "input_keyboard",
   "input_keyboard_map",
   "input_map",
@@ -595,7 +654,8 @@ cmake --build build\smoke --config Release --parallel 4 --target `
   bruteforce_frame_stats_test bruteforce_gpu_audit_test `
   bruteforce_d3d11_test bruteforce_gpu_shared_present_test `
   bruteforce_renderer_startup_test bruteforce_surface_layout_test `
-  bruteforce_guest_snapshot_test bruteforce_vulkan_test
+  bruteforce_guest_snapshot_test bruteforce_menu_test bruteforce_vulkan_test
+$env:BRUTEFORCE_TEST_MENU = "$PWD\build\smoke\Release\bruteforce_menu_test.exe"
 $env:BRUTEFORCE_TEST_GUEST_SNAPSHOT = "$PWD\build\smoke\Release\bruteforce_guest_snapshot_test.exe"
 $env:BRUTEFORCE_TEST_HOST = "$PWD\build\smoke\Release\bruteforce.exe"
 $env:BRUTEFORCE_TEST_FENCE = "$PWD\build\smoke\Release\bruteforce_fence_test.exe"

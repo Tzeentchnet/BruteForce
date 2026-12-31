@@ -37,6 +37,7 @@ PRESENT_SHADERS = (
     ("bruteforce_vk_present_catmull_ps", "present_catmull_ps", "ps_6_0"),
     ("bruteforce_vk_present_easu_ps", "present_easu_ps", "ps_6_0"),
     ("bruteforce_vk_present_rcas_ps", "present_rcas_ps", "ps_6_0"),
+    ("bruteforce_vk_present_overlay_ps", "present_overlay_ps", "ps_6_0"),
 )
 PRESENT_FLAGS = ("-HV", "2018")
 

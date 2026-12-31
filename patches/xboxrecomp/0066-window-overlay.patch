@@ -1,0 +1,1357 @@
+diff --git a/src/input/mkb_input.c b/src/input/mkb_input.c
+index f288794..ebd00bc 100644
+--- a/src/input/mkb_input.c
++++ b/src/input/mkb_input.c
+@@ -340,26 +340,38 @@ static DWORD WINAPI mkb_thread(LPVOID unused)
+ 
+ /* ---- poll side --------------------------------------------------------- */
+ 
++static volatile LONG s_enabled = -1;        /* -1: RECOMP_MKB not read yet */
++static volatile LONG s_suspended;
++
++void mkb_set_enabled(int on)
++{
++    if (on) {
++        mkb_load_config();
++        if (InterlockedCompareExchange(&s_thread_up, 0, 0) == 0) {
++            static LONG started = 0;
++            if (InterlockedCompareExchange(&started, 1, 0) == 0)
++                CloseHandle(CreateThread(NULL, 0, mkb_thread,
++                                         NULL, 0, NULL));
++        }
++    }
++    InterlockedExchange(&s_enabled, on != 0);
++}
++
++void mkb_set_suspended(int on)
++{
++    InterlockedExchange(&s_suspended, on != 0);
++}
++
+ int mkb_enabled(void)
+ {
+-    static int on = -1;
+-    if (on < 0) {
++    if (s_enabled < 0) {
+         /* Opt-in, like RECOMP_KEYBOARD: a keyboard silently acting as
+          * player 1 is surprising when a real pad is what you meant to use.
+          * RECOMP_MKB=1 turns the layer on. */
+         const char *v = getenv("RECOMP_MKB");
+-        on = v && *v && *v != '0';
+-        if (on) {
+-            mkb_load_config();
+-            if (InterlockedCompareExchange(&s_thread_up, 0, 0) == 0) {
+-                static LONG started = 0;
+-                if (InterlockedCompareExchange(&started, 1, 0) == 0)
+-                    CloseHandle(CreateThread(NULL, 0, mkb_thread,
+-                                             NULL, 0, NULL));
+-            }
+-        }
++        mkb_set_enabled(v && *v && *v != '0');
+     }
+-    return on;
++    return s_enabled > 0;
+ }
+ 
+ /* The recompiled game's process is the foreground one. Raw input with
+@@ -493,14 +505,18 @@ static void mkb_aim_vector(double ax, double ay, SHORT *out_x, SHORT *out_y)
+ 
+ int mkb_merge(DWORD dwPort, XBOX_INPUT_STATE *pState)
+ {
+-    if (!pState || dwPort != 0 || !mkb_enabled())
++    if (!pState || dwPort != 0)
++        return 0;
++    if (!mkb_enabled()) {
++        mkb_manage_cursor(0);       /* it may have been turned off just now */
+         return 0;
++    }
+     if (!s_thread_up)
+         return 0;
+ 
+-    if (!s_active) {
+-        /* Released with F9: movement made in the meantime is the desktop's,
+-         * not aim to deliver all at once on the next capture. */
++    if (!s_active || s_suspended) {
++        /* Released with F9 or for a menu: movement made in the meantime is
++         * the desktop's, not aim to deliver all at once on the next capture. */
+         mkb_manage_cursor(0);
+         InterlockedExchange(&s_dx, 0);
+         InterlockedExchange(&s_dy, 0);
+diff --git a/src/input/mkb_input.h b/src/input/mkb_input.h
+index 3ec5584..9c3cfa3 100644
+--- a/src/input/mkb_input.h
++++ b/src/input/mkb_input.h
+@@ -59,6 +59,14 @@ extern "C" {
+ /* True when the layer is enabled (RECOMP_MKB not "0"). Cheap; cached. */
+ int mkb_enabled(void);
+ 
++/* Turns the layer on or off after the start, as RECOMP_MKB does before it. The
++ * options are read again when it is turned on. */
++void mkb_set_enabled(int on);
++
++/* While suspended the layer lets go of the pointer and drops all movement, as
++ * when F9 has released it. For a menu over the game. */
++void mkb_set_suspended(int on);
++
+ /*
+  * Merge the mouse+keyboard virtual pad on top of *pState, in place.
+  * Buttons OR in, analog buttons take the larger value, and the aim
+diff --git a/src/input/pad_remap.c b/src/input/pad_remap.c
+index acb5b66..5e3216e 100644
+--- a/src/input/pad_remap.c
++++ b/src/input/pad_remap.c
+@@ -164,33 +164,51 @@ void xbox_InputPadRemapApply(const PadRemap *r, XBOX_GAMEPAD *pad)
+     *pad = out;
+ }
+ 
+-static PadRemap s_remap;
+-static volatile int s_remap_ready;
++/* Several, so that a poll still using the remap before a reload never sees it
++ * change: a reload fills the next one and then points to it. */
++static PadRemap s_remaps[4];
++static const PadRemap *volatile s_remap;
++
++static void load_remap(PadRemap *r)
++{
++    static const char *const sticks[] = { "left", "right", "none" };
++
++    xbox_InputPadRemapFromEnv(r);
++    if (r->active) {
++        InputPadMap id;
++        xbox_InputMap_PadMapDefaults(&id);
++        fprintf(stderr, "  [PAD] remapped:");
++        for (int c = 0; c < INPUT_PAD_CONTROL_COUNT; c++)
++            if (r->map.source[c] != id.source[c])
++                fprintf(stderr, " %s=%s", xbox_InputMap_ControlName(c),
++                        xbox_InputMap_SourceName(r->map.source[c]));
++        if (r->map.left_stick != INPUT_STICK_LEFT)
++            fprintf(stderr, " left_stick=%s", sticks[r->map.left_stick]);
++        if (r->map.right_stick != INPUT_STICK_RIGHT)
++            fprintf(stderr, " right_stick=%s", sticks[r->map.right_stick]);
++        fprintf(stderr, "\n");
++    }
++    s_remap = r;
++}
+ 
+ const PadRemap *xbox_InputPadRemap(void)
+ {
++    const PadRemap *r = s_remap;
++
+     /* Read once, on the first poll. A pad is polled from one thread; two
+      * first polls at once would both read the same environment into the
+      * same values. */
+-    static const char *const sticks[] = { "left", "right", "none" };
+-
+-    if (!s_remap_ready) {
+-        xbox_InputPadRemapFromEnv(&s_remap);
+-        if (s_remap.active) {
+-            InputPadMap id;
+-            xbox_InputMap_PadMapDefaults(&id);
+-            fprintf(stderr, "  [PAD] remapped:");
+-            for (int c = 0; c < INPUT_PAD_CONTROL_COUNT; c++)
+-                if (s_remap.map.source[c] != id.source[c])
+-                    fprintf(stderr, " %s=%s", xbox_InputMap_ControlName(c),
+-                            xbox_InputMap_SourceName(s_remap.map.source[c]));
+-            if (s_remap.map.left_stick != INPUT_STICK_LEFT)
+-                fprintf(stderr, " left_stick=%s", sticks[s_remap.map.left_stick]);
+-            if (s_remap.map.right_stick != INPUT_STICK_RIGHT)
+-                fprintf(stderr, " right_stick=%s", sticks[s_remap.map.right_stick]);
+-            fprintf(stderr, "\n");
+-        }
+-        s_remap_ready = 1;
++    if (!r) {
++        load_remap(&s_remaps[0]);
++        r = s_remap;
+     }
+-    return s_remap.active ? &s_remap : NULL;
++    return r->active ? r : NULL;
++}
++
++void xbox_InputPadRemapReload(void)
++{
++    static unsigned next;
++
++    next = next % 3 + 1;
++    load_remap(&s_remaps[next]);
+ }
+diff --git a/src/input/pad_remap.h b/src/input/pad_remap.h
+index f8b4d50..f7f5084 100644
+--- a/src/input/pad_remap.h
++++ b/src/input/pad_remap.h
+@@ -50,6 +50,10 @@ void xbox_InputPadRemapApply(const PadRemap *r, XBOX_GAMEPAD *pad);
+  * no variable was accepted. */
+ const PadRemap *xbox_InputPadRemap(void);
+ 
++/* Read the environment again, after a settings menu changed the variables. The
++ * poll thread sees either the old remap or the new one. One caller at a time. */
++void xbox_InputPadRemapReload(void);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/input/xinput_device.c b/src/input/xinput_device.c
+index cb444d5..4fd52e9 100644
+--- a/src/input/xinput_device.c
++++ b/src/input/xinput_device.c
+@@ -59,6 +59,85 @@ static void pad_remap(XBOX_INPUT_STATE *pState)
+         xbox_InputPadRemapApply(remap, &pState->Gamepad);
+ }
+ 
++/* The host's pad on a port. as_pad reads the pad alone, as it is shaped: no
++ * remap, keyboard or mouse. */
++static DWORD read_state(DWORD dwPort, XBOX_INPUT_STATE *pState, int as_pad);
++
++static volatile LONG s_suspended;
++
++void xbox_InputSetSuspended(int on)
++{
++    InterlockedExchange(&s_suspended, on != 0);
++#if defined(_WIN32)
++    mkb_set_suspended(on);
++#endif
++    if (on)
++        xbox_InputKeysClear();
++}
++
++DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
++{
++    DWORD result = read_state(dwPort, pState, 0);
++
++    /* The pad stays connected and is at rest. */
++    if (result == ERROR_SUCCESS && s_suspended)
++        memset(&pState->Gamepad, 0, sizeof pState->Gamepad);
++    return result;
++}
++
++unsigned xbox_InputPadButtons(const XBOX_GAMEPAD *pad)
++{
++    unsigned buttons = pad->wButtons;
++
++    for (int i = 0; i < 8; i++)
++        if (pad->bAnalogButtons[i] >= 64)
++            buttons |= XBOX_PAD_ANALOG(i);
++    return buttons;
++}
++
++static volatile LONG s_chord_hold, s_chord_press;
++
++void xbox_InputReserveChord(unsigned hold, unsigned press)
++{
++    InterlockedExchange(&s_chord_hold, 0);      /* never the old one with the new */
++    InterlockedExchange(&s_chord_press, (LONG)press);
++    InterlockedExchange(&s_chord_hold, (LONG)hold);
++}
++
++/* The menu's chord is not the game's. */
++static void hide_chord(XBOX_GAMEPAD *pad)
++{
++    unsigned hold = (unsigned)s_chord_hold, press = (unsigned)s_chord_press;
++
++    if (!hold || (xbox_InputPadButtons(pad) & hold) != hold)
++        return;
++    pad->wButtons &= (WORD)~press;
++    for (int i = 0; i < 8; i++)
++        if (press & XBOX_PAD_ANALOG(i))
++            pad->bAnalogButtons[i] = 0;
++}
++
++int xbox_InputHostPads(XBOX_GAMEPAD *pad)
++{
++    static unsigned char wait[XBOX_MAX_CONTROLLERS];
++    XBOX_INPUT_STATE state;
++    int found = 0;
++
++    memset(pad, 0, sizeof *pad);
++    for (DWORD port = 0; port < XBOX_MAX_CONTROLLERS; port++) {
++        /* Asking for a pad that is not there is slow, so now and then. */
++        if (wait[port] && --wait[port])
++            continue;
++        if (read_state(port, &state, 1) == ERROR_SUCCESS) {
++            xbox_InputMap_PadMerge(pad, &state.Gamepad);
++            found = 1;
++        } else {
++            wait[port] = (unsigned char)(60 + port);
++        }
++    }
++    return found;
++}
++
+ /* ======================================================================== */
+ #if defined(_WIN32)
+ /* ====================  XInput backend  ================================== */
+@@ -82,7 +161,7 @@ void xbox_InputInit(void)
+     }
+ }
+ 
+-DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
++static DWORD read_state(DWORD dwPort, XBOX_INPUT_STATE *pState, int as_pad)
+ {
+     XINPUT_STATE xi_state;
+     DWORD result;
+@@ -93,7 +172,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+     result = XInputGetState(dwPort, &xi_state);
+     if (result != ERROR_SUCCESS) {
+         g_controller_connected[dwPort] = FALSE;
+-        if (dwPort == 0) {
++        if (dwPort == 0 && !as_pad) {
+             /* Keyboard and mouse stand in for an absent pad, so the game is
+              * playable with no controller plugged in. */
+             int kb;
+@@ -133,6 +212,9 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+     pState->Gamepad.sThumbLY = xi_state.Gamepad.sThumbLY;
+     pState->Gamepad.sThumbRX = xi_state.Gamepad.sThumbRX;
+     pState->Gamepad.sThumbRY = xi_state.Gamepad.sThumbRY;
++    if (as_pad)
++        return ERROR_SUCCESS;
++    hide_chord(&pState->Gamepad);
+     pad_remap(pState);
+ 
+     if (dwPort == 0)
+@@ -302,7 +384,7 @@ void xbox_InputInit(void)
+     SDL_UnlockJoysticks();
+ }
+ 
+-DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
++static DWORD read_state(DWORD dwPort, XBOX_INPUT_STATE *pState, int as_pad)
+ {
+     if (dwPort >= XBOX_MAX_CONTROLLERS || !pState)
+         return ERROR_DEVICE_NOT_CONNECTED;
+@@ -312,7 +394,7 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+     SDL_GameController *c = controller_for_port_locked(dwPort);
+     if (!c) {
+         SDL_UnlockJoysticks();
+-        if (dwPort == 0 && xbox_InputKeyboardPoll(pState))
++        if (dwPort == 0 && !as_pad && xbox_InputKeyboardPoll(pState))
+             return ERROR_SUCCESS;
+         return ERROR_DEVICE_NOT_CONNECTED;
+     }
+@@ -359,6 +441,9 @@ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState)
+     pState->Gamepad.sThumbRY =
+         (SHORT)(-1 - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_RIGHTY));
+     SDL_UnlockJoysticks();
++    if (as_pad)
++        return ERROR_SUCCESS;
++    hide_chord(&pState->Gamepad);
+     pad_remap(pState);
+ 
+     if (dwPort == 0)
+diff --git a/src/input/xinput_xbox.h b/src/input/xinput_xbox.h
+index 260fa3f..305cf91 100644
+--- a/src/input/xinput_xbox.h
++++ b/src/input/xinput_xbox.h
+@@ -94,6 +94,33 @@ void xbox_InputInit(void);
+  */
+ DWORD xbox_InputGetState(DWORD dwPort, XBOX_INPUT_STATE *pState);
+ 
++/**
++ * For a menu drawn over the game (present_provider.h). While suspended the
++ * game reads every pad at rest, and the keyboard and mouse as untouched;
++ * suspending also forgets the keys held down.
++ */
++void xbox_InputSetSuspended(int on);
++
++/**
++ * All host pads as one, also while suspended and without RECOMP_PAD_MAP_*, the
++ * keyboard or the mouse. Black and White are the left and right shoulder.
++ * Returns 0 without a pad. Call it from one thread, once per refresh.
++ */
++int xbox_InputHostPads(XBOX_GAMEPAD *pad);
++
++/* A pad's buttons as one mask: XBOX_GAMEPAD_* for the digital ones, and
++ * XBOX_PAD_ANALOG(XBOX_BUTTON_*) for an analog one that is pressed. */
++#define XBOX_PAD_ANALOG(button) (0x10000u << (button))
++unsigned xbox_InputPadButtons(const XBOX_GAMEPAD *pad);
++
++/**
++ * The buttons that open the menu: while hold is down on a pad, the game does
++ * not see press, so it cannot act on it in the poll before the menu suspends
++ * it. Both are masks of xbox_InputPadButtons, before RECOMP_PAD_MAP_*. 0, 0
++ * reserves none, which is the default.
++ */
++void xbox_InputReserveChord(unsigned hold, unsigned press);
++
+ /**
+  * Set controller vibration.
+  */
+diff --git a/src/video/fb_present.c b/src/video/fb_present.c
+index 31a04ea..3fb099f 100644
+--- a/src/video/fb_present.c
++++ b/src/video/fb_present.c
+@@ -17,7 +17,9 @@
+  * The window opens at RECOMP_WINDOW_SCALE times the frame (default 2, made
+  * smaller until it fits the desktop) and can be resized; the frame is
+  * letterboxed to its 4:3 shape. F11 or Alt+Enter toggles borderless
+- * fullscreen, RECOMP_FULLSCREEN=1 starts in it. Closing the window ends the
++ * fullscreen, RECOMP_FULLSCREEN=1 starts in it. A title can draw over the
++ * picture, a settings menu for example (xbox_FramebufferWindowSetOverlay in
++ * present_provider.h), and change the window's options meanwhile. Closing the window ends the
+  * process, as the SDL window does. The process is made per-monitor DPI
+  * aware first (RECOMP_DPI_AWARE=0 does not), so both are in real pixels.
+  *
+@@ -544,6 +546,46 @@ static void fb_toggle_fullscreen(HWND h)
+     }
+ }
+ 
++static HWND s_fb_window;            /* the window's thread only */
++static int  s_fb_scale;             /* one to apply when fullscreen ends */
++
++int xbox_FramebufferWindowIsFullscreen(void)
++{
++    return s_fb_fullscreen;
++}
++
++void xbox_FramebufferWindowSetScale(int scale)
++{
++    MONITORINFO mi;
++    RECT r;
++    SIZE client;
++
++    if (!s_fb_window || scale < 1 || scale > 8)
++        return;
++    s_fb_scale = scale;
++    if (s_fb_fullscreen)
++        return;
++    mi.cbSize = sizeof mi;
++    if (!GetMonitorInfoA(MonitorFromWindow(s_fb_window, MONITOR_DEFAULTTONEAREST), &mi))
++        return;
++    if (IsZoomed(s_fb_window))
++        ShowWindow(s_fb_window, SW_RESTORE);
++    fb_window_rect(s_fb_width, s_fb_height, scale, fb_window_dpi(s_fb_window),
++                   &mi.rcWork, &r, &client);
++    SetWindowPos(s_fb_window, NULL, r.left, r.top, r.right - r.left, r.bottom - r.top,
++                 SWP_NOZORDER | SWP_NOACTIVATE);
++    s_fb_scale = 0;
++}
++
++void xbox_FramebufferWindowSetFullscreen(int on)
++{
++    if (!s_fb_window || (on != 0) == (s_fb_fullscreen != 0))
++        return;
++    fb_toggle_fullscreen(s_fb_window);
++    if (!s_fb_fullscreen && s_fb_scale)
++        xbox_FramebufferWindowSetScale(s_fb_scale);
++}
++
+ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+ {
+     /* First press only (bit 30: the key was already down), and with Alt held
+@@ -551,10 +593,14 @@ static LRESULT CALLBACK fb_wndproc(HWND h, UINT m, WPARAM w, LPARAM l)
+     if ((m == WM_SYSKEYDOWN && w == VK_RETURN && (l & (1 << 29)) && !(l & (1 << 30)))
+         || (m == WM_KEYDOWN && w == VK_F11 && !(l & (1 << 30)))) {
+         fb_toggle_fullscreen(h);
++        if (!s_fb_fullscreen && s_fb_scale)
++            xbox_FramebufferWindowSetScale(s_fb_scale);
+         return 0;
+     }
+     if (m == WM_SYSKEYDOWN && w == VK_RETURN)
+         return 0;                       /* auto-repeat of Alt+Enter */
++    if (recomp_window_overlay_message(h, m, (uintptr_t)w, (intptr_t)l))
++        return 0;
+     /* With the keyboard as a pad, Alt is a game key (a binding can name
+      * it), and Windows' keyboard menu must not take it: a bare Alt (or F10)
+      * puts the window in menu mode, where the keys that follow go to a menu
+@@ -771,8 +817,52 @@ typedef struct FbGdiTrace {
+     DWORD error;
+ } FbGdiTrace;
+ 
++/* The frame and the overlay over it, put together off screen: drawn one after
++ * the other on the window, the overlay would flicker. Returns 0 when it could
++ * not, and the frame is then drawn without it. */
++static int gdi_blit_overlay(HDC hdc, const BITMAPINFO *bi, const RecompOverlayImage *image,
++                            LONG cw, LONG ch, LONG w, LONG h)
++{
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
++    HDC frame = CreateCompatibleDC(hdc), over = CreateCompatibleDC(hdc);
++    HBITMAP frame_bitmap = CreateCompatibleBitmap(hdc, cw, ch), over_bitmap = NULL;
++    HGDIOBJ old_frame = NULL, old_over = NULL;
++    BITMAPINFO oi;
++    void *bits = NULL;
++    RECT all;
++    int ok = 0;
++
++    memset(&oi, 0, sizeof oi);
++    oi.bmiHeader = bi->bmiHeader;
++    oi.bmiHeader.biWidth = cw;
++    oi.bmiHeader.biHeight = -ch;
++    over_bitmap = CreateDIBSection(hdc, &oi, DIB_RGB_COLORS, &bits, NULL, 0);
++    if (frame && over && frame_bitmap && over_bitmap && bits) {
++        memcpy(bits, image->pixels, (size_t)cw * (size_t)ch * 4);
++        old_frame = SelectObject(frame, frame_bitmap);
++        old_over = SelectObject(over, over_bitmap);
++        all.left = all.top = 0; all.right = cw; all.bottom = ch;
++        FillRect(frame, &all, (HBRUSH)GetStockObject(BLACK_BRUSH));
++        SetStretchBltMode(frame, HALFTONE);
++        SetBrushOrgEx(frame, 0, 0, NULL);
++        StretchDIBits(frame, (cw - w) / 2, (ch - h) / 2, w, h, 0, 0, (int)s_fb_width,
++                      (int)s_fb_height, s_rgb, bi, DIB_RGB_COLORS, SRCCOPY);
++        ok = GdiAlphaBlend(frame, 0, 0, cw, ch, over, 0, 0, cw, ch, blend) &&
++             BitBlt(hdc, 0, 0, cw, ch, frame, 0, 0, SRCCOPY);
++        SelectObject(frame, old_frame);
++        SelectObject(over, old_over);
++    }
++    if (over_bitmap) DeleteObject(over_bitmap);
++    if (frame_bitmap) DeleteObject(frame_bitmap);
++    if (over) DeleteDC(over);
++    if (frame) DeleteDC(frame);
++    return ok;
++}
++
+ static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi, FbGdiTrace *trace)
+ {
++    static int overlaid;
++    const RecompOverlayImage *image = trace ? NULL : recomp_window_overlay_image();
+     static LONG lw, lh;
+     RECT c;
+     LONG cw, ch, w, h;
+@@ -797,6 +887,15 @@ static void gdi_blit(HWND hwnd, HDC hdc, const BITMAPINFO *bi, FbGdiTrace *trace
+     } else {
+         h = ch; w = (LONG)((long long)ch * s_fb_width / s_fb_height);
+     }
++    if (image && image->width == (uint32_t)cw && image->height == (uint32_t)ch &&
++        gdi_blit_overlay(hdc, bi, image, cw, ch, w, h)) {
++        overlaid = 1;
++        return;
++    }
++    if (overlaid) {                     /* the overlay reached the borders */
++        FillRect(hdc, &c, (HBRUSH)GetStockObject(BLACK_BRUSH));
++        overlaid = 0;
++    }
+     SetStretchBltMode(hdc, HALFTONE);
+     SetBrushOrgEx(hdc, 0, 0, NULL);     /* HALFTONE wants it after the mode */
+     result = StretchDIBits(hdc, (cw - w) / 2, (ch - h) / 2, w, h,
+@@ -819,6 +918,10 @@ static int fb_show(HWND hwnd, HDC hdc, const BITMAPINFO *bi, uint64_t frame_id,
+     RecompCaptureRecord record;
+     int paced = 0, reject_shared = 0;
+     if (!s_capture.active) {
++        RECT c;
++        if (GetClientRect(hwnd, &c) && c.right > 0 && c.bottom > 0)
++            recomp_window_overlay_update(hwnd, (uint32_t)c.right, (uint32_t)c.bottom);
++        gpu_present_set_overlay(recomp_window_overlay_image());
+         if (recomp_present_provider_active()) {
+             int result = recomp_present_provider_present(
+                 s_rgb, s_fb_width, s_fb_height,
+@@ -997,6 +1100,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+         return 0;
+     }
+     hdc = GetDC(hwnd);
++    s_fb_window = hwnd;
+     {
+         const char *fs = getenv("RECOMP_FULLSCREEN");
+         if (fs && *fs && *fs != '0')
+@@ -1153,6 +1257,7 @@ static DWORD WINAPI fb_thread(LPVOID unused)
+         recomp_present_provider_shutdown();
+     gpu_present_shutdown();
+     ReleaseDC(hwnd, hdc);
++    s_fb_window = NULL;
+     DestroyWindow(hwnd);
+     free(s_rgb);
+     s_rgb = NULL;
+diff --git a/src/video/gpu_present.c b/src/video/gpu_present.c
+index e645c44..bfd0836 100644
+--- a/src/video/gpu_present.c
++++ b/src/video/gpu_present.c
+@@ -33,6 +33,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "gpu_present.h"
++#include "present_provider.h"
+ 
+ /* AMD's unmodified FSR 1 headers (MIT; see NOTICE). Their C path gives the
+  * EASU and RCAS constants; the same files, embedded by
+@@ -58,6 +59,14 @@ static ID3D11PixelShader        *s_ps;
+ static HWND                      s_hwnd;
+ static uint32_t                  s_w, s_h;      /* frame size */
+ static uint32_t                  s_bw, s_bh;    /* back buffer (client) size */
++static const RecompOverlayImage *s_overlay;
++static ID3D11PixelShader        *s_overlay_ps;
++static ID3D11BlendState         *s_overlay_blend;
++static ID3D11Texture2D          *s_overlay_texture;
++static ID3D11ShaderResourceView *s_overlay_srv;
++static uint32_t                  s_overlay_w, s_overlay_h;
++static uint64_t                  s_overlay_revision;
++static int                       s_overlay_failed;
+ static int                       s_vsync = 1;
+ static volatile LONG             s_shared_ready;
+ static SRWLOCK                   s_shared_lock = SRWLOCK_INIT;
+@@ -142,7 +151,8 @@ static const char s_hlsl[] =
+     "struct V { float4 p : SV_Position; float2 uv : TEXCOORD0; };\n"
+     "V vs(uint i : SV_VertexID) { V o; float2 q = float2((i << 1) & 2, i & 2);\n"
+     "  o.uv = q; o.p = float4(q * float2(2, -2) + float2(-1, 1), 0, 1); return o; }\n"
+-    "float4 ps(V i) : SV_Target { return float4(t.Sample(s, i.uv).rgb, 1); }\n";
++    "float4 ps(V i) : SV_Target { return float4(t.Sample(s, i.uv).rgb, 1); }\n"
++    "float4 ps_overlay(V i) : SV_Target { return t.Load(int3(i.p.xy, 0)); }\n";
+ 
+ int gpu_present_enabled(void)
+ {
+@@ -576,6 +586,136 @@ failed:
+     return 0;
+ }
+ 
++/* Makes the sampler for s_filter, keeping the old one if that fails. */
++static void make_sampler(void)
++{
++    D3D11_SAMPLER_DESC smp;
++    ID3D11SamplerState *made = NULL;
++    HRESULT hr;
++
++    ZeroMemory(&smp, sizeof smp);
++    smp.Filter = s_filter == PRESENT_FILTER_POINT ? D3D11_FILTER_MIN_MAG_MIP_POINT
++                                                  : D3D11_FILTER_MIN_MAG_MIP_LINEAR;
++    smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
++    smp.MaxLOD = D3D11_FLOAT32_MAX;
++    hr = ID3D11Device_CreateSamplerState(s_dev, &smp, &made);
++    present_check_device(hr, "changing the presenter sampler");
++    if (FAILED(hr))
++        return;
++    if (s_samp)
++        ID3D11SamplerState_Release(s_samp);
++    s_samp = made;
++}
++
++void gpu_present_set_options(const char *vsync, const char *filter, const char *sharpness)
++{
++    if (!s_dev)
++        return;
++    if (vsync)
++        s_vsync = vsync[0] != '0';
++    if (sharpness)
++        s_fsr_sharpness = present_sharpness_parse(sharpness);
++    if (filter && present_filter_parse(filter) != s_filter) {
++        s_filter = present_filter_parse(filter);
++        if (s_filter == PRESENT_FILTER_FSR1 && !s_fsr_rcas)
++            fsr_init();
++        make_sampler();
++    }
++}
++
++void gpu_present_set_overlay(const RecompOverlayImage *image)
++{
++    s_overlay = image;
++}
++
++static void overlay_release(void)
++{
++    if (s_overlay_srv)     { ID3D11ShaderResourceView_Release(s_overlay_srv); s_overlay_srv = NULL; }
++    if (s_overlay_texture) { ID3D11Texture2D_Release(s_overlay_texture);      s_overlay_texture = NULL; }
++    s_overlay_w = s_overlay_h = 0;
++}
++
++static HRESULT overlay_prepare(const RecompOverlayImage *image)
++{
++    HRESULT hr = S_OK;
++
++    if (!s_overlay_ps) {
++        ID3DBlob *code = compile("ps_overlay", "ps_4_0");
++        if (!code)
++            return E_FAIL;
++        hr = ID3D11Device_CreatePixelShader(s_dev, ID3D10Blob_GetBufferPointer(code),
++                                            ID3D10Blob_GetBufferSize(code), NULL, &s_overlay_ps);
++        ID3D10Blob_Release(code);
++    }
++    if (SUCCEEDED(hr) && !s_overlay_blend) {
++        D3D11_BLEND_DESC bd;
++        ZeroMemory(&bd, sizeof bd);
++        bd.RenderTarget[0].BlendEnable = TRUE;
++        bd.RenderTarget[0].SrcBlend = bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
++        bd.RenderTarget[0].DestBlend = bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
++        bd.RenderTarget[0].BlendOp = bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
++        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
++        hr = ID3D11Device_CreateBlendState(s_dev, &bd, &s_overlay_blend);
++    }
++    if (SUCCEEDED(hr) && (!s_overlay_srv || s_overlay_w != image->width ||
++                          s_overlay_h != image->height)) {
++        D3D11_TEXTURE2D_DESC td;
++        overlay_release();
++        ZeroMemory(&td, sizeof td);
++        td.Width = image->width; td.Height = image->height; td.MipLevels = 1; td.ArraySize = 1;
++        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
++        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++        hr = ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_overlay_texture);
++        if (SUCCEEDED(hr))
++            hr = ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)s_overlay_texture,
++                                                       NULL, &s_overlay_srv);
++        if (SUCCEEDED(hr)) {
++            s_overlay_w = image->width;
++            s_overlay_h = image->height;
++            s_overlay_revision = image->revision + 1;   /* upload below */
++        }
++    }
++    if (SUCCEEDED(hr) && s_overlay_revision != image->revision) {
++        ID3D11DeviceContext_UpdateSubresource(s_ctx, (ID3D11Resource *)s_overlay_texture, 0, NULL,
++                                              image->pixels, image->width * 4, 0);
++        s_overlay_revision = image->revision;
++    }
++    return hr;
++}
++
++/* Blends the overlay over the finished back buffer. Without it the game's
++ * picture is still right, so a failure is reported once and not fatal. */
++static void overlay_draw(void)
++{
++    ID3D11ShaderResourceView *none = NULL;
++    D3D11_VIEWPORT vp;
++    HRESULT hr;
++
++    if (!s_overlay || s_overlay_failed || s_overlay->width != s_bw || s_overlay->height != s_bh)
++        return;
++    hr = overlay_prepare(s_overlay);
++    hr = present_test_result("overlay", hr);
++    present_check_device(hr, "preparing the window overlay");
++    if (FAILED(hr)) {
++        fprintf(stderr, "  [D3D] cannot draw the window overlay (0x%08lX)\n", (unsigned long)hr);
++        s_overlay_failed = 1;
++        return;
++    }
++    ZeroMemory(&vp, sizeof vp);
++    vp.Width = (float)s_bw; vp.Height = (float)s_bh; vp.MaxDepth = 1;
++    ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 1, &s_rtv, NULL);
++    ID3D11DeviceContext_OMSetBlendState(s_ctx, s_overlay_blend, NULL, 0xFFFFFFFFu);
++    ID3D11DeviceContext_RSSetViewports(s_ctx, 1, &vp);
++    ID3D11DeviceContext_IASetPrimitiveTopology(s_ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    ID3D11DeviceContext_IASetInputLayout(s_ctx, NULL);
++    ID3D11DeviceContext_VSSetShader(s_ctx, s_vs, NULL, 0);
++    ID3D11DeviceContext_PSSetShader(s_ctx, s_overlay_ps, NULL, 0);
++    ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 1, &s_overlay_srv);
++    ID3D11DeviceContext_Draw(s_ctx, 3, 0);
++    ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 1, &none);
++    ID3D11DeviceContext_OMSetBlendState(s_ctx, NULL, NULL, 0xFFFFFFFFu);
++}
++
+ int gpu_present_shared_ready(uint32_t width, uint32_t height)
+ {
+     return InterlockedCompareExchange(&s_shared_ready, 0, 0) &&
+@@ -922,6 +1062,7 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
+         ID3D11DeviceContext_PSSetSamplers(s_ctx, 0, 1, &s_samp);
+         ID3D11DeviceContext_Draw(s_ctx, 3, 0);
+     }
++    overlay_draw();
+ #ifdef RECOMP_PRESENT_TESTING
+     if (s_present_test_capture) {
+         ID3D11Resource *back = NULL;
+@@ -973,6 +1114,11 @@ void gpu_present_shutdown(void)
+     release_kept();
+     s_kept_failed = 0;
+     fsr_release();
++    overlay_release();
++    s_overlay = NULL;
++    s_overlay_failed = 0;
++    if (s_overlay_blend) { ID3D11BlendState_Release(s_overlay_blend); s_overlay_blend = NULL; }
++    if (s_overlay_ps) { ID3D11PixelShader_Release(s_overlay_ps); s_overlay_ps = NULL; }
+     if (s_ps)    { ID3D11PixelShader_Release(s_ps);           s_ps = NULL; }
+     if (s_vs)    { ID3D11VertexShader_Release(s_vs);          s_vs = NULL; }
+     if (s_samp)  { ID3D11SamplerState_Release(s_samp);        s_samp = NULL; }
+diff --git a/src/video/gpu_present.h b/src/video/gpu_present.h
+index 4a64843..3f0e90f 100644
+--- a/src/video/gpu_present.h
++++ b/src/video/gpu_present.h
+@@ -44,6 +44,13 @@ uint64_t xbox_FramebufferWindowNextFrameId(void);
+ int  gpu_present_submit_shared(HANDLE handle, uint32_t width, uint32_t height,
+                                uint64_t frame_id);
+ int  gpu_present_active(void);
++/* The picture to draw over the next frames, or NULL (present_provider.h). It
++ * must have the size of the window's client area. */
++struct RecompOverlayImage;
++void gpu_present_set_overlay(const struct RecompOverlayImage *image);
++/* Changes RECOMP_PRESENT_VSYNC, _FILTER and _FSR_SHARPNESS while presenting, on
++ * the presenting thread. NULL keeps the current value. */
++void gpu_present_set_options(const char *vsync, const char *filter, const char *sharpness);
+ void gpu_present_shutdown(void);
+ #endif
+ #endif
+diff --git a/src/video/present_provider.c b/src/video/present_provider.c
+index deeb700..0ff2a18 100644
+--- a/src/video/present_provider.c
++++ b/src/video/present_provider.c
+@@ -188,4 +188,46 @@ void recomp_present_provider_shutdown(void)
+     s_provider_thread = 0;
+     ReleaseSRWLockExclusive(&s_provider_lock);
+ }
++
++/* Written before the window's thread exists, then used by that thread only. */
++static RecompWindowOverlay s_overlay;
++static RecompOverlayImage s_overlay_image;
++static int s_overlay_registered, s_overlay_shown;
++
++int xbox_FramebufferWindowSetOverlay(const RecompWindowOverlay *overlay)
++{
++    if (!overlay || overlay->version != RECOMP_WINDOW_OVERLAY_VERSION ||
++        overlay->size < sizeof(*overlay) || !overlay->message || !overlay->frame)
++        return 0;
++    s_overlay = *overlay;
++    s_overlay_registered = 1;
++    return 1;
++}
++
++int recomp_window_overlay_message(void *window, unsigned message,
++                                  uintptr_t wparam, intptr_t lparam)
++{
++    return s_overlay_registered &&
++           s_overlay.message(s_overlay.context, window, message, wparam, lparam) != 0;
++}
++
++void recomp_window_overlay_update(void *window, uint32_t width, uint32_t height)
++{
++    RecompOverlayImage image;
++
++    s_overlay_shown = 0;
++    if (!s_overlay_registered || !width || !height)
++        return;
++    memset(&image, 0, sizeof(image));
++    if (!s_overlay.frame(s_overlay.context, window, width, height, &image) ||
++        !image.pixels || image.width != width || image.height != height)
++        return;
++    s_overlay_image = image;
++    s_overlay_shown = 1;
++}
++
++const RecompOverlayImage *recomp_window_overlay_image(void)
++{
++    return s_overlay_shown ? &s_overlay_image : NULL;
++}
+ #endif
+diff --git a/src/video/present_provider.h b/src/video/present_provider.h
+index 8e03429..8c45bba 100644
+--- a/src/video/present_provider.h
++++ b/src/video/present_provider.h
+@@ -47,6 +47,46 @@ int recomp_present_provider_present(const uint32_t *pixels,
+                                     int allow_source, uint64_t frame_id);
+ int recomp_present_provider_output_size(uint32_t *width, uint32_t *height);
+ void recomp_present_provider_shutdown(void);
++
++/*
++ * A picture the title draws over the game, such as a settings menu. It has the
++ * size of the window's client area, so its text is as sharp as the screen
++ * allows whatever size the game renders at, and it is drawn on every refresh,
++ * also while the game itself draws nothing.
++ */
++#define RECOMP_WINDOW_OVERLAY_VERSION 1u
++
++typedef struct RecompOverlayImage {
++    const uint32_t *pixels;     /* width * height, B8G8R8A8, colour
++                                 * multiplied by alpha, top row first */
++    uint32_t width, height;
++    uint64_t revision;          /* another value whenever the pixels change */
++} RecompOverlayImage;
++
++typedef struct RecompWindowOverlay {
++    uint32_t version;
++    size_t size;
++    void *context;
++    /* A window message, before the window acts on it. 1 keeps it from the
++     * window and from the game's keys, 0 passes it on. */
++    int (*message)(void *context, void *window, unsigned message,
++                   uintptr_t wparam, intptr_t lparam);
++    /* Once per refresh. 1 fills in the image to show, 0 shows none. The pixels
++     * must stay valid until the next call. An image that does not have the
++     * given size is not drawn. */
++    int (*frame)(void *context, void *window, uint32_t width, uint32_t height,
++                 RecompOverlayImage *image);
++} RecompWindowOverlay;
++
++/* Register before the framebuffer window starts; both callbacks run on the
++ * window's thread. The structure is copied. Returns 0 for an invalid one. */
++int xbox_FramebufferWindowSetOverlay(const RecompWindowOverlay *overlay);
++
++/* For the window and for presentation providers, on the window's thread. */
++int recomp_window_overlay_message(void *window, unsigned message,
++                                  uintptr_t wparam, intptr_t lparam);
++void recomp_window_overlay_update(void *window, uint32_t width, uint32_t height);
++const RecompOverlayImage *recomp_window_overlay_image(void);    /* or NULL */
+ #endif
+ 
+ #endif
+diff --git a/src/video/video_player.h b/src/video/video_player.h
+index a5b912c..883cabf 100644
+--- a/src/video/video_player.h
++++ b/src/video/video_player.h
+@@ -59,6 +59,14 @@ int  video_dump_frame_bmp(const char *path);
+ /* Show the guest framebuffer in its own window (RECOMP_FB_WINDOW). Whatever
+  * the title renders into guest RAM appears there; nothing else scans it out. */
+ void xbox_FramebufferWindowStart(void);
++#if defined(_WIN32)
++/* The window's options while it is open, on its own thread only (that of the
++ * overlay's callbacks, present_provider.h). The scale is RECOMP_WINDOW_SCALE's
++ * and has no effect in fullscreen until that is left. */
++int  xbox_FramebufferWindowIsFullscreen(void);
++void xbox_FramebufferWindowSetFullscreen(int on);
++void xbox_FramebufferWindowSetScale(int scale);
++#endif
+ void xbox_FramebufferWindowSet(uint32_t fb_va, uint32_t pitch);
+ /* Rows per displayed row: 2 for a 2x2 anti-aliased surface, else 1. */
+ void xbox_FramebufferWindowSetAA(uint32_t sy);
+diff --git a/tests/presenter_capture/legacy_stubs.c b/tests/presenter_capture/legacy_stubs.c
+index 6da5a4a..fbd24ca 100644
+--- a/tests/presenter_capture/legacy_stubs.c
++++ b/tests/presenter_capture/legacy_stubs.c
+@@ -19,6 +19,7 @@ int gpu_present_enabled(void) { return 0; }
+ int gpu_present_init(HWND h, uint32_t w, uint32_t v) { (void)h; (void)w; (void)v; return 0; }
+ int gpu_present_active(void) { return 0; }
+ void gpu_present_shutdown(void) {}
++void gpu_present_set_overlay(const struct RecompOverlayImage *image) { (void)image; }
+ int gpu_present_frame(const uint32_t *p, int allow, uint64_t id)
+ { (void)p; (void)allow; (void)id; return 0; }
+ int gpu_present_frame_capture(const uint32_t *p, int allow, uint64_t id, GpuPresentTrace *trace)
+diff --git a/tests/presenter_capture/presenter_capture_test.c b/tests/presenter_capture/presenter_capture_test.c
+index 846dc00..f1f3fa2 100644
+--- a/tests/presenter_capture/presenter_capture_test.c
++++ b/tests/presenter_capture/presenter_capture_test.c
+@@ -37,6 +37,7 @@ int gpu_present_enabled(void) { return 0; }
+ int gpu_present_init(HWND hwnd, uint32_t w, uint32_t h) { (void)hwnd; (void)w; (void)h; return 0; }
+ int gpu_present_active(void) { return fake_gpu; }
+ void gpu_present_shutdown(void) {}
++void gpu_present_set_overlay(const RecompOverlayImage *image) { (void)image; }
+ int gpu_present_frame(const uint32_t *p, int allow, uint64_t id)
+ { (void)p; (void)allow; (void)id; ++fake_legacy_calls; return 1; }
+ int gpu_present_frame_capture(const uint32_t *p, int allow, uint64_t id, GpuPresentTrace *trace)
+diff --git a/tests/window_overlay/CMakeLists.txt b/tests/window_overlay/CMakeLists.txt
+new file mode 100644
+index 0000000..f25a110
+--- /dev/null
++++ b/tests/window_overlay/CMakeLists.txt
+@@ -0,0 +1,20 @@
++cmake_minimum_required(VERSION 3.20)
++project(window_overlay_test C)
++# The picture a title draws over the game, with the window options and the input
++# suspension a menu needs (Windows). No title, controller or visible window.
++set(CMAKE_C_STANDARD 11)
++add_subdirectory(../.. runtime)
++enable_testing()
++foreach(part window d3d11 input)
++    add_executable(window_overlay_${part}_test ${part}_test.c)
++    target_compile_definitions(window_overlay_${part}_test PRIVATE
++        WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
++    target_include_directories(window_overlay_${part}_test PRIVATE
++        ../../src ../../src/input ../../src/platform ../../src/video
++        "${XBOXRECOMP_FSR1_INCLUDE_DIR}")
++    add_test(NAME window_overlay_${part} COMMAND window_overlay_${part}_test)
++    set_tests_properties(window_overlay_${part} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
++endforeach()
++target_link_libraries(window_overlay_window_test PRIVATE xboxrecomp)
++target_link_libraries(window_overlay_d3d11_test PRIVATE d3d11 dxgi dxguid d3dcompiler)
++target_link_libraries(window_overlay_input_test PRIVATE xboxrecomp)
+diff --git a/tests/window_overlay/d3d11_test.c b/tests/window_overlay/d3d11_test.c
+new file mode 100644
+index 0000000..d098dbb
+--- /dev/null
++++ b/tests/window_overlay/d3d11_test.c
+@@ -0,0 +1,108 @@
++/* gpu_present.c blends the overlay over the frame at the window's size, and
++ * changes its options while presenting (hardware D3D11, hidden window). */
++#define COBJMACROS
++#define RECOMP_PRESENT_TESTING
++#include <windows.h>
++#include <d3d11.h>
++#include <dxgi.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "video/gpu_present.c"
++
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #c); return 1; } } while (0)
++#define W 64
++#define H 48
++
++static uint32_t cpu[W * H], over[W * H];
++
++static uint32_t shown(int x, int y)
++{
++    D3D11_MAPPED_SUBRESOURCE mapped;
++    uint32_t value;
++    gpu_present_frame(cpu, 0, 1);
++    if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_present_test_capture, 0,
++                                       D3D11_MAP_READ, 0, &mapped)))
++        return 0;
++    value = ((const uint32_t *)((const uint8_t *)mapped.pData + y * mapped.RowPitch))[x];
++    ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)s_present_test_capture, 0);
++    return value & 0xffffffu;
++}
++
++static int near_colour(uint32_t a, uint32_t b)
++{
++    int i;
++    for (i = 0; i < 24; i += 8)
++        if (abs((int)((a >> i) & 255) - (int)((b >> i) & 255)) > 2)
++            return 0;
++    return 1;
++}
++
++int main(void)
++{
++    RecompOverlayImage image = { over, W, H, 1 };
++    D3D11_TEXTURE2D_DESC td;
++    ID3D11SamplerState *sampler;
++    HWND window;
++    int i;
++
++    _putenv_s("RECOMP_PRESENT_VSYNC", "0");
++    _putenv_s("RECOMP_PRESENT_FILTER", "");
++    window = CreateWindowExA(0, "STATIC", "overlay", WS_POPUP, 0, 0, W, H, NULL, NULL,
++                             GetModuleHandleA(NULL), NULL);
++    CHECK(window);
++    if (!gpu_present_init(window, W, H)) {
++        puts("no hardware D3D11 device");
++        return 77;
++    }
++    memset(&td, 0, sizeof td);
++    td.Width = W; td.Height = H; td.MipLevels = td.ArraySize = 1;
++    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
++    td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++    CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_present_test_capture)));
++    for (i = 0; i < W * H; ++i) {
++        cpu[i] = 0xff0000ffu;
++        over[i] = i % W < W / 2 ? 0x80800000u : 0;     /* half red, premultiplied */
++    }
++    CHECK(shown(10, 10) == 0x0000ff);
++    gpu_present_set_overlay(&image);
++    CHECK(near_colour(shown(10, 10), 0x80007f) && shown(50, 10) == 0x0000ff);
++    /* New pixels are taken over with a new revision only. */
++    for (i = 0; i < W * H; ++i)
++        over[i] = 0xff00ff00u;
++    CHECK(near_colour(shown(10, 10), 0x80007f));
++    image.revision = 2;
++    CHECK(shown(10, 10) == 0x00ff00 && shown(W - 1, H - 1) == 0x00ff00);
++    /* The next frame starts from the game's picture again. */
++    gpu_present_set_overlay(NULL);
++    CHECK(shown(10, 10) == 0x0000ff && shown(50, 10) == 0x0000ff);
++    image.width = W - 1;
++    gpu_present_set_overlay(&image);
++    CHECK(shown(10, 10) == 0x0000ff);
++    image.width = W;
++
++    /* Options. */
++    sampler = s_samp;
++    gpu_present_set_options(NULL, NULL, NULL);
++    CHECK(s_samp == sampler && !s_vsync && s_filter == PRESENT_FILTER_LINEAR);
++    gpu_present_set_options("1", "point", "1");
++    CHECK(s_vsync && s_filter == PRESENT_FILTER_POINT && s_fsr_sharpness == 1.0f);
++    gpu_present_set_options("0", "fsr1", "0.5");
++    CHECK(!s_vsync && s_filter == PRESENT_FILTER_FSR1 && s_fsr_rcas && s_fsr_sharpness == 0.5f);
++    CHECK(shown(10, 10) == 0x00ff00);
++    gpu_present_set_options(NULL, "linear", NULL);
++    CHECK(s_filter == PRESENT_FILTER_LINEAR && s_fsr_sharpness == 0.5f);
++
++    /* A failure leaves the game's picture, and is not tried again. */
++    overlay_release();
++    s_present_test_stage = "overlay";
++    s_present_test_result = E_OUTOFMEMORY;
++    CHECK(shown(10, 10) == 0x0000ff && s_overlay_failed && shown(10, 10) == 0x0000ff);
++    ID3D11Texture2D_Release(s_present_test_capture);
++    s_present_test_capture = NULL;
++    gpu_present_shutdown();
++    puts("D3D11 overlay: ok");
++    return 0;
++}
+diff --git a/tests/window_overlay/input_test.c b/tests/window_overlay/input_test.c
+new file mode 100644
+index 0000000..82dac65
+--- /dev/null
++++ b/tests/window_overlay/input_test.c
+@@ -0,0 +1,135 @@
++/* What the game reads while a menu is open, and what the menu reads. */
++#define _CRT_SECURE_NO_WARNINGS
++#include <windows.h>
++#include <xinput.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static XINPUT_GAMEPAD s_pads[4];
++static int s_connected[4], s_asked[4];
++
++static DWORD WINAPI fake_get_state(DWORD port, XINPUT_STATE *state)
++{
++    ++s_asked[port];
++    if (!s_connected[port])
++        return ERROR_DEVICE_NOT_CONNECTED;
++    memset(state, 0, sizeof *state);
++    state->Gamepad = s_pads[port];
++    return ERROR_SUCCESS;
++}
++
++#define XInputGetState fake_get_state
++#define xbox_InputGetState overlay_test_get_state
++#define xbox_InputSetSuspended overlay_test_set_suspended
++#define xbox_InputHostPads overlay_test_host_pads
++#define xbox_InputPadButtons overlay_test_pad_buttons
++#define xbox_InputReserveChord overlay_test_reserve_chord
++#define xbox_InputInit overlay_test_init
++#define xbox_InputSetState overlay_test_set_state
++#define xbox_InputIsConnected overlay_test_is_connected
++#define xbox_InputGetCapabilities overlay_test_get_capabilities
++#include "../../src/input/xinput_device.c"
++
++typedef void (*recomp_func_t)(void);
++recomp_func_t recomp_lookup(unsigned va) { (void)va; return NULL; }
++recomp_func_t recomp_lookup_manual(unsigned va) { (void)va; return NULL; }
++
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #c); return 1; } } while (0)
++
++int main(void)
++{
++    static const XBOX_GAMEPAD rest;
++    XBOX_INPUT_STATE state;
++    XBOX_GAMEPAD menu;
++    int i;
++
++    _putenv_s("RECOMP_KEYBOARD", "1");
++    _putenv_s("RECOMP_MKB", "0");
++    _putenv_s("RECOMP_PAD_MAP_A", "east");
++    _putenv_s("RECOMP_KEY_START", "Q");
++    s_connected[1] = 1;
++    s_connected[0] = 1;
++    s_pads[0].wButtons = XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_RIGHT_SHOULDER;
++    s_pads[0].sThumbLY = 20000;
++    s_pads[1].wButtons = XINPUT_GAMEPAD_START;
++    xbox_InputKeySet('Q', 1);
++
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS);
++    CHECK(state.Gamepad.bAnalogButtons[XBOX_BUTTON_A] == 255 &&
++          (state.Gamepad.wButtons & XBOX_GAMEPAD_START) && state.Gamepad.sThumbLY == 20000);
++
++    /* Suspended: connected and at rest, and the held key is forgotten. */
++    xbox_InputSetSuspended(1);
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS &&
++          !memcmp(&state.Gamepad, &rest, sizeof rest));
++    CHECK(xbox_InputGetState(3, &state) == ERROR_DEVICE_NOT_CONNECTED);
++    CHECK(!xbox_FramebufferKeyDown('Q'));
++
++    /* The menu reads all pads as one, as they are shaped, without the keys. */
++    xbox_InputKeySet('Q', 1);
++    s_pads[1].wButtons = 0;
++    CHECK(xbox_InputHostPads(&menu) == 1);
++    CHECK(menu.bAnalogButtons[XBOX_BUTTON_B] == 255 && !menu.bAnalogButtons[XBOX_BUTTON_A] &&
++          menu.bAnalogButtons[XBOX_BUTTON_WHITE] == 255 && !menu.wButtons && menu.sThumbLY == 20000);
++    s_pads[1].wButtons = XINPUT_GAMEPAD_START;
++    CHECK(xbox_InputHostPads(&menu) == 1 && menu.wButtons == XBOX_GAMEPAD_START);
++
++    /* A missing pad is asked for about once a second, and found then. */
++    s_asked[2] = 0;
++    for (i = 0; i < 120; ++i)
++        xbox_InputHostPads(&menu);
++    CHECK(s_asked[2] >= 1 && s_asked[2] <= 2);
++    s_connected[2] = 1;
++    s_pads[2].wButtons = XINPUT_GAMEPAD_Y;
++    for (i = 0; i < 70; ++i)
++        xbox_InputHostPads(&menu);
++    CHECK(menu.bAnalogButtons[XBOX_BUTTON_Y] == 255);
++    memset(s_connected, 0, sizeof s_connected);
++    CHECK(xbox_InputHostPads(&menu) == 0 && !memcmp(&menu, &rest, sizeof rest));
++
++    /* A changed remap applies at once, without another first poll. */
++    s_connected[0] = 1;
++    xbox_InputSetSuspended(0);
++    xbox_InputKeysClear();
++    _putenv_s("RECOMP_PAD_MAP_A", "");
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS &&
++          state.Gamepad.bAnalogButtons[XBOX_BUTTON_A] == 255);
++    xbox_InputPadRemapReload();
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS &&
++          !state.Gamepad.bAnalogButtons[XBOX_BUTTON_A] &&
++          state.Gamepad.bAnalogButtons[XBOX_BUTTON_B] == 255);
++    for (i = 0; i < 9; ++i) {
++        _putenv_s("RECOMP_PAD_MAP_X", i % 2 ? "" : "east");
++        xbox_InputPadRemapReload();
++        CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS &&
++              state.Gamepad.bAnalogButtons[XBOX_BUTTON_X] == (i % 2 ? 0 : 255));
++    }
++
++    /* The menu's buttons: the game sees the first, and the second only
++     * without it. The menu sees both. */
++    xbox_InputReserveChord(XBOX_PAD_ANALOG(XBOX_BUTTON_WHITE), XBOX_GAMEPAD_START);
++    s_pads[0].wButtons = XINPUT_GAMEPAD_RIGHT_SHOULDER | XINPUT_GAMEPAD_START;
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS && !state.Gamepad.wButtons &&
++          state.Gamepad.bAnalogButtons[XBOX_BUTTON_WHITE] == 255);
++    for (i = 0; i < 70; ++i)            /* it was away a moment ago */
++        xbox_InputHostPads(&menu);
++    CHECK(xbox_InputPadButtons(&menu) == (XBOX_GAMEPAD_START | XBOX_PAD_ANALOG(XBOX_BUTTON_WHITE)));
++    s_pads[0].wButtons = XINPUT_GAMEPAD_START;
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS &&
++          state.Gamepad.wButtons == XBOX_GAMEPAD_START);
++    xbox_InputReserveChord(0, 0);
++    s_pads[0].wButtons |= XINPUT_GAMEPAD_RIGHT_SHOULDER;
++    CHECK(xbox_InputGetState(0, &state) == ERROR_SUCCESS &&
++          state.Gamepad.wButtons == XBOX_GAMEPAD_START);
++
++    /* The mouse layer can start later, and lets go while suspended. */
++    CHECK(!mkb_enabled());
++    _putenv_s("RECOMP_MKB_LOOK", "direct");
++    mkb_set_enabled(1);
++    CHECK(mkb_enabled() && mkb_look_direct());
++    mkb_set_enabled(0);
++    CHECK(!mkb_enabled() && !mkb_look_direct());
++    puts("menu input: ok");
++    return 0;
++}
+diff --git a/tests/window_overlay/window_test.c b/tests/window_overlay/window_test.c
+new file mode 100644
+index 0000000..398bd7f
+--- /dev/null
++++ b/tests/window_overlay/window_test.c
+@@ -0,0 +1,165 @@
++/* The framebuffer window's side of an overlay: which messages it takes, what
++ * GDI puts on the screen, and the window options. The window stays hidden. */
++#include <windows.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define xbox_GetMemoryOffset overlay_test_memory_offset
++#include "../../src/video/fb_present.c"
++#undef xbox_GetMemoryOffset
++
++typedef void (*recomp_func_t)(void);
++ptrdiff_t overlay_test_memory_offset(void) { return 0; }
++recomp_func_t recomp_lookup(uint32_t va) { (void)va; return NULL; }
++recomp_func_t recomp_lookup_manual(uint32_t va) { (void)va; return NULL; }
++
++#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #c); return 1; } } while (0)
++
++static int s_take, s_messages, s_show, s_frames, s_context;
++static uint32_t *s_pixels;
++static uint32_t s_give_w, s_give_h;
++
++static int on_message(void *context, void *window, unsigned message, uintptr_t w, intptr_t l)
++{
++    (void)window; (void)w; (void)l;
++    if (context != &s_context || (message != WM_KEYDOWN && message != WM_KEYUP))
++        return 0;
++    ++s_messages;
++    return s_take;
++}
++
++static int on_frame(void *context, void *window, uint32_t w, uint32_t h, RecompOverlayImage *image)
++{
++    (void)context; (void)window;
++    ++s_frames;
++    image->pixels = s_pixels;
++    image->width = s_give_w ? s_give_w : w;
++    image->height = s_give_h ? s_give_h : h;
++    image->revision = 1;
++    return s_show;
++}
++
++static uint32_t pixel(HDC dc, int x, int y)
++{
++    COLORREF c = GetPixel(dc, x, y);
++    return ((uint32_t)GetRValue(c) << 16) | ((uint32_t)GetGValue(c) << 8) | GetBValue(c);
++}
++
++static int near_colour(uint32_t a, uint32_t b)
++{
++    int i;
++    for (i = 0; i < 24; i += 8)
++        if (abs((int)((a >> i) & 255) - (int)((b >> i) & 255)) > 2)
++            return 0;
++    return 1;
++}
++
++int main(void)
++{
++    RecompWindowOverlay overlay = { RECOMP_WINDOW_OVERLAY_VERSION, sizeof overlay, &s_context,
++                                    on_message, on_frame };
++    RecompWindowOverlay bad = overlay;
++    BITMAPINFO bi;
++    WNDCLASSA wc;
++    RECT work, client, before, after;
++    SIZE size;
++    UINT dpi;
++    HDC screen, dc;
++    HBITMAP bitmap;
++    HWND h;
++    int scale = 1, i, cw, ch;
++
++    CHECK(!xbox_FramebufferWindowSetOverlay(NULL));
++    bad.version = 9;
++    CHECK(!xbox_FramebufferWindowSetOverlay(&bad));
++    bad = overlay;
++    bad.frame = NULL;
++    CHECK(!xbox_FramebufferWindowSetOverlay(&bad));
++    recomp_window_overlay_update(NULL, 640, 480);
++    CHECK(!recomp_window_overlay_image() && !recomp_window_overlay_message(NULL, WM_KEYDOWN, 'A', 0));
++    CHECK(xbox_FramebufferWindowSetOverlay(&overlay));
++
++    memset(&wc, 0, sizeof wc);
++    wc.lpfnWndProc = fb_wndproc;
++    wc.hInstance = GetModuleHandleA(NULL);
++    wc.lpszClassName = "XboxRecompFramebuffer";
++    CHECK(RegisterClassA(&wc));
++    fb_dpi_aware();
++    CHECK(SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0));
++    h = fb_create_window(WS_OVERLAPPEDWINDOW, &scale, &work, &dpi, &size);
++    CHECK(h);
++    s_fb_window = h;
++
++    /* Keys: the overlay's while it takes them, the game's otherwise. */
++    SendMessageA(h, WM_KEYDOWN, 'A', 1);
++    CHECK(s_messages == 1 && xbox_FramebufferKeyDown('A'));
++    SendMessageA(h, WM_KEYUP, 'A', 1);
++    CHECK(!xbox_FramebufferKeyDown('A'));
++    s_take = 1;
++    SendMessageA(h, WM_KEYDOWN, 'B', 1);
++    CHECK(s_messages == 3 && !xbox_FramebufferKeyDown('B'));
++    s_take = 0;
++
++    /* GDI: the frame, then half-transparent red over the left half. */
++    CHECK(GetClientRect(h, &client));
++    cw = client.right; ch = client.bottom;
++    s_pixels = calloc((size_t)cw * ch, 4);
++    s_rgb = malloc((size_t)s_fb_width * s_fb_height * 4);
++    CHECK(s_pixels && s_rgb);
++    for (i = 0; i < (int)(s_fb_width * s_fb_height); ++i)
++        s_rgb[i] = 0x0000FF;
++    for (i = 0; i < cw * ch; ++i)
++        if (i % cw < cw / 2)
++            s_pixels[i] = 0x80800000u;
++    memset(&bi, 0, sizeof bi);
++    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
++    bi.bmiHeader.biWidth = (LONG)s_fb_width;
++    bi.bmiHeader.biHeight = -(LONG)s_fb_height;
++    bi.bmiHeader.biPlanes = 1;
++    bi.bmiHeader.biBitCount = 32;
++    screen = GetDC(NULL);
++    dc = CreateCompatibleDC(screen);
++    bitmap = CreateCompatibleBitmap(screen, cw, ch);
++    CHECK(dc && bitmap);
++    SelectObject(dc, bitmap);
++    s_show = 1;
++    recomp_window_overlay_update(h, (uint32_t)cw, (uint32_t)ch);
++    CHECK(s_frames == 1 && recomp_window_overlay_image());
++    gdi_blit(h, dc, &bi, NULL);
++    CHECK(near_colour(pixel(dc, cw / 4, ch / 2), 0x80007F));
++    CHECK(near_colour(pixel(dc, cw * 3 / 4, ch / 2), 0x0000FF));
++    s_show = 0;
++    recomp_window_overlay_update(h, (uint32_t)cw, (uint32_t)ch);
++    CHECK(!recomp_window_overlay_image());
++    gdi_blit(h, dc, &bi, NULL);
++    CHECK(near_colour(pixel(dc, cw / 4, ch / 2), 0x0000FF));
++    /* A picture of another size, as during a resize, is not drawn. */
++    s_show = 1;
++    s_give_w = (uint32_t)cw - 1;
++    recomp_window_overlay_update(h, (uint32_t)cw, (uint32_t)ch);
++    CHECK(!recomp_window_overlay_image());
++
++    /* Window options. A scale chosen in fullscreen waits until that ends. */
++    CHECK(GetWindowRect(h, &before) && !xbox_FramebufferWindowIsFullscreen());
++    xbox_FramebufferWindowSetScale(9);
++    CHECK(GetWindowRect(h, &after) && EqualRect(&before, &after));
++    fb_window_rect(s_fb_width, s_fb_height, 2, dpi, &work, &after, &size);
++    xbox_FramebufferWindowSetScale(2);
++    CHECK(GetClientRect(h, &client) && client.right == size.cx && client.bottom == size.cy);
++    s_fb_fullscreen = 1;
++    xbox_FramebufferWindowSetScale(1);
++    CHECK(GetClientRect(h, &client) && client.right == size.cx && s_fb_scale == 1);
++    s_fb_fullscreen = 0;
++    xbox_FramebufferWindowSetFullscreen(0);
++    CHECK(s_fb_scale == 1);
++    xbox_FramebufferWindowSetScale(1);
++    CHECK(GetClientRect(h, &client) && client.right == cw && client.bottom == ch && !s_fb_scale);
++    s_fb_window = NULL;
++    xbox_FramebufferWindowSetScale(2);
++    CHECK(GetClientRect(h, &client) && client.right == cw);
++    puts("window overlay: ok");
++    return 0;
++}

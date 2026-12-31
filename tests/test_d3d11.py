@@ -1832,6 +1832,25 @@ def test_scale_steps_follow_the_gate(tmp_path):
     assert "steps ended after 9 flips; back to 1/1.5" in result.stderr
 
 
+def test_scale_requests_apply_at_the_next_output_update(tmp_path):
+    result = render_compatibility_fixture("scale-api-request", tmp_path / "unused.raw")
+    assert result.returncode == 0, result.stderr
+    assert "scale requests verified" in result.stdout
+    assert "the new render size could not be used; staying at scale 4.500" in result.stderr
+
+
+@pytest.mark.skipif(
+    not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device"
+)
+def test_scale_and_upscaling_change_while_presenting(tmp_path):
+    result = render_compatibility_fixture(
+        "gpu-hardware-scale-request-window", tmp_path / "unused.raw", RECOMP_GPU_SCALE="2")
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "scale request window verified" in result.stdout
+    assert "FSR 1 EASU/RCAS shaders ready" in result.stderr
+    assert "not committed" not in result.stderr
+
+
 def test_upscale_mip_bias_and_fsr1_range(tmp_path):
     result = render_compatibility_fixture("scale-api-mip-bias", tmp_path / "unused.raw")
     assert result.returncode == 0, result.stderr

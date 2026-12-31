@@ -61,7 +61,7 @@ def test_settings_round_trip_and_missing_defaults(tmp_path):
     launcher.save_settings(path, values)
     assert launcher.load_settings(path) == values
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data == {"version": 7, "settings": values}
+    assert data == {"version": 8, "settings": values}
     path.write_text('{"version": 1, "settings": {"renderer": "cpu"}}', encoding="utf-8")
     assert launcher.load_settings(path) == {
         **launcher.DEFAULTS, "renderer": "cpu", "hardware_renderer": "0",
@@ -70,6 +70,13 @@ def test_settings_round_trip_and_missing_defaults(tmp_path):
         '{"version": 1, "settings": {"program_near_zero": "inherit"}}', encoding="utf-8"
     )
     assert launcher.load_settings(path)["program_near_zero"] == "hud"
+    # Up to version 7 it could be left to the environment, which without the
+    # variable is the legacy path.
+    path.write_text(
+        '{"version": 7, "settings": {"program_near_zero": "inherit"}}', encoding="utf-8"
+    )
+    assert launcher.load_settings(path)["program_near_zero"] == "0"
+    assert json.loads(path.read_text(encoding="utf-8"))["version"] == 8
     path.write_text(
         '{"version": 3, "settings": {"audio_dsp": "xemu"}}', encoding="utf-8"
     )
@@ -120,7 +127,7 @@ def test_old_480p_setting_moves_to_4k_once(tmp_path):
     # when another launcher edits the settings without changing the version.
     upgrade({"resolution": "1"})
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert (data["version"], data["settings"]["resolution"]) == (7, "4.5")
+    assert (data["version"], data["settings"]["resolution"]) == (8, "4.5")
     data["settings"]["resolution"] = "1"
     path.write_text(json.dumps(data), encoding="utf-8")
     assert launcher.load_settings(path)["resolution"] == "1"
@@ -133,7 +140,8 @@ def test_old_480p_setting_moves_to_4k_once(tmp_path):
 @pytest.mark.parametrize("data", [
     "not json",
     "[]",
-    '{"version": 8, "settings": {}}',
+    '{"version": 9, "settings": {}}',
+    '{"version": 8, "settings": {"program_near_zero": "inherit"}}',
     '{"version": 7, "settings": {"hardware_renderer": "2"}}',
     '{"version": 7, "settings": {"renderer": "d3d12"}}',
     '{"version": 0, "settings": {}}',
@@ -217,9 +225,11 @@ def test_launcher_maps_every_setting_and_preserves_unrelated_environment():
     simple = launcher.game_environment({"audio": "0", "audio_dsp": "fold"}, {})
     assert simple["RECOMP_AUDIO"] == "0"
     assert simple["RECOMP_APU_DSP"] == "fold"
+    # The aliases work only at 480p: at another resolution they are saved but not
+    # sent, and the options say so.
     for alias in ("depth_texture", "stencil_alias"):
-        with pytest.raises(launcher.LauncherError, match="depth or stencil aliases"):
-            launcher.game_environment({"resolution": "2.25", alias: "1"}, {})
+        scaled = launcher.game_environment({"resolution": "2.25", alias: "1"}, {})
+        assert (scaled["RECOMP_GPU_DEPTH_TEXTURE"], scaled["RECOMP_GPU_STENCIL_ALIAS"]) == ("0", "0")
 
 
 UPSCALE_VARIABLES = (
@@ -279,16 +289,27 @@ def test_vulkan_sends_its_options_and_turns_off_the_ones_it_does_not_use():
 
 
 def test_every_option_a_renderer_does_not_use_says_why():
-    assert launcher.BY_KEY["renderer"].choices[-1] == ("vulkan", "Vulkan (experimental)")
     assert launcher.BY_KEY["renderer"].default == "d3d11"
+    # With what each option needs of the others, only the renderer decides.
+    met = {**launcher.DEFAULTS, "present_filter": "fsr1", "mouse_aim": "1", "resolution": "1"}
     for setting in launcher.SETTINGS:
         for renderer in launcher.RENDERERS:
-            reason = launcher.unused_reason(setting, renderer)
+            reason = launcher.unused_reason(setting, {**met, "renderer": renderer})
             assert (reason is None) == (renderer in setting.renderers), (setting.key, renderer)
-    vulkan = {s.key for s in launcher.SETTINGS if launcher.unused_reason(s, "vulkan")}
+    vulkan = {s.key for s in launcher.SETTINGS
+              if launcher.unused_reason(s, {**met, "renderer": "vulkan"})}
     assert vulkan == {"gpu_textures", "shader_cache", "depth_texture", "stencil_alias",
                       "direct_present"}
-    assert "CPU" in launcher.unused_reason(launcher.BY_KEY["gpu_textures"], "vulkan")
+    assert "CPU" in launcher.unused_reason(
+        launcher.BY_KEY["gpu_textures"], {**met, "renderer": "vulkan"})
+    # And each need on its own.
+    for key, unmet in (("fsr_sharpness", {"present_filter": "linear"}),
+                       ("mouse_speed", {"mouse_aim": "0"}), ("mouse_invert_y", {"mouse_aim": "0"}),
+                       ("audio_dsp", {"audio": "0"}), ("depth_texture", {"resolution": "4.5"}),
+                       ("stencil_alias", {"resolution": "native"}),
+                       ("direct_present", {"resolution": "4.5"})):
+        assert launcher.unused_reason(launcher.BY_KEY[key], met) is None, key
+        assert launcher.unused_reason(launcher.BY_KEY[key], {**met, **unmet}), key
 
 
 def test_hardware_renderer_follows_the_renderer(tmp_path):
@@ -301,7 +322,7 @@ def test_hardware_renderer_follows_the_renderer(tmp_path):
     path.write_text('{"version": 6, "settings": {"renderer": "cpu"}}', encoding="utf-8")
     assert launcher.load_settings(path)["hardware_renderer"] == "0"
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert (data["version"], data["settings"]["hardware_renderer"]) == (7, "0")
+    assert (data["version"], data["settings"]["hardware_renderer"]) == (8, "0")
     assert data["settings"]["renderer"] == "cpu"
 
 
@@ -334,7 +355,7 @@ def test_headless_play_reports_a_vulkan_startup_failure(tmp_path, monkeypatch, c
         def wait(self):
             return 1
 
-    def start(values, base_env, log_path):
+    def start(values, base_env, log_path, settings_file):
         log_path.write_text(VULKAN_FAILURE, encoding="utf-8")
         return Failed(), log_path
 
@@ -385,23 +406,20 @@ def test_quality_modes_follow_the_window_at_amds_ratios(tmp_path, renderer):
         assert "recomp_gpu_scale_ratio" not in env
         assert env["RECOMP_GPU_DIRECT_PRESENT"] == ("1" if renderer == "d3d11" else "0")
     # The aliases need 480p here as at any other scaled resolution.
-    with pytest.raises(launcher.LauncherError, match="depth or stencil aliases"):
-        launcher.game_environment({"resolution": "quality", "depth_texture": "1"}, {})
+    assert launcher.game_environment(
+        {"resolution": "quality", "depth_texture": "1"}, {})["RECOMP_GPU_DEPTH_TEXTURE"] == "0"
     path = tmp_path / "settings.json"
     launcher.save_settings(path, {**launcher.DEFAULTS, "resolution": "balanced"})
     assert launcher.load_settings(path)["resolution"] == "balanced"
-    # Every mode the launcher offers has a label naming its share of the window.
+    # Every mode has a label naming its share of the window's height.
     labels = dict(launcher.BY_KEY["resolution"].choices)
     for mode in ("quality", "balanced", "performance"):
-        assert f"{100 / float(launcher.OUTPUT_RATIOS[mode]):.0f}% of native" in labels[mode]
+        assert f"({100 / float(launcher.OUTPUT_RATIOS[mode]):.0f}%)" in labels[mode]
 
 
-def test_program_near_plane_defaults_to_hud_safe_and_can_inherit_or_override():
+def test_program_near_plane_defaults_to_hud_safe_and_overrides_the_environment():
     original = {"RECOMP_PROGRAM_NEAR_ZERO": "1"}
     assert launcher.game_environment({}, original)["RECOMP_PROGRAM_NEAR_ZERO"] == "hud"
-    assert launcher.game_environment(
-        {"program_near_zero": "inherit"}, original
-    )["RECOMP_PROGRAM_NEAR_ZERO"] == "1"
     assert launcher.game_environment(
         {"program_near_zero": "0"}, original
     )["RECOMP_PROGRAM_NEAR_ZERO"] == "0"
@@ -443,6 +461,12 @@ def test_start_uses_validated_tutorial_launch_and_separate_log(tmp_path, monkeyp
     assert calls["command"] == ["game.exe", "disc"]
     assert calls["popen"]["cwd"] == boot
     assert log_path.read_text(encoding="utf-8").endswith("game output\n")
+    # The game's options menu gets the settings file; without one there is no menu.
+    assert "BRUTEFORCE_SETTINGS" not in calls["popen"]["env"]
+    launcher.start_game({}, {"BRUTEFORCE_SETTINGS": "old"}, tmp_path / "a.log")
+    assert "BRUTEFORCE_SETTINGS" not in calls["popen"]["env"]
+    launcher.start_game({}, {}, tmp_path / "a.log", settings_file=tmp_path / "settings.json")
+    assert calls["popen"]["env"]["BRUTEFORCE_SETTINGS"] == str(tmp_path / "settings.json")
 
 
 def test_start_failure_is_not_reported_as_success(tmp_path, monkeypatch):
@@ -474,23 +498,45 @@ def test_window_controls_and_game_lifecycle(tmp_path, monkeypatch):
             return self.returncode
 
     process = Process()
+
+    def start(settings, settings_file):
+        assert settings_file == tmp_path / "settings.json"
+        process.returncode = None
+        calls.append(settings.copy())
+        return process, tmp_path / "game.log"
+
+    def wait_for_start():
+        deadline = time.monotonic() + 5
+        while app.process is None and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        assert app.process is process
+
     monkeypatch.setattr(launcher.messagebox, "showerror", lambda *a, **k: errors.append(a))
-    monkeypatch.setattr(
-        launcher, "start_game",
-        lambda settings: (calls.append(settings.copy()) or process, tmp_path / "game.log"),
-    )
+    monkeypatch.setattr(launcher, "start_game", start)
     app = launcher.Launcher(root, tmp_path / "settings.json", launcher.DEFAULTS)
     try:
-        assert app.variables["renderer"].get() == "Direct3D 11 (default)"
-        assert app.variables["resolution"].get() == "2160p (4K, default)"
-        assert app.variables["language"].get() == "English (default)"
-        game_tab = app.boxes["language"].master
-        assert [w["text"] for w in game_tab.grid_slaves(row=0)] == [launcher.TAB_NOTES["Game"]]
-        assert app.boxes["language"].grid_info()["row"] == 1
+        assert app.variables["renderer"].get() == "Direct3D 11"
+        assert app.variables["resolution"].get() == "4K"
+        assert app.variables["language"].get() == "English"
+        video_tab = app.boxes["window"].master
+        assert [w["text"] for w in video_tab.grid_slaves(row=0)] == [launcher.TAB_NOTES["Video"]]
+        assert app.boxes["window"].grid_info()["row"] == 1
+        # Every option is on its tab, with its default in the text.
+        notebook = root.nametowidget(video_tab.master)
+        assert [notebook.tab(i, "text") for i in notebook.tabs()] == [
+            tab["name"] for tab in launcher.TABLE["tabs"]]
+        for setting in launcher.SETTINGS:
+            assert notebook.tab(app.boxes[setting.key].master, "text") == setting.tab
+            assert f"Default: {dict(setting.choices)[setting.default]}." in app.notes[setting.key]["text"]
         assert str(app.boxes["shader_cache"]["state"]) == "readonly"
         assert str(app.boxes["resolution"]["state"]) == "readonly"
+        assert str(app.boxes["stencil_alias"]["state"]) == "disabled"
+        assert app.notes["stencil_alias"]["text"].endswith("Works only at 480p.")
+        app.variables["resolution"].set("480p (original)")
+        app.refresh()
         assert str(app.boxes["stencil_alias"]["state"]) == "readonly"
-        app.variables["renderer"].set("CPU reference")
+        app.variables["renderer"].set("CPU (slow, for reference)")
         app.refresh()
         assert str(app.boxes["shader_cache"]["state"]) == "disabled"
         assert str(app.boxes["resolution"]["state"]) == "disabled"
@@ -503,27 +549,29 @@ def test_window_controls_and_game_lifecycle(tmp_path, monkeypatch):
         assert str(app.boxes["gpu_textures"]["state"]) == "disabled"
         assert str(app.boxes["shader_cache"]["state"]) == "disabled"
         assert app.notes["gpu_textures"]["text"].endswith(
-            launcher.unused_reason(launcher.BY_KEY["gpu_textures"], "vulkan"))
-        assert app.notes["resolution"]["text"] == launcher.BY_KEY["resolution"].description
+            launcher.BY_KEY["gpu_textures"].unused["vulkan"])
         app.defaults()
-        assert app.variables["renderer"].get() == "Direct3D 11 (default)"
-        assert app.variables["resolution"].get() == "2160p (4K, default)"
-        app.variables["shader_cache"].set("On (default)")
-        app.variables["program_near_zero"].set("Screen-zero (HUD and glow)")
+        assert app.variables["renderer"].get() == "Direct3D 11"
+        assert app.variables["resolution"].get() == "4K"
+        app.variables["shader_cache"].set("On")
+        app.variables["program_near_zero"].set("Screen-zero")
         app.variables["language"].set("Español")
+        app.refresh()
         assert str(app.boxes["shader_cache"]["state"]) == "readonly"
-        assert str(app.boxes["stencil_alias"]["state"]) == "readonly"
         app.play()
-        deadline = time.monotonic() + 5
-        while app.process is None and time.monotonic() < deadline:
-            root.update()
-            time.sleep(0.01)
-        assert app.process is process
+        wait_for_start()
         assert calls[0]["renderer"] == "d3d11"
         assert calls[0]["shader_cache"] == "1"
         assert calls[0]["program_near_zero"] == "1"
         assert calls[0]["language"] == "es"
         assert launcher.load_settings(tmp_path / "settings.json") == calls[0]
+        # The options menu changed a setting and restarted the game.
+        launcher.save_settings(tmp_path / "settings.json", {**calls[0], "language": "fr"})
+        process.returncode = launcher.RESTART_CODE
+        app.watch_game()
+        wait_for_start()
+        assert not errors and calls[1] == {**calls[0], "language": "fr"}
+        assert app.variables["language"].get() == "Français"
         process.returncode = 7
         app.watch_game()
         assert app.process is None
@@ -555,14 +603,15 @@ def test_launcher_reports_save_and_start_failures(tmp_path, monkeypatch):
             raise OSError("read-only settings")
 
         monkeypatch.setattr(launcher, "save_settings", fail_save)
-        monkeypatch.setattr(launcher, "start_game", lambda settings: starts.append(settings))
+        monkeypatch.setattr(
+            launcher, "start_game", lambda settings, settings_file: starts.append(settings))
         app.play()
         assert not starts and app.future is None
         assert "read-only settings" in errors[-1]
 
         monkeypatch.setattr(launcher, "save_settings", original_save)
 
-        def fail_start(settings):
+        def fail_start(settings, settings_file):
             raise launcher.build.BuildError("build is out of date")
 
         monkeypatch.setattr(launcher, "start_game", fail_start)
@@ -795,7 +844,8 @@ def test_headless_play_uses_saved_settings_and_waits(tmp_path, monkeypatch):
         def wait(self):
             return 5
 
-    def start(values, base_env, log_path):
+    def start(values, base_env, log_path, settings_file):
+        assert settings_file == launcher.settings_path(env)
         calls.update(values=values, base_env=base_env, log_path=log_path)
         return Process(), log_path
 
@@ -814,11 +864,37 @@ class SimpleProcess:
         return 0
 
 
+def test_headless_play_restarts_the_game_with_the_menus_settings(tmp_path, monkeypatch):
+    env = {"LOCALAPPDATA": str(tmp_path)}
+    path = launcher.settings_path(env)
+    seen = []
+
+    class Process:
+        def wait(self):
+            if len(seen) < 3:
+                launcher.save_settings(
+                    path, {**launcher.load_settings(path), "language": ["es", "fr"][len(seen) - 1]})
+                return launcher.RESTART_CODE
+            return 0
+
+    def start(values, base_env, log_path, settings_file):
+        seen.append((values["language"], values["config"]))
+        return Process(), log_path
+
+    monkeypatch.setattr(launcher, "start_game", start)
+    assert launcher.play("Release", None, env) == 0
+    assert seen == [("en", "Release"), ("es", "Release"), ("fr", "Release")]
+    # The code is the one the game's menu exits with.
+    header = (ROOT / "src" / "menu" / "menu.h").read_text(encoding="utf-8")
+    assert f"#define BRUTEFORCE_RESTART_CODE {launcher.RESTART_CODE}\n" in header
+
+
 def test_headless_play_without_a_settings_file_uses_defaults(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(
         launcher, "start_game",
-        lambda values, base_env, log_path: (seen.append(values) or SimpleProcess(), log_path),
+        lambda values, base_env, log_path, settings_file: (
+            seen.append(values) or SimpleProcess(), log_path),
     )
     assert launcher.play(None, None, {"LOCALAPPDATA": str(tmp_path)}) == 0
     assert seen == [launcher.DEFAULTS]
@@ -834,12 +910,11 @@ def test_headless_play_reports_start_and_settings_failures(tmp_path, monkeypatch
     assert launcher.play("Release", None, env) == launcher.PLAY_START_FAILED
     assert "No Release executable" in capsys.readouterr().err
 
-    launcher.save_settings(
-        launcher.settings_path(env), {**launcher.DEFAULTS, "resolution": "2.25", "stencil_alias": "1"}
-    )
-    assert launcher.play("Release", None, env) == launcher.PLAY_SETTINGS_INVALID
-    assert "cannot be combined" in capsys.readouterr().err
+    conflict = {**env, "RECOMP_CLIP_NEAR_Z": "0"}
+    assert launcher.play("Release", None, conflict) == launcher.PLAY_SETTINGS_INVALID
+    assert "RECOMP_CLIP_NEAR_Z" in capsys.readouterr().err
 
+    launcher.settings_path(env).parent.mkdir(parents=True, exist_ok=True)
     launcher.settings_path(env).write_text("{", encoding="utf-8")
     assert launcher.play("Release", None, env) == launcher.PLAY_SETTINGS_INVALID
 
@@ -860,6 +935,8 @@ def test_start_writes_output_to_a_requested_log(tmp_path, monkeypatch):
 
 
 def test_recomplauncher_settings_match_the_launcher():
+    # Written by tools/options.py from the one table.
+    assert not launcher.options.update_manifest(check=True)
     manifest = json.loads((ROOT / "recomplauncher.json").read_text(encoding="utf-8"))
     config = manifest["config"][0]
     assert config["format"] == "json"
@@ -944,7 +1021,8 @@ def test_headless_play_logs_to_the_data_folder_by_default(tmp_path, monkeypatch)
     seen = []
     monkeypatch.setattr(
         launcher, "start_game",
-        lambda values, base_env, log_path: (seen.append(log_path) or SimpleProcess(), log_path),
+        lambda values, base_env, log_path, settings_file: (
+            seen.append(log_path) or SimpleProcess(), log_path),
     )
     assert launcher.play(None, None, {"BRUTEFORCE_DATA": str(tmp_path / "data")}) == 0
     assert seen == [(tmp_path / "data").resolve() / "logs" / "bruteforce.log"]
@@ -996,7 +1074,7 @@ def test_mouse_aim_environment():
     # count, slowest first; the default, speed 8, is four times.
     sens = [float(launcher.mouse_sensitivity(v)) for v, _ in launcher.BY_KEY["mouse_speed"].choices]
     assert sens == sorted(sens) and sens[0] == pytest.approx(1 / 3, abs=1e-3) and sens[-1] == 8
-    assert [label for _, label in launcher.BY_KEY["mouse_speed"].choices].index("8 (default)") == 7
+    assert [label for _, label in launcher.BY_KEY["mouse_speed"].choices].index("8") == 7
     # The launcher's mouse variables replace inherited ones, whatever their
     # case; the layer's other tuning variables are left alone.
     inherited = {
@@ -1134,8 +1212,8 @@ def test_controls_tab_moves_keys_and_saves_them(tmp_path, monkeypatch):
             return self.returncode
 
     monkeypatch.setattr(
-        launcher, "start_game",
-        lambda settings: (calls.append(settings.copy()) or Process(), tmp_path / "game.log"),
+        launcher, "start_game", lambda settings, settings_file: (
+            calls.append(settings.copy()) or Process(), tmp_path / "game.log"),
     )
     app = launcher.Launcher(root, tmp_path / "settings.json", launcher.DEFAULTS)
     try:
@@ -1155,7 +1233,7 @@ def test_controls_tab_moves_keys_and_saves_them(tmp_path, monkeypatch):
         # The line under the table says rows are out of view.
         assert "below" in app.scroll_hint["text"]
         tab = app.key_buttons["key_a"].master.master.master.master
-        assert [w["text"] for w in tab.grid_slaves(row=0)] == [launcher.TAB_NOTES["Controls"]]
+        assert [w["text"] for w in tab.grid_slaves(row=0)] == [launcher.TAB_NOTES[launcher.BINDINGS_TAB]]
 
         # W moves from left stick up to A.
         app.assign_keys(controls["a"], ["W", "Space"])
@@ -1170,6 +1248,8 @@ def test_controls_tab_moves_keys_and_saves_them(tmp_path, monkeypatch):
         dialog.press("mouse1")                 # already there
         dialog.press(None)                     # a key the game cannot read
         assert "can't read" in dialog.note["text"]
+        dialog.press("escape")                 # it opens the options menu
+        assert "options menu" in dialog.note["text"]
         for key in ("f1", "f2", "f3"):
             dialog.press(key)
         assert dialog.keys == ["Space", "Mouse Left", "F1", "F2"]
@@ -1186,7 +1266,7 @@ def test_controls_tab_moves_keys_and_saves_them(tmp_path, monkeypatch):
         assert app.key_labels["key_right_thumb"].get() == "Ctrl"
         app.variables["mouse_aim"].set("On")
         app.refresh()
-        assert all(str(app.boxes[k]["state"]) == "readonly" for k in launcher.MOUSE_SETTINGS)
+        assert all(str(app.boxes[k]["state"]) == "readonly" for k in ("mouse_speed", "mouse_invert_y"))
         # The right button joins zoom; the left one is B's now, so fire keeps 3.
         assert app.key_labels["key_right_trigger"].get() == "3"
         assert app.key_labels["key_right_thumb"].get() == "Ctrl, Mouse Right"
@@ -1205,7 +1285,7 @@ def test_controls_tab_moves_keys_and_saves_them(tmp_path, monkeypatch):
         assert app.key_labels["key_right_thumb"].get() == "Ctrl, Mouse Right"
         app.assign_keys(controls["x"], ["C"])
         app.assign_keys(controls["left_thumb"], ["Shift"])
-        app.variables["mouse_aim"].set("Off (default)")
+        app.variables["mouse_aim"].set("Off")
         app.refresh()
         assert app.key_labels["key_right_thumb"].get() == "Ctrl"
         app.variables["mouse_aim"].set("On")
@@ -1225,10 +1305,9 @@ def test_controls_tab_moves_keys_and_saves_them(tmp_path, monkeypatch):
         assert (saved["mouse_aim"], saved["mouse_speed"], saved["mouse_invert_y"]) == ("1", "16", "1")
 
         app.reset_controls()
-        assert app.current_settings() == {**saved, **launcher.BINDING_DEFAULTS,
-                                          "pad_left_stick": "left", "pad_right_stick": "right",
-                                          "mouse_aim": "0", "mouse_speed": "8",
-                                          "mouse_invert_y": "0"}
+        assert app.current_settings() == {**saved, **launcher.BINDING_DEFAULTS}
+        app.defaults()
+        assert app.current_settings() == launcher.DEFAULTS
         assert str(app.boxes["mouse_speed"]["state"]) == "disabled"
     finally:
         app.process = None

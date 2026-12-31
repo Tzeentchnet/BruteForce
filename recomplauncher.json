@@ -30,7 +30,7 @@
       "id": "main",
       "format": "json",
       "file": [{ "path": "{data}/settings.json" }],
-      "new": { "version": "7", "settings/renderer": "\"d3d11\"" }
+      "new": { "version": "8", "settings/renderer": "\"d3d11\"" }
     }
   ],
   "saves": [
@@ -46,30 +46,174 @@
   "exit_codes": {
     "9009": "Python 3.10 or later wasn't found. Install it from python.org, then close and reopen RecompLauncher so it sees the new Python, and set up again.",
     "120": "The game's build is missing or out of date. Press Set Up Again on the game's page.",
-    "121": "These settings can't be used together: scaled resolutions don't work with the depth or stencil aliases. Change one of them and play again.",
+    "121": "The saved settings can't be used. Delete settings.json in the game's data folder and play again; every option then has its default.",
     "122": "Vulkan couldn't start on this PC. The reason is in the game's log (Logs). Choose Direct3D 11 under Renderer and play again; Vulkan needs a Vulkan 1.3 graphics driver."
   },
   "looks": {
     "allowed": false,
     "reason": "Brute Force starts through a script, so the looks can't be added to it yet."
   },
-  "groups": [{ "id": "Experimental", "advanced": true }],
+  "groups": [{ "id": "Advanced", "advanced": true }],
   "settings": [
     {
-      "id": "language", "label": "Language", "group": "Game",
-      "help": "The language of the game's text, menus and speech. English is the default. After a change, the next start takes a moment longer while the game rebuilds its voice cache. The game itself is 4:3, with black bars in a wider window; it has no widescreen setting of its own, and widescreen isn't available yet.",
+      "id": "window", "label": "Window mode", "group": "Video",
+      "help": "Borderless fullscreen fills the screen. F11 or Alt+Enter also switches while you play.",
       "choices": [
-        { "label": "English", "set": { "settings/language": "\"en\"" } },
-        { "label": "Español", "set": { "settings/language": "\"es\"" } },
-        { "label": "Français", "set": { "settings/language": "\"fr\"" } },
-        { "label": "Deutsch", "set": { "settings/language": "\"de\"" } },
-        { "label": "Italiano", "set": { "settings/language": "\"it\"" } }
+        { "label": "Window", "set": { "settings/window": "\"windowed\"" } },
+        { "label": "Borderless fullscreen", "set": { "settings/window": "\"fullscreen\"" } }
       ],
-      "defaults": { "settings/language": "\"en\"" }
+      "defaults": { "settings/window": "\"windowed\"" }
     },
     {
-      "id": "keyboard", "label": "Keyboard & Mouse", "group": "Controls",
-      "help": "The keys for each Xbox control, up to four each; each is named with what it does in the game's default layout. The keyboard and mouse play alongside a controller as player 1. Mouse buttons can be bound here; the mouse wheel can't. Mouse aim is its own setting below; with it on, the left mouse button also fires and the right button zooms.",
+      "id": "window_scale", "label": "Window size", "group": "Video",
+      "help": "The size of the window, in multiples of the console's 640 x 480 picture. It shrinks to fit your desktop, and isn't used in fullscreen.",
+      "choices": [
+        { "label": "1x", "set": { "settings/window_scale": "\"1\"" } },
+        { "label": "2x", "set": { "settings/window_scale": "\"2\"" } },
+        { "label": "3x", "set": { "settings/window_scale": "\"3\"" } }
+      ],
+      "defaults": { "settings/window_scale": "\"2\"" }
+    },
+    {
+      "id": "resolution", "label": "Resolution", "group": "Video",
+      "help": "How finely the game draws. Choose a lower one if the game runs slowly. Above your screen's height, the extra detail smooths jagged edges. Quality, Balanced and Performance follow the window and are made for FSR 1.",
+      "choices": [
+        { "label": "480p (original)", "set": { "settings/resolution": "\"1\"" } },
+        { "label": "720p", "set": { "settings/resolution": "\"1.5\"" } },
+        { "label": "1080p", "set": { "settings/resolution": "\"2.25\"" } },
+        { "label": "1440p", "set": { "settings/resolution": "\"3\"" } },
+        { "label": "4K", "set": { "settings/resolution": "\"4.5\"" } },
+        { "label": "Match the window", "set": { "settings/resolution": "\"native\"" } },
+        { "label": "Quality (67%)", "set": { "settings/resolution": "\"quality\"" } },
+        { "label": "Balanced (59%)", "set": { "settings/resolution": "\"balanced\"" } },
+        { "label": "Performance (50%)", "set": { "settings/resolution": "\"performance\"" } }
+      ],
+      "defaults": { "settings/resolution": "\"4.5\"", "settings/hardware_renderer": "\"1\"" },
+      "when": { "settings/hardware_renderer": "\"1\"" }
+    },
+    {
+      "id": "present_filter", "label": "Upscaling", "group": "Video",
+      "help": "How a picture smaller than the window is enlarged. FSR 1 (AMD) keeps edges sharper than Smooth. Sharp pixels works at 480p or with the CPU renderer. No effect when Resolution is at or above the window's.",
+      "choices": [
+        { "label": "Smooth", "set": { "settings/present_filter": "\"linear\"" } },
+        { "label": "FSR 1", "set": { "settings/present_filter": "\"fsr1\"" } },
+        { "label": "Sharp pixels", "set": { "settings/present_filter": "\"point\"" } }
+      ],
+      "defaults": { "settings/present_filter": "\"linear\"" }
+    },
+    {
+      "id": "fsr_sharpness", "label": "FSR 1 sharpness", "group": "Video",
+      "help": "How much FSR 1 sharpens the picture it enlarges. Used only when Upscaling is FSR 1.",
+      "choices": [
+        { "label": "Lowest", "set": { "settings/fsr_sharpness": "\"2\"" } },
+        { "label": "Low", "set": { "settings/fsr_sharpness": "\"1\"" } },
+        { "label": "Medium", "set": { "settings/fsr_sharpness": "\"0.5\"" } },
+        { "label": "High", "set": { "settings/fsr_sharpness": "\"0.2\"" } },
+        { "label": "Highest", "set": { "settings/fsr_sharpness": "\"0\"" } }
+      ],
+      "defaults": { "settings/fsr_sharpness": "\"0.2\"", "settings/present_filter": "\"linear\"" },
+      "when": { "settings/present_filter": "\"fsr1\"" }
+    },
+    {
+      "id": "texture_filtering", "label": "Texture filtering", "group": "Video",
+      "help": "Mipmaps keep distant surfaces from shimmering. Anisotropic filtering also keeps floors and walls sharp at an angle, for a little more work on your graphics card.",
+      "choices": [
+        { "label": "Off", "set": { "settings/texture_filtering": "\"0\"" } },
+        { "label": "Mipmaps", "set": { "settings/texture_filtering": "\"mips\"" } },
+        { "label": "Mipmaps + 8x anisotropic", "set": { "settings/texture_filtering": "\"aniso\"" } }
+      ],
+      "defaults": { "settings/texture_filtering": "\"mips\"", "settings/hardware_renderer": "\"1\"" },
+      "when": { "settings/hardware_renderer": "\"1\"" }
+    },
+    {
+      "id": "vsync", "label": "VSync", "group": "Video",
+      "help": "Waits for your screen before showing each frame, which prevents tearing. It doesn't raise or unlock the game's frame rate.",
+      "choices": [
+        { "label": "On", "set": { "settings/vsync": "\"1\"" } },
+        { "label": "Off", "set": { "settings/vsync": "\"0\"" } }
+      ],
+      "defaults": { "settings/vsync": "\"1\"" }
+    },
+    {
+      "id": "renderer", "label": "Renderer", "group": "Video",
+      "help": "What draws the game. Direct3D 11 is the safe choice. Vulkan is experimental and needs a Vulkan 1.3 driver; if it can't start, the game says why, and you can choose Direct3D 11 in the launcher.",
+      "choices": [
+        { "label": "Direct3D 11", "set": { "settings/renderer": "\"d3d11\"", "settings/hardware_renderer": "\"1\"" } },
+        { "label": "Vulkan (experimental)", "set": { "settings/renderer": "\"vulkan\"", "settings/hardware_renderer": "\"1\"" } },
+        { "label": "CPU (slow, for reference)", "set": { "settings/renderer": "\"cpu\"", "settings/hardware_renderer": "\"0\"" } }
+      ],
+      "defaults": { "settings/renderer": "\"d3d11\"", "settings/hardware_renderer": "\"1\"" }
+    },
+    {
+      "id": "menu_buttons", "label": "Options menu buttons", "group": "Controls",
+      "help": "The controller buttons that open and close the options menu in the game: hold the first and press the second. The Escape key always works. Steam can keep Back + Start for itself.",
+      "choices": [
+        { "label": "RB + Start", "set": { "settings/menu_buttons": "\"rb_start\"" } },
+        { "label": "Back + Start", "set": { "settings/menu_buttons": "\"back_start\"" } },
+        { "label": "Left + right stick click", "set": { "settings/menu_buttons": "\"l3_r3\"" } }
+      ],
+      "defaults": { "settings/menu_buttons": "\"rb_start\"" }
+    },
+    {
+      "id": "pad_left_stick", "label": "Move with", "group": "Controls",
+      "help": "The stick of your controller that works as the game's left stick: moving and sidestepping.",
+      "choices": [
+        { "label": "Left stick", "set": { "settings/pad_left_stick": "\"left\"" } },
+        { "label": "Right stick", "set": { "settings/pad_left_stick": "\"right\"" } },
+        { "label": "Not used", "set": { "settings/pad_left_stick": "\"none\"" } }
+      ],
+      "defaults": { "settings/pad_left_stick": "\"left\"" }
+    },
+    {
+      "id": "pad_right_stick", "label": "Look with", "group": "Controls",
+      "help": "The stick of your controller that works as the game's right stick: looking and aiming.",
+      "choices": [
+        { "label": "Right stick", "set": { "settings/pad_right_stick": "\"right\"" } },
+        { "label": "Left stick", "set": { "settings/pad_right_stick": "\"left\"" } },
+        { "label": "Not used", "set": { "settings/pad_right_stick": "\"none\"" } }
+      ],
+      "defaults": { "settings/pad_right_stick": "\"right\"" }
+    },
+    {
+      "id": "mouse_aim", "label": "Mouse aim", "group": "Controls",
+      "help": "Move the mouse to look and aim. The left button also fires and the right button zooms, unless you use those buttons or controls for something else. F9 releases the pointer.",
+      "choices": [
+        { "label": "Off", "set": { "settings/mouse_aim": "\"0\"" } },
+        { "label": "On", "set": { "settings/mouse_aim": "\"1\"" } }
+      ],
+      "defaults": { "settings/mouse_aim": "\"0\"" }
+    },
+    {
+      "id": "mouse_speed", "label": "Mouse speed", "group": "Controls",
+      "help": "How far the view turns for the same mouse movement. 1 is the slowest, 10 the fastest. Turn on Mouse aim to use this.",
+      "choices": [
+        { "label": "1", "set": { "settings/mouse_speed": "\"96\"" } },
+        { "label": "2", "set": { "settings/mouse_speed": "\"64\"" } },
+        { "label": "3", "set": { "settings/mouse_speed": "\"48\"" } },
+        { "label": "4", "set": { "settings/mouse_speed": "\"32\"" } },
+        { "label": "5", "set": { "settings/mouse_speed": "\"24\"" } },
+        { "label": "6", "set": { "settings/mouse_speed": "\"16\"" } },
+        { "label": "7", "set": { "settings/mouse_speed": "\"12\"" } },
+        { "label": "8", "set": { "settings/mouse_speed": "\"8\"" } },
+        { "label": "9", "set": { "settings/mouse_speed": "\"6\"" } },
+        { "label": "10", "set": { "settings/mouse_speed": "\"4\"" } }
+      ],
+      "defaults": { "settings/mouse_speed": "\"8\"", "settings/mouse_aim": "\"0\"" },
+      "when": { "settings/mouse_aim": "\"1\"" }
+    },
+    {
+      "id": "mouse_invert_y", "label": "Invert mouse up/down", "group": "Controls",
+      "help": "Moving the mouse forward looks down instead of up. Turn on Mouse aim to use this.",
+      "choices": [
+        { "label": "Off", "set": { "settings/mouse_invert_y": "\"0\"" } },
+        { "label": "On", "set": { "settings/mouse_invert_y": "\"1\"" } }
+      ],
+      "defaults": { "settings/mouse_invert_y": "\"0\"", "settings/mouse_aim": "\"0\"" },
+      "when": { "settings/mouse_aim": "\"1\"" }
+    },
+    {
+      "id": "keyboard", "label": "Keyboard and mouse", "group": "Keys & buttons",
+      "help": "The keys for each Xbox control, up to four each, named with what the control does in the game. Mouse buttons work too; the mouse wheel doesn't. Escape opens the options menu in the game.",
       "bindings": {
         "separator": "|", "max": 4,
         "actions": [
@@ -127,8 +271,8 @@
       }
     },
     {
-      "id": "controller", "label": "Controller", "group": "Controls",
-      "help": "Which button of your controller presses each Xbox button. Black and White are the shoulder buttons. Press a controller button for each one.",
+      "id": "controller", "label": "Controller", "group": "Keys & buttons",
+      "help": "The button of your controller that presses each Xbox button. Black and White are the shoulder buttons.",
       "bindings": {
         "separator": "|", "max": 1,
         "actions": [
@@ -170,143 +314,39 @@
       }
     },
     {
-      "id": "pad_left_stick", "label": "Controller: game's left stick", "group": "Controls",
-      "help": "Which of your controller's sticks moves the game's left stick.",
+      "id": "language", "label": "Language", "group": "Game",
+      "help": "The language of the game's text, menus and speech. The first start after a change takes a moment longer.",
       "choices": [
-        { "label": "Left stick", "set": { "settings/pad_left_stick": "\"left\"" } },
-        { "label": "Right stick", "set": { "settings/pad_left_stick": "\"right\"" } },
-        { "label": "Not used", "set": { "settings/pad_left_stick": "\"none\"" } }
+        { "label": "English", "set": { "settings/language": "\"en\"" } },
+        { "label": "Español", "set": { "settings/language": "\"es\"" } },
+        { "label": "Français", "set": { "settings/language": "\"fr\"" } },
+        { "label": "Deutsch", "set": { "settings/language": "\"de\"" } },
+        { "label": "Italiano", "set": { "settings/language": "\"it\"" } }
       ],
-      "defaults": { "settings/pad_left_stick": "\"left\"" }
+      "defaults": { "settings/language": "\"en\"" }
     },
     {
-      "id": "pad_right_stick", "label": "Controller: game's right stick", "group": "Controls",
-      "help": "Which of your controller's sticks moves the game's right stick.",
+      "id": "audio", "label": "Sound", "group": "Game",
+      "help": "Music, speech, effects and cutscene sound.",
       "choices": [
-        { "label": "Right stick", "set": { "settings/pad_right_stick": "\"right\"" } },
-        { "label": "Left stick", "set": { "settings/pad_right_stick": "\"left\"" } },
-        { "label": "Not used", "set": { "settings/pad_right_stick": "\"none\"" } }
+        { "label": "On", "set": { "settings/audio": "\"1\"" } },
+        { "label": "Off", "set": { "settings/audio": "\"0\"" } }
       ],
-      "defaults": { "settings/pad_right_stick": "\"right\"" }
+      "defaults": { "settings/audio": "\"1\"" }
     },
     {
-      "id": "mouse_aim", "label": "Mouse aim", "group": "Controls",
-      "help": "Moving the mouse turns the camera and aims, by as much as the mouse moves. While the game is in front the pointer is hidden and kept in its window; F9 releases it and captures it again. The left mouse button also fires (right trigger) and the right button zooms (right stick click), unless you change those controls' keys in Keyboard & Mouse or give the buttons to another control there.",
+      "id": "audio_dsp", "label": "Sound processor", "group": "Game",
+      "help": "Simple mixes the sound directly. Accurate runs the Xbox's own sound programs and is experimental. Turn on Sound to use this.",
       "choices": [
-        { "label": "Off", "set": { "settings/mouse_aim": "\"0\"" } },
-        { "label": "On", "set": { "settings/mouse_aim": "\"1\"" } }
+        { "label": "Simple", "set": { "settings/audio_dsp": "\"fold\"" } },
+        { "label": "Accurate (experimental)", "set": { "settings/audio_dsp": "\"xemu\"" } }
       ],
-      "defaults": { "settings/mouse_aim": "\"0\"" }
+      "defaults": { "settings/audio_dsp": "\"fold\"", "settings/audio": "\"1\"" },
+      "when": { "settings/audio": "\"1\"" }
     },
     {
-      "id": "mouse_speed", "label": "Mouse aim speed", "group": "Controls",
-      "help": "How far the camera turns for a given mouse movement. 1 is the slowest, 10 the fastest; 8 is the default.",
-      "choices": [
-        { "label": "1", "set": { "settings/mouse_speed": "\"96\"" } },
-        { "label": "2", "set": { "settings/mouse_speed": "\"64\"" } },
-        { "label": "3", "set": { "settings/mouse_speed": "\"48\"" } },
-        { "label": "4", "set": { "settings/mouse_speed": "\"32\"" } },
-        { "label": "5", "set": { "settings/mouse_speed": "\"24\"" } },
-        { "label": "6", "set": { "settings/mouse_speed": "\"16\"" } },
-        { "label": "7", "set": { "settings/mouse_speed": "\"12\"" } },
-        { "label": "8", "set": { "settings/mouse_speed": "\"8\"" } },
-        { "label": "9", "set": { "settings/mouse_speed": "\"6\"" } },
-        { "label": "10", "set": { "settings/mouse_speed": "\"4\"" } }
-      ],
-      "defaults": { "settings/mouse_speed": "\"8\"", "settings/mouse_aim": "\"0\"" },
-      "when": { "settings/mouse_aim": "\"1\"" }
-    },
-    {
-      "id": "mouse_invert_y", "label": "Invert mouse Y", "group": "Controls",
-      "help": "Moving the mouse forward looks down instead of up.",
-      "choices": [
-        { "label": "Off", "set": { "settings/mouse_invert_y": "\"0\"" } },
-        { "label": "On", "set": { "settings/mouse_invert_y": "\"1\"" } }
-      ],
-      "defaults": { "settings/mouse_invert_y": "\"0\"", "settings/mouse_aim": "\"0\"" },
-      "when": { "settings/mouse_aim": "\"1\"" }
-    },
-    {
-      "id": "window", "label": "Window", "group": "Display",
-      "help": "Alt+Enter or F11 also switches while you play.",
-      "choices": [
-        { "label": "Windowed", "set": { "settings/window": "\"windowed\"" } },
-        { "label": "Borderless fullscreen", "set": { "settings/window": "\"fullscreen\"" } }
-      ],
-      "defaults": { "settings/window": "\"windowed\"" }
-    },
-    {
-      "id": "window_scale", "label": "Window size", "group": "Display",
-      "help": "The window's starting size. It shrinks to fit your screen and doesn't change the resolution the game draws at.",
-      "choices": [
-        { "label": "1x", "set": { "settings/window_scale": "\"1\"" } },
-        { "label": "2x", "set": { "settings/window_scale": "\"2\"" } },
-        { "label": "3x", "set": { "settings/window_scale": "\"3\"" } }
-      ],
-      "defaults": { "settings/window_scale": "\"2\"" }
-    },
-    {
-      "id": "present_filter", "label": "Upscaling", "group": "Display",
-      "help": "How the picture is enlarged when it's smaller than the window: at 480p, with the CPU renderer, or when Resolution is below your window's. Smooth is the default. Sharp pixels keeps hard pixel edges at 480p and with the CPU renderer. FSR 1 (AMD FidelityFX Super Resolution) enlarges along edges and sharpens; it only helps when the game draws below your display's resolution, so it does nothing at the 4K default on a smaller display. Quality, Balanced and Performance under Resolution are made for it. The picture stays 4:3, with black bars in a wider window; widescreen isn't available yet.",
-      "choices": [
-        { "label": "Smooth", "set": { "settings/present_filter": "\"linear\"" } },
-        { "label": "Sharp pixels", "set": { "settings/present_filter": "\"point\"" } },
-        { "label": "FSR 1", "set": { "settings/present_filter": "\"fsr1\"" } }
-      ],
-      "defaults": { "settings/present_filter": "\"linear\"" }
-    },
-    {
-      "id": "fsr_sharpness", "label": "FSR 1 sharpening", "group": "Display",
-      "help": "How much FSR 1 sharpens the enlarged picture: 0 is the sharpest, 2 the softest.",
-      "choices": [
-        { "label": "0 (sharpest)", "set": { "settings/fsr_sharpness": "\"0\"" } },
-        { "label": "0.2", "set": { "settings/fsr_sharpness": "\"0.2\"" } },
-        { "label": "0.5", "set": { "settings/fsr_sharpness": "\"0.5\"" } },
-        { "label": "1", "set": { "settings/fsr_sharpness": "\"1\"" } },
-        { "label": "2 (softest)", "set": { "settings/fsr_sharpness": "\"2\"" } }
-      ],
-      "defaults": { "settings/fsr_sharpness": "\"0.2\"" },
-      "when": { "settings/present_filter": "\"fsr1\"" }
-    },
-    {
-      "id": "vsync", "label": "VSync", "group": "Display",
-      "help": "Waits for your screen when showing each frame. It doesn't unlock the game's frame rate.",
-      "choices": [
-        { "label": "On", "set": { "settings/vsync": "\"1\"" } },
-        { "label": "Off", "set": { "settings/vsync": "\"0\"" } }
-      ],
-      "defaults": { "settings/vsync": "\"1\"" }
-    },
-    {
-      "id": "renderer", "label": "Renderer", "group": "Graphics",
-      "help": "Direct3D 11 uses your graphics card. Vulkan also does, and is experimental: it needs a Vulkan 1.3 graphics driver, and if it can't start, the game stops and says why. CPU is the slower reference renderer.",
-      "choices": [
-        { "label": "Direct3D 11", "set": { "settings/renderer": "\"d3d11\"", "settings/hardware_renderer": "\"1\"" } },
-        { "label": "Vulkan (experimental)", "set": { "settings/renderer": "\"vulkan\"", "settings/hardware_renderer": "\"1\"" } },
-        { "label": "CPU", "set": { "settings/renderer": "\"cpu\"", "settings/hardware_renderer": "\"0\"" } }
-      ],
-      "defaults": { "settings/renderer": "\"d3d11\"", "settings/hardware_renderer": "\"1\"" }
-    },
-    {
-      "id": "resolution", "label": "Resolution", "group": "Graphics",
-      "help": "What the game draws at, in 4:3. 480p is the console's own; Native matches your window. Quality, Balanced and Performance follow your window too, but draw fewer pixels (67%, 59% and 50% of its height, never below 480p) and enlarge the picture with the Upscaling choice; they're made for FSR 1. Higher settings make the picture sharper, not wider. 4K is the default; choose a lower setting if the game runs slowly on your graphics card. A setting taller than your window is averaged down to fit, which smooths jagged edges (supersampling), at a higher cost to your graphics card.",
-      "choices": [
-        { "label": "480p", "set": { "settings/resolution": "\"1\"" } },
-        { "label": "720p", "set": { "settings/resolution": "\"1.5\"" } },
-        { "label": "1080p", "set": { "settings/resolution": "\"2.25\"" } },
-        { "label": "1440p", "set": { "settings/resolution": "\"3\"" } },
-        { "label": "4K", "set": { "settings/resolution": "\"4.5\"" } },
-        { "label": "Native", "set": { "settings/resolution": "\"native\"" } },
-        { "label": "Quality", "set": { "settings/resolution": "\"quality\"" } },
-        { "label": "Balanced", "set": { "settings/resolution": "\"balanced\"" } },
-        { "label": "Performance", "set": { "settings/resolution": "\"performance\"" } }
-      ],
-      "defaults": { "settings/resolution": "\"4.5\"", "settings/hardware_renderer": "\"1\"" },
-      "when": { "settings/hardware_renderer": "\"1\"" }
-    },
-    {
-      "id": "shader_cache", "label": "Shader cache", "group": "Graphics",
-      "help": "Keeps compiled shaders between sessions, so scenes you've seen don't pause to compile them again. Direct3D 11 only: Vulkan's shaders are compiled when the game is built.",
+      "id": "shader_cache", "label": "Shader cache", "group": "Advanced",
+      "help": "Keeps compiled shaders between sessions, so scenes you've already seen don't pause to compile them again. Direct3D 11 only.",
       "choices": [
         { "label": "On", "set": { "settings/shader_cache": "\"1\"" } },
         { "label": "Off", "set": { "settings/shader_cache": "\"0\"" } }
@@ -315,39 +355,47 @@
       "when": { "settings/renderer": "\"d3d11\"" }
     },
     {
-      "id": "texture_filtering", "label": "Mipmaps and anisotropic filtering", "group": "Graphics",
-      "help": "Uses the smaller texture versions the game supplies for most world textures, so distant surfaces shimmer less; anisotropic filtering also keeps them sharp at an angle. Mipmaps are on by default. Not yet checked against the console.",
+      "id": "program_near_zero", "label": "Near-plane clipping", "group": "Advanced",
+      "help": "What is drawn at the very front of the view. HUD-safe keeps the HUD and removes a flickering glow. The other two are for comparison.",
       "choices": [
-        { "label": "Mipmaps", "set": { "settings/texture_filtering": "\"mips\"" } },
-        { "label": "Mipmaps + 8x anisotropic", "set": { "settings/texture_filtering": "\"aniso\"" } },
-        { "label": "Off", "set": { "settings/texture_filtering": "\"0\"" } }
+        { "label": "HUD-safe", "set": { "settings/program_near_zero": "\"hud\"" } },
+        { "label": "Screen-zero", "set": { "settings/program_near_zero": "\"1\"" } },
+        { "label": "Legacy", "set": { "settings/program_near_zero": "\"0\"" } }
       ],
-      "defaults": { "settings/texture_filtering": "\"mips\"", "settings/hardware_renderer": "\"1\"" },
-      "when": { "settings/hardware_renderer": "\"1\"" }
+      "defaults": { "settings/program_near_zero": "\"hud\"" }
     },
     {
-      "id": "gpu_vsh", "label": "Vertex programs", "group": "Graphics", "advanced": true,
-      "help": "Runs them on your graphics card. CPU is for comparison.",
+      "id": "window_clip", "label": "Window clipping", "group": "Advanced",
+      "help": "Applies the clipping rectangles the game sets. Experimental: tested on little of the game.",
       "choices": [
-        { "label": "GPU", "set": { "settings/gpu_vsh": "\"1\"" } },
+        { "label": "Off", "set": { "settings/window_clip": "\"0\"" } },
+        { "label": "On", "set": { "settings/window_clip": "\"1\"" } }
+      ],
+      "defaults": { "settings/window_clip": "\"0\"" }
+    },
+    {
+      "id": "gpu_vsh", "label": "Vertex programs", "group": "Advanced",
+      "help": "Where the game's vertex programs run. CPU is slower, for comparison.",
+      "choices": [
+        { "label": "Graphics card", "set": { "settings/gpu_vsh": "\"1\"" } },
         { "label": "CPU", "set": { "settings/gpu_vsh": "\"0\"" } }
       ],
       "defaults": { "settings/gpu_vsh": "\"1\"", "settings/hardware_renderer": "\"1\"" },
       "when": { "settings/hardware_renderer": "\"1\"" }
     },
     {
-      "id": "gpu_textures", "label": "Texture decoding", "group": "Graphics", "advanced": true,
-      "help": "Decodes textures on your graphics card. CPU is for comparison. Direct3D 11 only: Vulkan decodes textures on the CPU.",
+      "id": "gpu_textures", "label": "Texture decoding", "group": "Advanced",
+      "help": "Where the game's textures are decoded. CPU is slower, for comparison. Direct3D 11 only.",
       "choices": [
-        { "label": "GPU", "set": { "settings/gpu_textures": "\"1\"" } },
+        { "label": "Graphics card", "set": { "settings/gpu_textures": "\"1\"" } },
         { "label": "CPU", "set": { "settings/gpu_textures": "\"0\"" } }
       ],
       "defaults": { "settings/gpu_textures": "\"1\"", "settings/renderer": "\"d3d11\"" },
       "when": { "settings/renderer": "\"d3d11\"" }
     },
     {
-      "id": "visibility", "label": "Visibility reports", "group": "Graphics", "advanced": true,
-      "help": "Asynchronous keeps the game from waiting on your graphics card. Synchronous is slower and is for comparison.",
+      "id": "visibility", "label": "Visibility reports", "group": "Advanced",
+      "help": "How the game learns what was hidden from view. Synchronous makes it wait for your graphics card each time: slower, for comparison.",
       "choices": [
         { "label": "Asynchronous", "set": { "settings/visibility": "\"async\"" } },
         { "label": "Synchronous", "set": { "settings/visibility": "\"sync\"" } }
@@ -356,47 +404,18 @@
       "when": { "settings/hardware_renderer": "\"1\"" }
     },
     {
-      "id": "audio", "label": "Game audio", "group": "Audio",
-      "help": "Music, dialogue, effects and cutscene sound.",
+      "id": "direct_present", "label": "Shared GPU presentation", "group": "Advanced",
+      "help": "Shows the finished picture without copying it through the computer's memory. Always on above 480p. Direct3D 11 only.",
       "choices": [
-        { "label": "On", "set": { "settings/audio": "\"1\"" } },
-        { "label": "Off", "set": { "settings/audio": "\"0\"" } }
+        { "label": "Off", "set": { "settings/direct_present": "\"0\"" } },
+        { "label": "On", "set": { "settings/direct_present": "\"1\"" } }
       ],
-      "defaults": { "settings/audio": "\"1\"" }
+      "defaults": { "settings/direct_present": "\"0\"", "settings/renderer": "\"d3d11\"", "settings/resolution": "\"4.5\"" },
+      "when": { "settings/renderer": "\"d3d11\"", "settings/resolution": "\"1\"" }
     },
     {
-      "id": "audio_dsp", "label": "Sound processor", "group": "Audio",
-      "help": "Simple is the recommended wide-stereo sound. Accurate runs the Xbox's own sound programs and is experimental.",
-      "choices": [
-        { "label": "Simple", "set": { "settings/audio_dsp": "\"fold\"" } },
-        { "label": "Accurate", "set": { "settings/audio_dsp": "\"xemu\"" } }
-      ],
-      "defaults": { "settings/audio_dsp": "\"fold\"", "settings/audio": "\"1\"" },
-      "when": { "settings/audio": "\"1\"" }
-    },
-    {
-      "id": "program_near_zero", "label": "Near-plane clipping", "group": "Experimental",
-      "help": "HUD-safe keeps the HUD visible without extra glow. The others are for comparison.",
-      "choices": [
-        { "label": "HUD-safe", "set": { "settings/program_near_zero": "\"hud\"" } },
-        { "label": "Legacy", "set": { "settings/program_near_zero": "\"inherit\"" } },
-        { "label": "Legacy (forced)", "set": { "settings/program_near_zero": "\"0\"" } },
-        { "label": "Screen-zero", "set": { "settings/program_near_zero": "\"1\"" } }
-      ],
-      "defaults": { "settings/program_near_zero": "\"hud\"" }
-    },
-    {
-      "id": "window_clip", "label": "Window clipping", "group": "Experimental",
-      "help": "Applies the game's own clipping rectangle. Tested on little of the game.",
-      "choices": [
-        { "label": "Off", "set": { "settings/window_clip": "\"0\"" } },
-        { "label": "On", "set": { "settings/window_clip": "\"1\"" } }
-      ],
-      "defaults": { "settings/window_clip": "\"0\"" }
-    },
-    {
-      "id": "depth_texture", "label": "Depth texture aliases", "group": "Experimental",
-      "help": "Only at 480p. Allows supported depth aliases. Direct3D 11 only.",
+      "id": "depth_texture", "label": "Depth texture aliases", "group": "Advanced",
+      "help": "Lets the game read supported depth buffers as textures. Experimental. Works only at 480p. Direct3D 11 only.",
       "choices": [
         { "label": "Off", "set": { "settings/depth_texture": "\"0\"" } },
         { "label": "On", "set": { "settings/depth_texture": "\"1\"" } }
@@ -405,24 +424,14 @@
       "when": { "settings/renderer": "\"d3d11\"", "settings/resolution": "\"1\"" }
     },
     {
-      "id": "stencil_alias", "label": "Depth/stencil aliases", "group": "Experimental",
-      "help": "Only at 480p. May darken glow; not checked against the console. Direct3D 11 only.",
+      "id": "stencil_alias", "label": "Depth/stencil aliases", "group": "Advanced",
+      "help": "Lets the game read depth and stencil together as a texture, and turns on depth texture aliases. Experimental: it may darken glow. Works only at 480p. Direct3D 11 only.",
       "choices": [
         { "label": "Off", "set": { "settings/stencil_alias": "\"0\"" } },
         { "label": "On", "set": { "settings/stencil_alias": "\"1\"" } }
       ],
       "defaults": { "settings/stencil_alias": "\"0\"", "settings/renderer": "\"d3d11\"", "settings/resolution": "\"4.5\"" },
       "when": { "settings/renderer": "\"d3d11\"", "settings/resolution": "\"1\"" }
-    },
-    {
-      "id": "direct_present", "label": "Shared GPU presentation", "group": "Experimental",
-      "help": "Shows a GPU copy of the frame when it can. Always on above 480p. Direct3D 11 only: Vulkan presents its own frames.",
-      "choices": [
-        { "label": "Off", "set": { "settings/direct_present": "\"0\"" } },
-        { "label": "On", "set": { "settings/direct_present": "\"1\"" } }
-      ],
-      "defaults": { "settings/direct_present": "\"0\"", "settings/renderer": "\"d3d11\"" },
-      "when": { "settings/renderer": "\"d3d11\"" }
     }
   ],
   "actions": [

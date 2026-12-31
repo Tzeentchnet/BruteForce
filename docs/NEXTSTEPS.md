@@ -4,21 +4,23 @@ The rendering architecture is in [RENDERING.md](RENDERING.md),
 the performance plan is in [PERFPLAN.md](PERFPLAN.md), measured
 results are in [FINDINGS.md](FINDINGS.md), and framework work is
 tracked in [UPSTREAM.md](UPSTREAM.md). The current framework pin is xboxrecomp
-v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 57 local patches
+v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 60 local patches
 and two selected upstream pull requests: open PR #405 (keyboard rebinding)
 and open PR #406 (mouse-layer fixes, aim-only mode and smoothing, three
 commits). Its reconstructed tree is
-`c38022a4422f733c54aa4170f873bf18416a4a95`: the rebase's tree
+`74c3765a37f194cb7815f3c747c68f39fc5d1ac5`: the rebase's tree
 `9575e4dbf5a410d0553bb2a40f35268203062118` plus patches 0053 (CPU clear
 rectangle), 0054 (EEPROM defaults comment), 0055 (controller remapping),
 0056-0058 (mouse aim), 0059 (the presenter's FSR 1), 0060 (a
 DPI-aware framebuffer window), 0061 (null handles in a wait-any), 0062
 (repeated refreshes keep the shared frame), 0063 (the host error behind a
 failed file read or write), 0064 (a counter that moves when an allocation
-changes) and 0065 (the staged walk reports its position before every command),
-with presenter-capture fixture stubs added to 0052 and 0057. 0059-0065 change
+changes), 0065 (the staged walk reports its position before every command) and
+0066 (a window overlay, with options that change while the game runs),
+with presenter-capture fixture stubs added to 0052 and 0057. 0059-0066 change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0065 was
+regeneration. The tree before 0066 was
+`c38022a4422f733c54aa4170f873bf18416a4a95`, before 0065
 `f0bde6502d82b0725af58e706743e0075c4ccb8e`, before 0064
 `01be0658a16d5f33d2bb93b05fb32dfdf1c82830`, before 0063
 `483fedfc61221c770368126eb9f362ddc4ebfc0c`, before 0062
@@ -507,7 +509,9 @@ matched or A/B/A campaign, and the 3440x1440 display cannot validate native
    non-timeout mutex ownership errors stop execution. Colour
    contents migrate, but changed-size depth/stencil contents do not; guest
    reinitialization after resize is not yet verified. A VRAM budget and device
-   recovery remain open in D; fixed launcher preset changes require a restart.
+   recovery remain open in D. Since 2026-12-31 the options menu changes the
+   resolution while the game runs, through the same transaction; only changes
+   to or from 480p need a restart.
 8. **Synthetic hardware and one retail bring-up implemented; matched gameplay pending.** Synthetic WARP and hardware fixtures: scale 1 matches the
    current output exactly; scale 2 downsampled matches scale 1 within a
    stated tolerance on a fixture with draws, partial clears, window clips
@@ -1059,6 +1063,22 @@ These are synthetic results, not a title comparison.
   start through a native executable so the launcher's ReShade looks can be
   enabled. The executable started directly still uses the framework's save
   defaults rather than the [data folder](USER_GUIDE.md#data-folder).
+- **Options menu in the game (branch `uirefactor`).** Implemented and
+  synthetic-tested on 2026-12-31
+  ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)). Open:
+  - use it in the game: open and close it with the keyboard and with a real
+    controller, change the resolution, upscaling and VSync in play on both
+    hardware renderers, restart from the menu under each launcher, and check
+    that the picture and the controls are right afterwards;
+  - look at it on a real handheld, and try touch;
+  - decide on the controller combination. RB is the game's White button, so
+    holding RB first may use a special ability. Back + Start and both stick
+    clicks are offered instead;
+  - decide whether opening the menu should pause the game. Holding flips would
+    break the synchronization rules; pressing the game's own Start for the
+    player is possible, but not every screen has a pause menu;
+  - decide whether the launcher window should stay a full editor of the options
+    now that the game and RecompLauncher both have them.
 - Mouse aim (off by default) turns by the mouse's movement through patch
   0058's direct look and the title hook `sub_0011E570_enter`. It is
   implemented, retail-checked with injected movement and shipped in `v0.1.5`

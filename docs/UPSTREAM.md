@@ -45,7 +45,7 @@ A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
 and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patches
-0062 to 0065 have since changed the tree; see NEXTSTEPS.)
+0062 to 0066 have since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -3904,6 +3904,55 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     the fixture on Linux. Request explicit user approval before any issue, pull
     request or comment.
     *Status:* local framework patch; synthetic validation passes. Not filed.
+
+71. **Let a title draw a menu over its picture and change options while it runs.**
+    *Problem:* a title that wants an options menu in its own window has no way
+    to add one. The window thread owns the window, the messages and the swap
+    chain, and offers no hook for any of them. The presenter, the window, the
+    controller mapping and the mouse layer read their `RECOMP_*` options once
+    at the start. Nothing can keep the game from acting on the presses that
+    are meant for the menu.
+    *Evidence:* found by reading v0.19.0 while adding Brute Force's options menu
+    ([RENDERING](RENDERING.md#options-menu-and-live-changes)). It is a missing
+    feature, not a defect.
+    *Change:* [0066-window-overlay.patch](../patches/xboxrecomp/0066-window-overlay.patch),
+    generic. A title without an overlay behaves as before; there is no new
+    environment variable.
+    - `present_provider.h`: `xbox_FramebufferWindowSetOverlay()` registers two
+      callbacks on the window thread. `message` sees each window message first
+      and says whether it took it. `frame` gives a premultiplied BGRA picture of
+      the client area with a revision, or nothing. The D3D11 presenter and GDI
+      blend it last, at the window's resolution. A presentation provider can do
+      the same with the helpers in that header.
+    - `video_player.h`: fullscreen and window scale can be read and changed.
+      `gpu_present_set_options()` changes VSync, the filter and FSR 1 sharpness.
+    - `xinput_xbox.h`: `xbox_InputSetSuspended()` shows the game connected
+      controllers at rest. `xbox_InputHostPads()` gives the menu all controllers
+      as one. `xbox_InputReserveChord()` hides the button that opens the menu
+      while another is held. `xbox_InputPadRemapReload()` reads the controller
+      mapping again, and `mkb_set_enabled()` and `mkb_set_suspended()` control
+      the mouse layer.
+    *Tests:* the new `tests/window_overlay` fixture (Windows, three programs with
+    hidden windows): message order, blended pixels with GDI and D3D11, option
+    changes while presenting, and input suspension, the merged controllers, the
+    hidden button and the mapping reload. The project's `bruteforce_menu_test`
+    and Vulkan fixture use the same interface.
+    *Limits:* Windows only. The SDL presenter does not draw an overlay, and the
+    POSIX side has not been compiled with this patch.
+    *Overlap:* checked 2026-12-31 in the titles of the newest 500 pull requests
+    (through #521). None adds a menu or an overlay. Open #514 repaints the window
+    only when the picture changed, in the same `fb_present.c`; an overlay's
+    revision would have to count as a change. Open #440 changes the bumpers'
+    mapping in the same `xinput_device.c`. The patch builds on the selected #405
+    and #406. The provider seam it extends is local (0048), and the open
+    discussion #312 asks which host hooks belong upstream.
+    *Before filing:* ask in #312 whether the overlay belongs upstream. Split it:
+    the overlay, the window and presenter options, and the input part. The
+    last depends on 0055 and #405/#406, the first on 0048. Add the SDL side and
+    build on Linux. Request explicit user approval before any issue, pull
+    request or comment.
+    *Status:* local framework patch; synthetic validation passes. Not yet run in
+    the game. Not filed.
 
 ### Open upstream work to select or coordinate with
 

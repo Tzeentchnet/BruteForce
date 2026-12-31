@@ -1139,6 +1139,79 @@ static int shows_color(uint32_t expected)
  * several times. The renderer's picture stays until a newer frame, or until a
  * present that requires the CPU pixels, and its upscale is not made again.
  */
+static uint32_t s_overlay_pixels[400 * 280];
+static RecompOverlayImage s_overlay;
+
+static int overlay_message(void *context, void *window, unsigned message,
+                           uintptr_t wparam, intptr_t lparam)
+{
+    (void)context; (void)window; (void)message; (void)wparam; (void)lparam;
+    return 0;
+}
+
+static int overlay_frame(void *context, void *window, uint32_t width,
+                         uint32_t height, RecompOverlayImage *image)
+{
+    (void)context; (void)window; (void)width; (void)height;
+    *image = s_overlay;
+    return image->pixels != NULL;
+}
+
+/* The composed pixel at a quarter of the width, on the window's middle row. */
+static int left_shows(uint32_t expected)
+{
+    const uint32_t *pixels;
+    uint32_t width, height, pixel;
+    int shift;
+    CHECK(bruteforce_vulkan_present_test_output(&pixels, &width, &height),
+          "read the overlaid Vulkan output");
+    pixel = pixels[(size_t)(height / 2) * width + width / 4];
+    for (shift = 0; shift < 24; shift += 8)
+        if (abs((int)(pixel >> shift & 0xFF) - (int)(expected >> shift & 0xFF)) > 2) {
+            fprintf(stderr, "overlaid output 0x%08X, expected 0x%08X\n", pixel, expected);
+            return 0;
+        }
+    return 1;
+}
+
+/* A window overlay: half red over the picture's left half, then opaque green
+ * once its revision changes, then away again. */
+static int check_overlay(HWND window, const uint32_t *cpu, uint32_t side, uint64_t frame_id,
+                         uint32_t color, uint32_t width, uint32_t height)
+{
+    uint32_t mixed = ((color >> 1) & 0x007F7F7F) + 0x00800000;
+    uint64_t repeated, passes, passes_before;
+    uint32_t i;
+
+    bruteforce_vulkan_present_test_repeats(&repeated, &passes_before);
+    for (i = 0; i < width * height; ++i)
+        s_overlay_pixels[i] = i % width < width / 2 ? 0x80800000 : 0;
+    s_overlay.pixels = s_overlay_pixels;
+    s_overlay.width = width;
+    s_overlay.height = height;
+    s_overlay.revision++;
+    recomp_window_overlay_update(window, width, height);
+    for (i = 0; i < 2; ++i)
+        CHECK(recomp_present_provider_present(cpu, side, side, 1, frame_id) >= 0 &&
+              left_shows(mixed) && shows_color(color), "blend the overlay over the frame");
+    for (i = 0; i < width * height; ++i)
+        s_overlay_pixels[i] = 0xFF00FF00;
+    recomp_window_overlay_update(window, width, height);
+    CHECK(recomp_present_provider_present(cpu, side, side, 1, frame_id) >= 0 &&
+          left_shows(mixed), "pixels are read again only with a new revision");
+    s_overlay.revision++;
+    recomp_window_overlay_update(window, width, height);
+    CHECK(recomp_present_provider_present(cpu, side, side, 1, frame_id) >= 0 &&
+          left_shows(0xFF00FF00) && shows_color(0xFF00FF00), "show the new overlay");
+    s_overlay.pixels = NULL;
+    recomp_window_overlay_update(window, width, height);
+    CHECK(recomp_present_provider_present(cpu, side, side, 1, frame_id) >= 0 &&
+          left_shows(color) && shows_color(color), "the frame returns without the overlay");
+    bruteforce_vulkan_present_test_repeats(&repeated, &passes);
+    CHECK(passes == passes_before, "an overlay does not upscale the frame again");
+    return 1;
+}
+
 static int run_repeated_present_test(void)
 {
     enum { SIDE = 4 };
@@ -1150,7 +1223,14 @@ static int run_repeated_present_test(void)
     Nv2aSurface surface;
     Nv2aRenderState state = default_state();
     uint32_t cpu[SIDE * SIDE];
-    uint64_t frame_id, repeated, passes;
+    static const char *const options[3] = {
+        "RECOMP_PRESENT_VSYNC", "RECOMP_PRESENT_FILTER", "RECOMP_GPU_UPSCALE"
+    };
+    char *saved[3];
+    uint64_t frame_id, repeated, passes, swapchains, swapchains_after;
+    const RecompWindowOverlay overlay = {
+        RECOMP_WINDOW_OVERLAY_VERSION, sizeof overlay, NULL, overlay_message, overlay_frame
+    };
     BruteforceVulkanPresentSource *held[2];
     unsigned i;
 
@@ -1158,6 +1238,8 @@ static int run_repeated_present_test(void)
     window_class.lpfnWndProc = vulkan_present_window_proc;
     window_class.hInstance = GetModuleHandleA(NULL);
     window_class.lpszClassName = class_name;
+    /* No window thread runs here, so the overlay can be registered. */
+    CHECK(xbox_FramebufferWindowSetOverlay(&overlay), "register the overlay");
     CHECK(RegisterClassA(&window_class) != 0, "register the repeat window");
     window = CreateWindowExA(WS_EX_TOOLWINDOW, class_name, "Vulkan repeat fixture",
                              WS_POPUP, 0, 0, 320, 200, NULL, NULL,
@@ -1185,6 +1267,8 @@ static int run_repeated_present_test(void)
               "a repeated refresh shows the renderer's picture");
     bruteforce_vulkan_present_test_repeats(&repeated, &passes);
     CHECK(repeated == 3 && passes == 1, "three repeats reuse one upscale");
+    CHECK(check_overlay(window, cpu, SIDE, frame_id, first, 320, 200),
+          "draw an overlay");
 
     /* A renderer working on later frames never gets the slot on screen. */
     held[0] = bruteforce_vulkan_present_begin_source(SIDE, SIDE, frame_id + 1);
@@ -1200,7 +1284,9 @@ static int run_repeated_present_test(void)
     CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id) >= 0 &&
           shows_color(first), "a repeat after a resize keeps the picture");
     bruteforce_vulkan_present_test_repeats(&repeated, &passes);
-    CHECK(repeated == 5 && passes == 2, "a new picture size is upscaled again");
+    CHECK(repeated == 10 && passes == 2, "a new picture size is upscaled again");
+    CHECK(check_overlay(window, cpu, SIDE, frame_id, first, 400, 280),
+          "draw an overlay of another size");
 
     bruteforce_vulkan_test_clear(&surface, &state, 0xF0, second, 0);
     CHECK(bruteforce_vulkan_test_flip_readback(color_va), "publish the second frame");
@@ -1208,7 +1294,31 @@ static int run_repeated_present_test(void)
         CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id) >= 0 &&
               shows_color(second), "a newer picture replaces the one on screen");
     bruteforce_vulkan_present_test_repeats(&repeated, &passes);
-    CHECK(repeated == 6 && passes == 3, "a new picture is upscaled once");
+    CHECK(repeated == 16 && passes == 3, "a new picture is upscaled once");
+
+    /* The options menu's choices, which the presenter reads again. */
+    for (i = 0; i < 3; ++i)
+        saved[i] = getenv(options[i]) ? _strdup(getenv(options[i])) : NULL;
+    CHECK(_putenv_s(options[0], saved[0] && !strcmp(saved[0], "0") ? "1" : "0") == 0 &&
+          _putenv_s(options[2], saved[2] && !strcmp(saved[2], "fsr1") ? "catmull" : "fsr1") == 0 &&
+          bruteforce_vulkan_present_reload_options(), "change VSync and the upscaling");
+    bruteforce_vulkan_present_test_stats(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, &swapchains);
+    for (i = 0; i < 2; ++i)
+        CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id) >= 0 &&
+              shows_color(second), "present with the new options");
+    bruteforce_vulkan_present_test_stats(NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                                         NULL, &swapchains_after);
+    bruteforce_vulkan_present_test_repeats(&repeated, &passes);
+    CHECK(swapchains_after == swapchains + 1 && passes == 4,
+          "VSync makes one new swap chain and the filter one new picture");
+    CHECK(_putenv_s(options[1], "blurry") == 0 &&
+          !bruteforce_vulkan_present_reload_options(), "an unknown filter changes nothing");
+    for (i = 0; i < 3; ++i) {
+        CHECK(_putenv_s(options[i], saved[i] ? saved[i] : "") == 0, "restore an option");
+        free(saved[i]);
+    }
+    CHECK(bruteforce_vulkan_present_reload_options(), "return to the first options");
 
     /* An overlay or a pinned framebuffer. */
     CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 0, frame_id) >= 0 &&
@@ -2172,6 +2282,22 @@ static int run_native_render_test(void)
           "read back the unscaled migrated surface");
     CHECK(half_red_picture(pixels),
           "box-downsampled migration keeps the picture");
+
+    /* The options menu's request, taken at a flip. */
+    CHECK(gpu_scale_request("3", NULL), "ask for a fixed scale");
+    gpu_scale_step();
+    CHECK(bruteforce_vulkan_test_native_output(640, 480) && !gpu_scale_native() &&
+          gpu_scale_value() == 3.0f && gpu_scale_epoch() == 3 &&
+          bruteforce_vulkan_test_surface_size(color_va, &width, &height) &&
+          width == 24 && height == 24, "migrate to the fixed scale");
+    CHECK(bruteforce_vulkan_test_native_output(1280, 960) && gpu_scale_epoch() == 3,
+          "a fixed scale does not follow the output");
+    CHECK(gpu_scale_request("native", NULL), "ask for the window's size again");
+    gpu_scale_step();
+    CHECK(bruteforce_vulkan_test_native_output(640, 480) && gpu_scale_native() &&
+          gpu_scale_value() == 1.0f && gpu_scale_epoch() == 4 &&
+          bruteforce_vulkan_test_readback(color_va) && half_red_picture(pixels),
+          "the picture survives both changes");
 
     /* The live path: the provider's fitted 4:3 picture drives the epoch. */
     epoch = gpu_scale_epoch();

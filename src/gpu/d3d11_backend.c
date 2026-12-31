@@ -5955,7 +5955,8 @@ static int prepare_shared_present(uint32_t width, uint32_t height,
     *old_locked = 0;
     if (s_present_failed)
         return 0;
-    if (s_present_shared && s_present_w == width && s_present_h == height)
+    if (s_present_shared && s_present_w == width && s_present_h == height &&
+        (s_upscale.filter != GPU_UPSCALE_FSR1 || s_present_fsr))
         return 1;
     if (!reclaim_unsubmitted_present())
         return 0;
@@ -6342,8 +6343,7 @@ failed:
 static void update_native_output(Surf *presented)
 {
     uint32_t width, height;
-    if (gpu_scale_native() && !gpu_scale_fixed_output(NULL, NULL) &&
-        gpu_present_output_size(&width, &height))
+    if (gpu_scale_update_due() && gpu_present_output_size(&width, &height))
         apply_native_output(width, height, presented,
                             s_direct_present && gpu_present_shared_ready(width, height));
     if (gpu_scale_requested() && scaled_output_size(&width, &height))
@@ -6608,6 +6608,24 @@ void bruteforce_d3d11_test_finish_work(void)
 }
 #endif
 
+/* Another upscaling choice from the options menu. */
+static void take_upscale(void)
+{
+    GpuUpscaleConfig wanted;
+
+    if (!gpu_scale_take_upscale(&wanted))
+        return;
+    /* Without a device yet, its creation makes the shaders. */
+    if (wanted.filter == GPU_UPSCALE_FSR1 && s_dev && gpu_scale_requested() &&
+        !gpu_scale_fsr1_init()) {
+        fprintf(stderr, "[GPU-SCALE] FSR 1 is not available; upscaling unchanged\n");
+        return;
+    }
+    s_upscale = wanted;
+    fprintf(stderr, "[GPU-SCALE] upscaling is now %s\n",
+            wanted.filter == GPU_UPSCALE_FSR1 ? "FSR 1" : "Catmull-Rom");
+}
+
 static void d3d_flip(void)
 {
     if (s_dev) {
@@ -6615,6 +6633,7 @@ static void d3d_flip(void)
         gpu_work_begin();
     }
     gpu_scale_step();
+    take_upscale();
     update_native_output(s_last_presented ? s_last_presented : s_cur);
     if (s_dev)
         gpu_work_checkpoint();

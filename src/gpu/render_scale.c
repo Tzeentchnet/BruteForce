@@ -19,6 +19,8 @@ static int s_fixed_output;
 static float s_ratio = 1.0f;            /* in use */
 static float s_base_ratio = 1.0f;       /* configured */
 static float s_next_ratio = 1.0f;       /* for the next output update */
+static int s_next_native;
+static float s_next_scale = 1.0f;       /* without s_next_native */
 static float s_scale = 1.0f;
 static unsigned s_epoch;
 static uint64_t s_revision;
@@ -31,6 +33,17 @@ static unsigned s_step_count, s_step_flips;
 static char s_step_gate[GPU_SCALE_GATE_CHARS];
 static uint64_t s_stepped_flips;        /* since the gate appeared */
 static int s_stepping;
+
+/* What the options menu asked for, until the renderer takes it. */
+static SRWLOCK s_wanted_lock = SRWLOCK_INIT;
+static struct {
+    int size, native, upscale;
+    float scale, ratio;
+    GpuUpscaleConfig config;
+} s_wanted;
+/* Flips a changed size may be refused, as while the shared frame is in use. */
+#define MAX_REFUSED_FLIPS 120u
+static unsigned s_refused_flips;
 
 #define DEFAULT_STEP_FLIPS 30u
 #define MAX_STEP_FLIPS 100000u
@@ -384,7 +397,8 @@ int gpu_scale_commit_config(const GpuScaleConfig *config)
     s_requested = config->requested;
     s_fixed_output = config->fixed_output;
     s_ratio = s_base_ratio = s_next_ratio = config->ratio;
-    s_scale = config->scale;
+    s_scale = s_next_scale = config->scale;
+    s_next_native = config->native;
     s_output_width = config->width;
     s_output_height = config->height;
     memcpy(s_steps, config->steps, sizeof s_steps);
@@ -460,10 +474,89 @@ int gpu_scale_output_size(uint32_t *width, uint32_t *height)
     return 1;
 }
 
+int gpu_scale_request(const char *scale, const char *ratio)
+{
+    int native = scale && _stricmp(scale, "native") == 0;
+    float parsed_scale = 1.0f, parsed_ratio = 1.0f;
+
+    if (!s_configured || !s_requested || s_fixed_output || s_step_count || !scale)
+        return 0;
+    if (native ? ratio && *ratio && !parse_ratio(ratio, &parsed_ratio)
+               : !parse_scale(scale, &parsed_scale) || fabsf(parsed_scale - 1.0f) <= 0.001f)
+        return 0;
+    AcquireSRWLockExclusive(&s_wanted_lock);
+    s_wanted.size = 1;
+    s_wanted.native = native;
+    s_wanted.scale = parsed_scale;
+    s_wanted.ratio = parsed_ratio;
+    ReleaseSRWLockExclusive(&s_wanted_lock);
+    return 1;
+}
+
+int gpu_scale_request_upscale(const char *filter, const char *sharpness)
+{
+    GpuUpscaleConfig config;
+
+    if (!gpu_scale_parse_upscale(filter, sharpness, &config))
+        return 0;
+    AcquireSRWLockExclusive(&s_wanted_lock);
+    s_wanted.upscale = 1;
+    s_wanted.config = config;
+    ReleaseSRWLockExclusive(&s_wanted_lock);
+    return 1;
+}
+
+int gpu_scale_take_upscale(GpuUpscaleConfig *config)
+{
+    int taken;
+
+    AcquireSRWLockExclusive(&s_wanted_lock);
+    taken = s_wanted.upscale;
+    s_wanted.upscale = 0;
+    *config = s_wanted.config;
+    ReleaseSRWLockExclusive(&s_wanted_lock);
+    return taken;
+}
+
+static int size_change_wanted(void)
+{
+    return s_native != s_next_native ||
+           (s_next_native ? s_next_ratio != s_ratio : s_next_scale != s_scale);
+}
+
+int gpu_scale_update_due(void)
+{
+    return s_requested && !s_fixed_output && (s_native || size_change_wanted());
+}
+
+static void take_wanted_size(void)
+{
+    AcquireSRWLockExclusive(&s_wanted_lock);
+    if (s_wanted.size) {
+        s_wanted.size = 0;
+        s_next_native = s_wanted.native;
+        s_next_scale = s_wanted.scale;
+        s_next_ratio = s_wanted.ratio;
+        s_refused_flips = 0;
+    } else if (!size_change_wanted()) {
+        s_refused_flips = 0;
+    } else if (++s_refused_flips > MAX_REFUSED_FLIPS) {
+        fprintf(stderr, "[GPU-SCALE] the new render size could not be used;"
+                        " staying at scale %.3f\n", s_scale);
+        s_next_native = s_native;
+        s_next_scale = s_scale;
+        s_next_ratio = s_ratio;
+        s_refused_flips = 0;
+    }
+    ReleaseSRWLockExclusive(&s_wanted_lock);
+}
+
 void gpu_scale_step(void)
 {
-    if (!s_step_count)
+    if (!s_step_count) {
+        take_wanted_size();
         return;
+    }
     if (GetFileAttributesA(s_step_gate) == INVALID_FILE_ATTRIBUTES) {
         if (s_stepping)
             fprintf(stderr, "[GPU-SCALE] steps ended after %llu flips; back to 1/%g\n",
@@ -480,32 +573,39 @@ void gpu_scale_step(void)
     s_next_ratio = s_steps[s_stepped_flips++ / s_step_flips % s_step_count];
 }
 
-int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *update)
+/* The output update for a picture of this size, from the committed state and
+ * the size wanted next. A fixed scale does not depend on the picture. */
+static int plan_output(uint32_t width, uint32_t height, GpuScaleUpdate *update)
 {
     float scale;
 
-    if (!update || !s_configured)
-        return 0;
     update->scale = s_scale;
     update->ratio = s_ratio;
+    update->native = s_native;
     update->width = s_output_width;
     update->height = s_output_height;
     update->epoch = s_epoch;
     update->revision = s_revision;
     update->changed = update->scale_changed = 0;
-    if (!s_native || s_fixed_output)
+    if (!gpu_scale_update_due())
         return 1;
-    scale = native_scale(height, s_next_ratio);
-    if (!width || !height || width > 16384 || height > 16384 ||
-        scale < 0.5f || scale > 10.0f) {
-        fprintf(stderr, "[GPU-SCALE] output picture %ux%u produces unsupported"
-                        " native scale %.3f; no scale change committed\n",
-                width, height, scale);
-        return 0;
+    if (s_next_native) {
+        scale = native_scale(height, s_next_ratio);
+        if (!width || !height || width > 16384 || height > 16384 ||
+            scale < 0.5f || scale > 10.0f) {
+            fprintf(stderr, "[GPU-SCALE] output picture %ux%u produces unsupported"
+                            " native scale %.3f; no scale change committed\n",
+                    width, height, scale);
+            return 0;
+        }
+    } else {
+        scale = s_next_scale;
+        width = height = 0;
     }
-    if (width == s_output_width && height == s_output_height && s_next_ratio == s_ratio)
+    if (width == s_output_width && height == s_output_height && !size_change_wanted())
         return 1;
-    update->ratio = s_next_ratio;
+    update->native = s_next_native;
+    update->ratio = s_next_native ? s_next_ratio : 1.0f;
     update->width = width;
     update->height = height;
     update->changed = 1;
@@ -521,47 +621,48 @@ int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *up
     return 1;
 }
 
+int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *update)
+{
+    return update && s_configured && plan_output(width, height, update);
+}
+
 int gpu_scale_commit_output(const GpuScaleUpdate *update)
 {
-    float scale;
-    int scale_changed;
+    GpuScaleUpdate plan;
     if (!update || !s_configured || update->revision != s_revision) {
         fprintf(stderr, "[GPU-SCALE] stale output update; no scale change committed\n");
         return 0;
     }
-    if (!update->changed) {
-        if (!update->scale_changed && update->width == s_output_width &&
-            update->height == s_output_height && update->scale == s_scale &&
-            update->ratio == s_ratio && update->epoch == s_epoch)
-            return 1;
+    if (!plan_output(update->width, update->height, &plan) ||
+        update->changed != plan.changed || update->scale_changed != plan.scale_changed ||
+        update->native != plan.native || update->width != plan.width ||
+        update->height != plan.height || update->scale != plan.scale ||
+        update->ratio != plan.ratio || update->epoch != plan.epoch) {
         fprintf(stderr, "[GPU-SCALE] invalid output update; no scale change committed\n");
         return 0;
     }
-    scale = native_scale(update->height, s_next_ratio);
-    scale_changed = fabsf(scale - s_scale) > 0.001f;
-    if (update->changed != 1 || !s_native || s_fixed_output ||
-        !update->width || !update->height ||
-        update->width > 16384 || update->height > 16384 || scale < 0.5f || scale > 10.0f ||
-        update->ratio != s_next_ratio ||
-        (update->width == s_output_width && update->height == s_output_height &&
-         update->ratio == s_ratio) ||
-        update->scale_changed != scale_changed ||
-        (scale_changed && s_epoch == UINT_MAX) ||
-        update->epoch != s_epoch + (unsigned)scale_changed ||
-        update->scale != (scale_changed ? scale : s_scale)) {
-        fprintf(stderr, "[GPU-SCALE] invalid output update; no scale change committed\n");
-        return 0;
-    }
-    s_output_width = update->width;
-    s_output_height = update->height;
-    s_ratio = update->ratio;
-    s_scale = update->scale;
-    s_epoch = update->epoch;
+    if (!plan.changed)
+        return 1;
+    s_output_width = plan.width;
+    s_output_height = plan.height;
+    s_native = plan.native;
+    s_ratio = plan.ratio;
+    s_scale = plan.scale;
+    /* Within rounding of the scale in use, which stays. */
+    if (!plan.native)
+        s_next_scale = plan.scale;
+    s_next_ratio = plan.ratio;
+    s_epoch = plan.epoch;
     ++s_revision;
-    fprintf(stderr, "[GPU-SCALE] output picture %ux%u: render scale %.3f"
-                    " (%0.fx%0.f for the 640x480 screen), epoch %u\n",
-            update->width, update->height, s_scale, 640.0f * s_scale,
-            480.0f * s_scale, s_epoch);
+    if (s_native)
+        fprintf(stderr, "[GPU-SCALE] output picture %ux%u: render scale %.3f"
+                        " (%0.fx%0.f for the 640x480 screen), epoch %u\n",
+                s_output_width, s_output_height, s_scale, 640.0f * s_scale,
+                480.0f * s_scale, s_epoch);
+    else
+        fprintf(stderr, "[GPU-SCALE] fixed render scale %.3f"
+                        " (%0.fx%0.f for the 640x480 screen), epoch %u\n",
+                s_scale, 640.0f * s_scale, 480.0f * s_scale, s_epoch);
     return 1;
 }
 

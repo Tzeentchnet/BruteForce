@@ -115,3 +115,9 @@ float4 present_rcas_ps(PresentInput input) : SV_Target
     FsrRcasF(c.r, c.g, c.b, AU2(input.position.xy), constants.con0);
     return float4(c, 1);
 }
+
+/* The options menu, one texel per pixel; the pipeline blends it. */
+float4 present_overlay_ps(PresentInput input) : SV_Target
+{
+    return source_texture.Load(int3(input.position.xy, 0));
+}

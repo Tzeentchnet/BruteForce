@@ -118,11 +118,25 @@ set(BRUTEFORCE_GPU_SOURCES src/gpu/combiner_state.c src/gpu/d3d11_backend.c
     src/gpu/texture_sampler.c src/gpu/upscale_diag_d3d11.c
     src/gpu/vulkan_backend.c src/gpu/vulkan_present.c
     "${BRUTEFORCE_VULKAN_SHADERS}" "${BRUTEFORCE_FSR1_SOURCES}")
+# The options menu in the game's window.
+set(BRUTEFORCE_MENU_OPTIONS "${CMAKE_CURRENT_BINARY_DIR}/generated/menu_options.h")
+add_custom_command(
+    OUTPUT "${BRUTEFORCE_MENU_OPTIONS}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/options.py"
+            --header "${BRUTEFORCE_MENU_OPTIONS}"
+    DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/options.py"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/menu/options.json"
+    VERBATIM)
+set(BRUTEFORCE_MENU_SOURCES src/menu/menu_apply.c src/menu/menu_model.c src/menu/menu_settings.c
+    src/menu/menu_values.c src/menu/menu_view.c "${BRUTEFORCE_MENU_OPTIONS}")
 add_executable(bruteforce src/main.c src/recomp_manual.c src/crash_diagnostics.c
     src/perf_counters.c src/profile.c src/gpu/null_backend.c
+    src/menu/menu.c ${BRUTEFORCE_MENU_SOURCES}
     ${BRUTEFORCE_GPU_SOURCES} ${RECOMP_SOURCES})
 target_compile_definitions(bruteforce PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_include_directories(bruteforce PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_BINARY_DIR}"
     "${CMAKE_CURRENT_BINARY_DIR}/generated"
     "${BRUTEFORCE_GEN_DIR}"
@@ -365,6 +379,18 @@ target_include_directories(bruteforce_color_unpack_test PRIVATE
 add_executable(bruteforce_texture_math_test EXCLUDE_FROM_ALL tests/texture_math_test.c)
 target_include_directories(bruteforce_texture_math_test PRIVATE
     "${XBOXRECOMP_DIR}/src/kernel")
+
+# Includes src/menu/menu.c and stands in for the framework.
+add_executable(bruteforce_menu_test EXCLUDE_FROM_ALL tests/menu_test.c ${BRUTEFORCE_MENU_SOURCES})
+target_compile_definitions(bruteforce_menu_test PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_include_directories(bruteforce_menu_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    "${BRUTEFORCE_VULKAN_HEADERS_DIR}/include"
+    "${XBOXRECOMP_DIR}/src")
+target_link_libraries(bruteforce_menu_test PRIVATE gdi32 user32)
+target_link_options(bruteforce_menu_test PRIVATE /ENTRY:wmainCRTStartup)
 
 if(MSVC)
     if(MSVC_VERSION LESS 1935)

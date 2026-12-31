@@ -15,6 +15,7 @@
 #include "gpu/null_backend.h"
 #include "gpu/renderer_startup.h"
 #include "gpu/vulkan_backend.h"
+#include "menu/menu.h"
 #include "perf_counters.h"
 #include "profile.h"
 
@@ -423,6 +424,8 @@ int main(int argc, char **argv)
     }
     if (!configure_renderer())
         goto cleanup;
+    if (!bruteforce_menu_install())
+        fprintf(stderr, "Cannot add the options menu to the window\n");
     bruteforce_install_crash_diagnostics();
     bruteforce_profile_init();
     xbox_WatchdogStart();

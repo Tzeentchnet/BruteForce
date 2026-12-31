@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLKIT_DIR = ROOT / ".deps" / "xboxrecomp"
 TOOLKIT_URL = "https://github.com/sp00nznet/xboxrecomp.git"
 TOOLKIT_BASE = "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2"
-TOOLKIT_TREE = "c38022a4422f733c54aa4170f873bf18416a4a95"
+TOOLKIT_TREE = "74c3765a37f194cb7815f3c747c68f39fc5d1ac5"
 LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0002-model-wbinvd.patch",
     ROOT / "patches" / "xboxrecomp" / "0003-synchronize-semaphore-target.patch",
@@ -74,6 +74,7 @@ LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0063-log-failed-file-io.patch",
     ROOT / "patches" / "xboxrecomp" / "0064-memory-identity-epoch.patch",
     ROOT / "patches" / "xboxrecomp" / "0065-staged-walk-publishes-get.patch",
+    ROOT / "patches" / "xboxrecomp" / "0066-window-overlay.patch",
 )
 
 # v0.19.0 includes #371 and #365, which retired local patches 0037 and 0046.

@@ -82,9 +82,9 @@ python -m pytest -q tests\test_menu.py tests\test_launcher.py
 
 It stands in for the framework's window and controllers and covers opening and
 closing with the keyboard and each controller combination, every kind of row, the
-presets, key and button capture, the mouse with its wheel and the scroll bar, the
-restart and default questions,
-saving, damaged or newer settings files, and which variables a change sets.
+presets, the buttons below the options, key and button capture, the mouse with
+its wheel and the scroll bar, the restart and default questions, saving, damaged
+or newer settings files, and which variables a change sets.
 `tests\test_menu.py` also compares the menu with the launcher over random
 settings files: both must send the same live variables and give the same reasons
 for greyed-out options. It checks that every option has an explanation short

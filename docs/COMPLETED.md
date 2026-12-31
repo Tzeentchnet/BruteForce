@@ -1149,7 +1149,10 @@ long-session acceptance remain open.
   In the first run of the game with it, the mouse wheel did not scroll the list
   of keys. The wheel moved the selection by a row, and the next small movement of
   the pointer put it back. The wheel now scrolls the list under the pointer, and
-  the scroll bar can be dragged. The tests are in
+  the scroll bar can be dragged. After the second run, the user found that
+  Restore all defaults, Restart game and Quit game looked like settings. They are
+  now buttons below the options, always in view, and so is Reset keys and
+  buttons on its tab. The tests are in
   [DEVELOPMENT](DEVELOPMENT.md#tests); the open steps are in
   [NEXTSTEPS](NEXTSTEPS.md#d-remaining-pipeline-and-compatibility-work).
 

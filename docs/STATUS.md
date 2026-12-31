@@ -218,9 +218,11 @@ North American executable.
   passed synthetic tests with simulated keys and controllers. The first version
   was used in one D3D11 run of the game with a keyboard and mouse: it opened over
   the game, and upscaling changed while playing. The mouse wheel did not scroll
-  its longest list, which is fixed since but not yet confirmed in the game, like
-  the presets. A real controller, a handheld, touch and restarting from the menu
-  have not been tried
+  its longest list, which is fixed since but not yet confirmed in the game. In a
+  second D3D11 run, the presets changed the resolution and upscaling while the
+  game ran, and the menu's Quit game closed the game. After that run, Restore all
+  defaults, Restart game and Quit game became buttons below the options. A real
+  controller, a handheld, touch and restarting from the menu have not been tried
   ([USER_GUIDE](USER_GUIDE.md#options-menu-in-the-game)).
 - Controls can be remapped in both launchers and in the new menu. Keyboard keys
   and mouse buttons, up to four per control, go to the game through selected

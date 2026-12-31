@@ -15,7 +15,8 @@ typedef enum MenuHitKind {
     MENU_HIT_NONE,
     MENU_HIT_TAB,               /* value: the tab */
     MENU_HIT_ROW,               /* value: the row, column: of the bindings */
-    MENU_HIT_STEP,              /* a row's arrows; value: the row, column: -1 or 1 */
+    MENU_HIT_STEP,              /* a row's arrows, or an action's button; value: the row,
+                                 * column: -1 or 1 */
     MENU_HIT_INPUT,             /* value: a MenuInput */
     MENU_HIT_SCROLL,            /* beside the scroll bar's handle; value: rows to move by */
     MENU_HIT_HANDLE,            /* the scroll bar's handle */

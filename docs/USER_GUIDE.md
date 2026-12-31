@@ -215,6 +215,7 @@ you hold it first. It does not see the Start press.
 | --- | --- | --- |
 | Move | D-pad or left stick | Arrows or W, A, S, D |
 | Change a value | Left and right, or A | Left and right, or Enter |
+| Reach the buttons below the options | Down from the last option, or up from the first | The same |
 | Switch tabs | LB and RB | Q and E, or Tab |
 | Put back the default | Y | Delete |
 | Add another key to a control | X | Insert |
@@ -231,8 +232,13 @@ are released. Pause the game first if you are in a fight.
 
 Changes are saved as you make them. The window, resolution, upscaling, VSync and
 control options apply at once. Those that need a restart are marked **after restart**, and closing the
-menu asks whether to restart now. **Restart game** and **Quit game** are on the
-Game tab. Both lose anything since your last save, as closing the window does.
+menu asks whether to restart now.
+
+**Restore all defaults**, **Restart game** and **Quit game** are buttons below
+the options on the Game tab, always in view. Left and right move between them,
+and each asks first. Restarting and quitting lose anything since your last save,
+as closing the window does. **Reset keys and buttons** is in the same place on
+the Keys & buttons tab.
 
 The text grows with the window. On a 7-inch 1280 x 800 handheld it is about
 3 mm high.
@@ -257,9 +263,6 @@ changes last until the game closes.
 | Renderer | Direct3D 11 | After a restart | Direct3D 11, [Vulkan](#vulkan-in-the-launchers) (experimental) or the CPU reference. |
 | Language | English | After a restart | Text, menus and speech: English, Español, Français, Deutsch or Italiano, the five languages on the supported disc. |
 | Sound | On | After a restart | Music, speech, effects and cutscene sound. |
-
-In the game, this tab also has **Restore all defaults**, **Restart game** and
-**Quit game**.
 
 **Graphics preset.** A preset sets three options at once:
 

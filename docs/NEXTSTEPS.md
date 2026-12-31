@@ -1064,12 +1064,13 @@ These are synthetic results, not a title comparison.
   enabled. The executable started directly still uses the framework's save
   defaults rather than the [data folder](USER_GUIDE.md#data-folder).
 - **Options menu in the game (branch `uirefactor`).** Implemented and
-  synthetic-tested on 2026-12-31, and used in one D3D11 run
-  ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)). Open:
-  - use the rest of it in the game: the mouse wheel and the presets, a real
-    controller, changing the resolution and VSync in play on both hardware
-    renderers, and restarting from the menu under each launcher. Check that the
-    picture and the controls are right afterwards;
+  synthetic-tested on 2026-12-31, and used in two D3D11 runs
+  ([COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)). The presets changed
+  the resolution and upscaling in play on D3D11. Open:
+  - use the rest of it in the game: the mouse wheel, a real controller, changing
+    VSync in play, changing the resolution in play on Vulkan, and restarting from
+    the menu under each launcher. Check that the picture and the controls are
+    right afterwards;
   - look at it on a real handheld, and try touch;
   - decide on the controller combination. RB is the game's White button, so
     holding RB first may use a special ability. Back + Start and both stick

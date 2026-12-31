@@ -313,10 +313,44 @@ static void draw_control(Paint *p, RECT r, int row, int control, int focused)
     }
 }
 
+/* The tab's actions as buttons at the area's bottom, below a line, so they do
+ * not look like options and are always in view. Returns the list's bottom. */
+static int draw_actions(Paint *p, RECT area)
+{
+    const MenuModel *model = p->model;
+    int list = menu_list_count(model->tab), count = menu_row_count(model->tab) - list;
+    int gap = px(p, 0.6), top = area.bottom - px(p, 1.8), x = area.left, i;
+
+    if (count == 0)
+        return area.bottom;
+    for (i = 0; i < count; ++i) {
+        const char *label = menu_action_label((MenuAction)menu_row(model->tab, list + i).index);
+        int focused = model->focus[model->tab] == list + i;
+        int width = (area.right - area.left - 2 * gap) / 3;
+        int needed = text_width(p, MENU_FONT_BOLD, label) + px(p, 1.0), round = px(p, 0.5);
+        RECT r;
+
+        if (count == 1 && width < needed)
+            width = needed;
+        r = box(x, top, x + width, area.bottom);
+        SelectObject(p->dc, GetStockObject(DC_BRUSH));
+        SelectObject(p->dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(p->dc, focused ? COLOR_ACCENT : COLOR_ROW);
+        SetDCPenColor(p->dc, focused ? COLOR_ACCENT : COLOR_OFF);
+        RoundRect(p->dc, r.left, r.top, r.right, r.bottom, round, round);
+        line_text(p, MENU_FONT_BOLD, focused ? COLOR_PANEL : COLOR_TEXT, label, r, DT_CENTER);
+        add_hit(p, r, MENU_HIT_STEP, list + i, 1);
+        x = r.right + gap;
+    }
+    top -= px(p, 0.4);
+    fill(p, box(area.left, top, area.right, top + 1), COLOR_LINE);
+    return top - px(p, 0.2);
+}
+
 static void draw_list(Paint *p, RECT area)
 {
     const MenuModel *model = p->model;
-    int rows = menu_row_count(model->tab), focus = model->focus[model->tab];
+    int rows = menu_list_count(model->tab), focus = model->focus[model->tab];
     int height = px(p, 2.0), visible, bar = px(p, 0.5), first, i;
     int *scroll = &p->view->scroll[model->tab];
 
@@ -330,16 +364,25 @@ static void draw_list(Paint *p, RECT area)
                       box(x[i] + px(p, i ? 0.4 : 0.7), area.top, x[i + 1], area.top + line), DT_LEFT);
         area.top += line;
     }
-    /* Rows a little closer together rather than one out of view. */
-    if (rows * height > area.bottom - area.top && rows * px(p, 1.75) <= area.bottom - area.top)
-        height = (area.bottom - area.top) / rows;
+    /* Rows a little closer together rather than one more out of view. */
     visible = (area.bottom - area.top) / height;
-    if (visible < 1)
-        visible = 1;
-    if (*scroll > focus)
-        *scroll = focus;
-    if (*scroll < focus - visible + 1)
-        *scroll = focus - visible + 1;
+    if (visible < rows) {
+        visible = (area.bottom - area.top) / px(p, 1.75);
+        if (visible > rows)
+            visible = rows;
+        if (visible < 1)
+            visible = 1;
+        if (height > (area.bottom - area.top) / visible)
+            height = (area.bottom - area.top) / visible;
+        if (height < px(p, 1.0))
+            height = px(p, 1.0);
+    }
+    if (focus < rows) {                         /* not on a button below */
+        if (*scroll > focus)
+            *scroll = focus;
+        if (*scroll < focus - visible + 1)
+            *scroll = focus - visible + 1;
+    }
     if (*scroll > rows - visible)
         *scroll = rows - visible;
     if (*scroll < 0)
@@ -373,13 +416,8 @@ static void draw_list(Paint *p, RECT area)
         }
         if (row.kind == MENU_ROW_OPTION || row.kind == MENU_ROW_PRESET) {
             draw_choice(p, r, i, menu_choice_row(model, row), focused);
-        } else if (row.kind == MENU_ROW_CONTROL) {
-            draw_control(p, r, i, row.index, focused);
         } else {
-            line_text(p, focused ? MENU_FONT_BOLD : MENU_FONT_TEXT, COLOR_TEXT,
-                      menu_action_label((MenuAction)row.index),
-                      box(r.left + px(p, 0.7), r.top, r.right, r.bottom), DT_LEFT);
-            add_hit(p, r, MENU_HIT_STEP, i, 1);
+            draw_control(p, r, i, row.index, focused);
         }
     }
 }
@@ -549,7 +587,7 @@ static void finish(MenuView *view, RECT panel)
 int menu_view_draw(MenuView *view, const MenuModel *model, int width, int height, uint64_t now)
 {
     Paint paint;
-    RECT panel, inner, hints, help;
+    RECT panel, inner, hints, help, list;
     int wide, high, pad, y;
 
     if (view->bitmap != NULL && view->width == width && view->height == height &&
@@ -585,7 +623,9 @@ int menu_view_draw(MenuView *view, const MenuModel *model, int width, int height
     y += px(&paint, 0.25);
     hints = box(inner.left, inner.bottom - px(&paint, 1.7), inner.right, inner.bottom);
     help = box(inner.left, hints.top - px(&paint, 5.1), inner.right, hints.top - px(&paint, 0.1));
-    draw_list(&paint, box(inner.left, y, inner.right, help.top - px(&paint, 0.4)));
+    list = box(inner.left, y, inner.right, help.top - px(&paint, 0.6));
+    list.bottom = draw_actions(&paint, list);
+    draw_list(&paint, list);
     draw_help(&paint, help);
     draw_hints(&paint, hints);
     if (model->screen != MENU_LIST)
@@ -614,7 +654,7 @@ MenuHit menu_view_hit(const MenuView *view, int x, int y)
 void menu_view_scroll(MenuView *view, MenuModel *model, int rows, int pointer_x, int pointer_y)
 {
     int tab = model->tab, *scroll = &view->scroll[tab], column = model->column;
-    int first = *scroll + rows, most = menu_row_count(tab) - view->visible, focus;
+    int list = menu_list_count(tab), first = *scroll + rows, most = list - view->visible, focus;
     MenuHit hit;
 
     if (model->screen != MENU_LIST || view->visible < 1)
@@ -628,14 +668,14 @@ void menu_view_scroll(MenuView *view, MenuModel *model, int rows, int pointer_x,
     *scroll = first;
     focus = model->focus[tab];
     hit = menu_view_hit(view, pointer_x, pointer_y);
-    if (hit.kind == MENU_HIT_ROW || hit.kind == MENU_HIT_STEP) {
+    if ((hit.kind == MENU_HIT_ROW || hit.kind == MENU_HIT_STEP) && hit.value < list) {
         focus = hit.value - view->first + first;        /* the rows are still drawn as before */
         if (hit.kind == MENU_HIT_STEP && menu_row(tab, focus).kind == MENU_ROW_CONTROL)
             column = hit.column;
     }
     if (focus < first)
         focus = first;
-    if (focus > first + view->visible - 1)
+    if (focus < list && focus > first + view->visible - 1)
         focus = first + view->visible - 1;
     menu_model_focus_row(model, focus, column);
     view->drawn = model->revision - 1;
@@ -643,7 +683,7 @@ void menu_view_scroll(MenuView *view, MenuModel *model, int rows, int pointer_x,
 
 int menu_view_scroll_to(const MenuView *view, const MenuModel *model, int y)
 {
-    int rows = menu_row_count(model->tab), room = view->track.bottom - view->track.top;
+    int rows = menu_list_count(model->tab), room = view->track.bottom - view->track.top;
 
     if (room <= 0)
         return 0;

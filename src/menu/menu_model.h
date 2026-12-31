@@ -96,7 +96,10 @@ void menu_model_focus_row(MenuModel *model, int row, int column);
 void menu_model_select_tab(MenuModel *model, int tab);
 void menu_model_answer(MenuModel *model, int answer);
 
+/* A tab's rows: its options or controls, which are a list, and then its
+ * actions, which are buttons side by side below the list. */
 int menu_row_count(int tab);
+int menu_list_count(int tab);
 MenuRow menu_row(int tab, int row);
 MenuRow menu_focused_row(const MenuModel *model);
 const char *menu_action_label(MenuAction action);

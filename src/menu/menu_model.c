@@ -29,12 +29,16 @@ static int options_in_tab(int tab, int wanted, int *option)
     return count;
 }
 
-int menu_row_count(int tab)
+int menu_list_count(int tab)
 {
     if (tab == TABLE->bindings_tab)
-        return TABLE->control_count + 1;
-    return (tab == TABLE->presets.tab) + options_in_tab(tab, -1, NULL) +
-           (tab == TABLE->game_tab ? 3 : 0);
+        return TABLE->control_count;
+    return (tab == TABLE->presets.tab) + options_in_tab(tab, -1, NULL);
+}
+
+int menu_row_count(int tab)
+{
+    return menu_list_count(tab) + (tab == TABLE->bindings_tab ? 1 : tab == TABLE->game_tab ? 3 : 0);
 }
 
 MenuRow menu_row(int tab, int row)
@@ -526,13 +530,17 @@ static void list_input(MenuModel *model, MenuInput input, uint64_t now)
 {
     MenuRow row = menu_focused_row(model);
     int rows = menu_row_count(model->tab), focus = model->focus[model->tab];
+    int list = menu_list_count(model->tab), next;
 
     switch (input) {
-    case MENU_INPUT_UP:
-        menu_model_focus_row(model, (focus + rows - 1) % rows, model->column);
+    case MENU_INPUT_UP:                     /* the actions are side by side: one step */
+        next = focus > list ? list : focus;
+        next = next > 0 ? next - 1 : list < rows ? list : rows - 1;
+        menu_model_focus_row(model, next, model->column);
         return;
     case MENU_INPUT_DOWN:
-        menu_model_focus_row(model, (focus + 1) % rows, model->column);
+        next = focus < list && focus + 1 < rows ? focus + 1 : 0;
+        menu_model_focus_row(model, next, model->column);
         return;
     case MENU_INPUT_TAB_PREV:
         menu_model_select_tab(model, (model->tab + TABLE->tab_count - 1) % TABLE->tab_count);
@@ -565,6 +573,10 @@ static void list_input(MenuModel *model, MenuInput input, uint64_t now)
             menu_model_focus_row(model, focus, input == MENU_INPUT_RIGHT);
         else if (input == MENU_INPUT_ACCEPT || (input == MENU_INPUT_ADD && !model->column))
             start_capture(model, input == MENU_INPUT_ADD, now);
+    } else if (input == MENU_INPUT_LEFT || input == MENU_INPUT_RIGHT) {
+        next = focus + (input == MENU_INPUT_LEFT ? -1 : 1);
+        if (next >= list)
+            menu_model_focus_row(model, next, model->column);
     } else if (input == MENU_INPUT_ACCEPT) {
         ask(model, (MenuAction)row.index);
     }

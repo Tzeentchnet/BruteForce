@@ -247,7 +247,22 @@ static int check_keyboard(void)
     CHECK(message(WM_KEYDOWN, 'S', 1) && s_menu.model.focus[0] == 1 && message(WM_KEYUP, 'S', 1));
     press_key(VK_UP);
     press_key(VK_UP);
+    CHECK(s_menu.model.focus[0] == menu_list_count(0));
+    /* The actions are buttons side by side: left and right go between them, up
+     * and down leave them. */
+    CHECK(menu_row_count(0) == menu_list_count(0) + 3);
+    press_key(VK_LEFT);
+    CHECK(s_menu.model.focus[0] == menu_list_count(0));
+    for (i = 0; i < 4; ++i)
+        press_key(VK_RIGHT);
     CHECK(s_menu.model.focus[0] == menu_row_count(0) - 1);
+    press_key(VK_UP);
+    CHECK(s_menu.model.focus[0] == menu_list_count(0) - 1);
+    press_key(VK_DOWN);
+    press_key(VK_RIGHT);
+    CHECK(s_menu.model.focus[0] == menu_list_count(0) + 1);
+    press_key(VK_DOWN);
+    CHECK(s_menu.model.focus[0] == 0 && s_menu.model.screen == MENU_LIST);
     press_key(VK_TAB);
     CHECK(s_menu.model.tab == 1);
     press_key('Q');
@@ -549,7 +564,7 @@ static void wheel(int delta)
  * scroll bar can be dragged. */
 static int check_scrolling(void)
 {
-    int tab = g_menu_table.bindings_tab, rows = menu_row_count(tab), at, y, i;
+    int tab = g_menu_table.bindings_tab, rows = menu_list_count(tab), at, y, i;
     int *focus = &s_menu.model.focus[tab], *scroll = &s_menu.view.scroll[tab], most;
 
     menu_model_select_tab(&s_menu.model, tab);
@@ -620,11 +635,19 @@ static int check_scrolling(void)
     message(WM_LBUTTONUP, 0, at);
     refresh();
     CHECK(*scroll == 2 + s_menu.view.visible);
+    /* With a button below in focus, the wheel moves the list alone. */
+    menu_model_focus_row(&s_menu.model, rows, 0);
+    refresh();
+    CHECK(*scroll == 2 + s_menu.view.visible);
+    message(WM_MOUSEMOVE, 0, point_at(MENU_HIT_STEP, rows, 1));
+    wheel(120);
+    refresh();
+    CHECK(*scroll == s_menu.view.visible - 1 && *focus == rows);
     /* A list that fits stays, and so does one behind a question. */
     for (tab = 0; tab < g_menu_table.tab_count; ++tab) {
         menu_model_select_tab(&s_menu.model, tab);
         refresh();
-        if (menu_row_count(tab) <= s_menu.view.visible)
+        if (menu_list_count(tab) <= s_menu.view.visible)
             break;
     }
     CHECK(tab < g_menu_table.tab_count);
@@ -672,6 +695,19 @@ static int check_mouse(void)
     refresh();
     message(WM_LBUTTONDOWN, 0, point_at(MENU_HIT_STEP, 0, 1));
     CHECK(menu_preset(&s_menu.model.values) == i);
+    refresh();
+    /* An action's button, in view above the end of the list. */
+    CHECK(s_menu.view.scroll[0] == 0 && s_menu.view.visible < menu_list_count(0));
+    at = point_at(MENU_HIT_STEP, menu_list_count(0) + 1, 1);
+    CHECK(at != -1 && message(WM_MOUSEMOVE, 0, at));
+    CHECK(s_menu.model.focus[0] == menu_list_count(0) + 1);
+    refresh();
+    CHECK(s_menu.view.scroll[0] == 0);
+    message(WM_LBUTTONDOWN, 0, at);
+    CHECK(s_menu.model.screen == MENU_ASK && s_menu.model.ask == MENU_ACTION_RESTART);
+    message(WM_LBUTTONUP, 0, at);
+    press_key(VK_ESCAPE);
+    CHECK(s_menu.model.screen == MENU_LIST && s_calls.exits == 0);
     refresh();
     if (!check_scrolling())
         return 0;
@@ -725,7 +761,8 @@ static int check_files(void)
 }
 
 /* Every tab at the sizes of handhelds, desktops and the smallest window: each
- * focused row is in the picture, and the text is at least 16 pixels high. */
+ * focused row is in the picture, the actions are below the list, and the text is
+ * at least 16 pixels high. */
 static int check_sizes(void)
 {
     static const int sizes[][2] = { { 1280, 800 }, { 1920, 1080 }, { 640, 480 }, { 3840, 2160 },
@@ -740,7 +777,7 @@ static int check_sizes(void)
             s_menu.model.screen = MENU_LIST;
             s_menu.model.tab = tab;
             for (row = 0; row < menu_row_count(tab); row += w == 3840 ? 7 : 3) {
-                int found = 0;
+                int found = 0, list_bottom = 0, actions = 0;
                 s_menu.model.focus[tab] = row;
                 ++s_menu.model.revision;
                 CHECK(menu_view_draw(&view, &s_menu.model, w, h, 0));
@@ -750,6 +787,16 @@ static int check_sizes(void)
                         view.hits[j].value == row)
                         found = 1;
                 CHECK(found);
+                for (j = 0; j < view.hit_count; ++j)
+                    if (view.hits[j].kind == MENU_HIT_ROW && view.hits[j].area.bottom > list_bottom)
+                        list_bottom = view.hits[j].area.bottom;
+                for (j = 0; j < view.hit_count; ++j)
+                    if (view.hits[j].kind == MENU_HIT_STEP &&
+                        view.hits[j].value >= menu_list_count(tab)) {
+                        CHECK(h < 480 || view.hits[j].area.top > list_bottom);
+                        ++actions;
+                    }
+                CHECK(actions == menu_row_count(tab) - menu_list_count(tab));
             }
         }
         CHECK(view.unit >= 16 && view.pixels[0] == 150u << 24);

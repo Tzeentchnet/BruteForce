@@ -328,6 +328,16 @@ target_include_directories(bruteforce_texture_layout_test PRIVATE
     "${XBOXRECOMP_DIR}/src/kernel")
 target_link_libraries(bruteforce_texture_layout_test PRIVATE xboxrecomp)
 
+add_executable(bruteforce_guest_snapshot_test EXCLUDE_FROM_ALL
+    tests/guest_snapshot_test.c src/gpu/guest_snapshot.c)
+target_compile_definitions(bruteforce_guest_snapshot_test PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+target_include_directories(bruteforce_guest_snapshot_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${XBOXRECOMP_DIR}/src"
+    "${XBOXRECOMP_DIR}/src/kernel")
+target_link_libraries(bruteforce_guest_snapshot_test PRIVATE xboxrecomp)
+
 add_executable(bruteforce_vulkan_test EXCLUDE_FROM_ALL
     tests/vulkan_test.c tests/vulkan_filter_reference.c
     src/gpu/combiner_state.c src/gpu/gpu_frame_time.c src/gpu/guest_snapshot.c

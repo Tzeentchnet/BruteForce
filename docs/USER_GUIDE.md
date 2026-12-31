@@ -1018,6 +1018,11 @@ bound. `RECOMP_GPU_TEX_CACHE_APPROX=1` restores the old approximate checks
 for diagnostics, but can leave rewritten textures stale. Nonlinear
 multi-level declarations always use exact snapshots, including when a short
 chain falls back to level zero, even when that option is enabled.
+Both GPU renderers compare the saved bytes with guest memory in place and copy
+only when something is different. `RECOMP_GPU_COMPARE_IN_PLACE=0` copies on every
+use, as they did before 2026-12-30; it gives the same picture and is only for
+comparison. The default is `1`, and other values stop either renderer from
+starting.
 The exact descriptor lookup uses its collision-safe index by default.
 `RECOMP_GPU_TEX_INDEX=0` selects the former complete linear scan and disables
 index maintenance for matched performance diagnostics; `1` explicitly
@@ -1904,7 +1909,9 @@ Two other switches are independent and default off:
   the tutorial default, or `RECOMP_PGRAPH_IRQ=1`), and a fresh generation
   with the current store hooks. It walks each captured PUT separately,
   advances GET only after the walk, and defers the next segment during a
-  held flip. The USER block is read-only to guest code and writable through
+  held flip. That late GET can make the game sleep forever in a fence wait
+  ([FINDINGS](FINDINGS.md#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)),
+  so use this option for diagnosis only. The USER block is read-only to guest code and writable through
   a separate host alias. Any untracked guest write, GET reset, invalid PUT,
   unavailable mapping, queue-lock timeout or full-queue timeout stops the
   process instead of silently losing commands. Such a failure requires

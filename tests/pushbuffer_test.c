@@ -6,7 +6,7 @@
 #include <string.h>
 
 static uint8_t *memory;
-static struct { uint32_t method, value; } seen[64];
+static struct { uint32_t method, value, get; } seen[64];
 static unsigned seen_count;
 static volatile uint32_t dma_get = 0x12345678u;
 static volatile uint32_t dma_subroutine;
@@ -23,6 +23,7 @@ void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t value)
     if (seen_count < sizeof(seen) / sizeof(seen[0])) {
         seen[seen_count].method = method;
         seen[seen_count].value = value;
+        seen[seen_count].get = dma_get;
     }
     ++seen_count;
     if (method == 0x0100 && value == 0x63u) {
@@ -74,6 +75,7 @@ uint32_t nv2a_pb_scan_segment(uint32_t start, uint32_t end);
 int nv2a_pb_scan_wrap(uint32_t start, uint32_t put);
 void nv2a_pb_resync(uint32_t get);
 void nv2a_pb_scan_staged(uint32_t put);
+void nv2a_pb_scan_staged_ring(uint32_t put);
 
 #define REQUIRE(condition, message) do { \
     if (!(condition)) { fprintf(stderr, "FAIL: %s\n", message); return 1; } \
@@ -228,7 +230,7 @@ int main(int argc, char **argv)
     REQUIRE(seen_count == 20 && observed(17, 0x0400, 201) &&
             observed(18, 0x0404, 202) && observed(19, 0x0408, 203),
             "jump to an external pushbuffer and back without executing skipped data");
-    REQUIRE(dma_get == 0x12345678u, "staged walk does not publish GET mid-scan");
+    REQUIRE(dma_get == 0x12345678u, "the segment queue's walk leaves GET to the queue");
 
     put(0x2100, 0x3102u);
     put(0x2104, (1u << 18) | 0x0410u);
@@ -352,6 +354,34 @@ int main(int argc, char **argv)
         REQUIRE(run_calls == calls_before + 1 &&
                 run_words == words_before + 3,
                 "staged walker batches the contiguous method run");
+    }
+
+    /* A fence as the title writes it: a semaphore release and two spare
+     * commands. Its wait (sub_00371CE0) reads GET, and while the fence is still
+     * ahead of it, turns the spare commands into an interrupt and sleeps until
+     * that comes. So whatever runs after the fence must find GET past it. */
+    {
+        const uint32_t fence = 0x4000u, after = fence + 0x18u;
+        unsigned first = seen_count;
+
+        put(fence, (1u << 18) | 0x1D70u);
+        put(fence + 0x04u, 8);
+        put(fence + 0x08u, (1u << 18) | 0x1D90u);
+        put(fence + 0x0Cu, 0);
+        put(fence + 0x10u, (1u << 18) | 0x1D90u);
+        put(fence + 0x14u, 0);
+        put(after, (1u << 18) | 0x0440u);
+        put(after + 4u, 220);
+        dma_get = fence;
+        nv2a_pb_resync(fence);
+        nv2a_pb_scan_staged_ring(after + 8u);
+        REQUIRE(seen_count == first + 4 && observed(first, 0x1D70, 8) &&
+                observed(first + 3, 0x0440, 220),
+                "the staged ring walk runs a fence and what follows");
+        REQUIRE(seen[first].get == fence && seen[first + 1].get == fence + 0x08u &&
+                seen[first + 2].get == fence + 0x10u && seen[first + 3].get == after &&
+                dma_get == after + 8u,
+                "GET shows how far the staged ring walk has got");
     }
 
     REQUIRE(VirtualFree(memory, 0, MEM_RELEASE), "free synthetic physical memory");

@@ -133,6 +133,8 @@ static int run_render_test(void)
     unsigned pipelines_after;
     double pipeline_ms;
     double pipeline_max_ms;
+    uint64_t conflicts;
+    unsigned step;
     unsigned i;
 
     memset(&surface, 0, sizeof surface);
@@ -169,6 +171,23 @@ static int run_render_test(void)
     for (i = 0; i < 16; ++i)
         CHECK(pixels[i] == 0xFF1122CC,
               "GPU frame wins a conflicting guest surface write");
+    /* The game does this once per flip, long after the reports have stopped. */
+    conflicts = bruteforce_vulkan_test_guest_conflicts();
+    CHECK(conflicts, "a conflicting guest write is counted");
+    for (step = 0; step < 24; ++step) {
+        bruteforce_vulkan_test_clear(&surface, &state, 0x40, 0xFF000000 | (step + 1), 0);
+        pixels[step % 16] ^= 0x00800000u;
+        CHECK(bruteforce_vulkan_test_readback(color_va), "read back a repeated conflict");
+        for (i = 0; i < 16; ++i)
+            CHECK(pixels[i] == (0xFF112200 | (step + 1)),
+                  "GPU frame wins every conflicting guest write");
+        CHECK(bruteforce_vulkan_test_guest_conflicts() == ++conflicts,
+              "each conflicting guest write is counted once");
+    }
+    bruteforce_vulkan_test_clear(&surface, &state, 0x40, 0xFF0000CC, 0);
+    CHECK(bruteforce_vulkan_test_readback(color_va) && pixels[5] == 0xFF1122CC &&
+          bruteforce_vulkan_test_guest_conflicts() == conflicts,
+          "a frame without guest writes is no conflict");
     memset(&alias_texture, 0, sizeof alias_texture);
     alias_texture.offset = color_va;
     alias_texture.width = alias_texture.height = 4;
@@ -3231,6 +3250,105 @@ static int measure_vertex_programs(const Nv2aSurface *surface,
     return 1;
 }
 
+/*
+ * What a frame costs the renderer's own thread, apart from any title: draws that
+ * each check one of many textures for changes, and the picture written back to
+ * guest memory. The sizes follow scripted play on 2026-12-30: about 53 KB per
+ * check, a few hundred textures, all inside one allocation of tens of megabytes.
+ */
+static int measure_frame_work(const Nv2aRenderState *state)
+{
+    enum { WIDTH = 640, HEIGHT = 480, TEXTURES = 160, SPACING = 0x10000,
+           TEX_W = 128, TEX_H = 104, DRAWS = 800, ROUNDS = 8 };
+    const uint32_t arena = XBOX_CONTIG_BASE + 0x800000;
+    const uint32_t texture_va = arena + 0x1800000;
+    Nv2aRenderState own = *state;
+    Nv2aSurface surface;
+    Nv2aXVertex quad[6];
+    Nv2aXBatch batch;
+    Nv2aCombiner combiner;
+    double best[2] = { 1e9, 1e9 }, readback = 1e9, started, elapsed;
+    unsigned i, round, textured;
+
+    xbox_ContiguousClaim(arena, 40u << 20);
+    for (i = 0; i < TEXTURES; ++i) {
+        uint32_t *texels = (uint32_t *)((uintptr_t)texture_va + i * SPACING +
+                                        xbox_GetMemoryOffset());
+        unsigned texel;
+        for (texel = 0; texel < TEX_W * TEX_H; ++texel)
+            texels[texel] = 0xFF000000u | ((texel + i) * 2654435761u >> 8);
+    }
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = arena;
+    surface.width = WIDTH;
+    surface.height = HEIGHT;
+    surface.pitch = WIDTH * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    own.zeta_va = arena + 0x200000;
+    memset(quad, 0, sizeof quad);
+    for (i = 0; i < 6; ++i) {
+        unsigned corner = "012213"[i] - '0';
+        quad[i].x = corner & 1 ? 2.0f : 0.0f;
+        quad[i].y = corner & 2 ? 2.0f : 0.0f;
+        quad[i].z = 1000.0f;
+        quad[i].rhw = quad[i].fog = quad[i].tc[0][3] = 1.0f;
+        quad[i].tc[0][0] = corner & 1 ? 1.0f : 0.0f;
+        quad[i].tc[0][1] = corner & 2 ? 1.0f : 0.0f;
+    }
+    memset(&combiner, 0, sizeof combiner);
+    combiner.control = 1;
+    combiner.stage_program = 1;
+    combiner.color_icw[0] = 8u << 24 | 0x20u << 16;
+    combiner.color_ocw[0] = 0xCu << 8;
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &own;
+    batch.rc = &combiner;
+    batch.tex_normalized[0] = 1;
+    batch.tex[0].width = TEX_W;
+    batch.tex[0].height = TEX_H;
+    batch.tex[0].pitch = TEX_W * 4;
+    batch.tex[0].color = 0x12;
+    batch.tex[0].addr_u = batch.tex[0].addr_v = 1;
+    batch.tex[0].levels = 1;
+    batch.tex[0].filter = (2u << 16) | (2u << 24);
+    set_clear_rect(0, 0, 0x1000, 0x1000);
+    bruteforce_vulkan_test_clear(&surface, &own, 0xF3, 0xFF000000, 0xFFFFFF00);
+    for (round = 0; round < ROUNDS; ++round) {
+        for (textured = 0; textured < 2; ++textured) {
+            batch.tex_valid[0] = textured;
+            started = cost_ms();
+            for (i = 0; i < DRAWS; ++i) {
+                batch.tex[0].offset = texture_va + i % TEXTURES * SPACING;
+                bruteforce_vulkan_test_xdraw(&surface, &batch);
+            }
+            elapsed = cost_ms() - started;
+            if (round && elapsed < best[textured])  /* the first one uploads */
+                best[textured] = elapsed;
+            CHECK(bruteforce_vulkan_test_readback(surface.color_va),
+                  "read the measured picture back");
+        }
+        /* The GPU has nothing left to do here but this draw and the copy. */
+        bruteforce_vulkan_test_xdraw(&surface, &batch);
+        started = cost_ms();
+        CHECK(bruteforce_vulkan_test_readback(surface.color_va),
+              "read a finished picture back");
+        elapsed = cost_ms() - started;
+        if (round && elapsed < readback)
+            readback = elapsed;
+    }
+    puts("work on the renderer's own thread, best of 7");
+    printf("  %-32s %9.2f us per draw\n", "draw, no texture", best[0] * 1e3 / DRAWS);
+    printf("  %-32s %9.2f us per draw\n", "draw, one texture of 53 KB",
+           best[1] * 1e3 / DRAWS);
+    printf("  %-32s %9.2f us\n", "one check for changes",
+           (best[1] - best[0]) * 1e3 / DRAWS);
+    printf("  %-32s %9.2f us\n", "one 640x480 picture read back", readback * 1e3);
+    return 1;
+}
+
 static int run_cost_measurement(const char *xbe_path)
 {
     enum { WIDTH = 640, HEIGHT = 480, TEXELS = 256 };
@@ -3353,6 +3471,8 @@ static int run_cost_measurement(const char *xbe_path)
     }
     if (!measure_vertex_programs(&surface, &state, NULL))
         return 0;
+    if (!measure_frame_work(&state))
+        return 0;
     fflush(stdout);
     bruteforce_vulkan_shutdown();
     xbox_MemoryLayoutShutdown();
@@ -3364,7 +3484,10 @@ static int run_tests(const char *xbe_path)
     BruteforceRendererStartupResult result;
     char frame_time[MAX_PATH];
     char step_gate[MAX_PATH];
+    char in_place[8] = "";
     int stepped, timed;
+    if (getenv("RECOMP_GPU_COMPARE_IN_PLACE"))      /* kept for the whole fixture */
+        snprintf(in_place, sizeof in_place, "%s", getenv("RECOMP_GPU_COMPARE_IN_PLACE"));
     if (!initialize_memory(xbe_path))
         return 0;
     CHECK(_putenv_s("RECOMP_PRESENT_VSYNC", "invalid") == 0,
@@ -3418,6 +3541,12 @@ static int run_tests(const char *xbe_path)
     CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION &&
           !bruteforce_vulkan_test_installed(),
           "a positive upscaling bias fails before Vulkan startup");
+    CHECK(_putenv_s("RECOMP_GPU_COMPARE_IN_PLACE", "yes") == 0, "request an unknown comparison");
+    result = bruteforce_vulkan_install(NULL);
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION &&
+          !bruteforce_vulkan_test_installed(),
+          "an unknown comparison option fails before Vulkan startup");
+    CHECK(_putenv_s("RECOMP_GPU_COMPARE_IN_PLACE", in_place) == 0, "restore the comparison");
     CHECK(_putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "") == 0, "clear the upscaling bias");
     CHECK(_putenv_s("RECOMP_GPU_SCALE", "11") == 0,
           "request an out-of-range render scale");

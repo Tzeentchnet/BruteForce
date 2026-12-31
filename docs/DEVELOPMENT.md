@@ -238,8 +238,9 @@ interpreters. To repeat the whole fixture with the interpreters, set
 
 Two modes can be run alone. `--shaders` is that child. `--cost` is a measurement,
 not a test, and takes about 10 seconds: it prints the GPU time per draw, per
-pixel and per vertex for shaders of increasing length. Do not run it while a
-game uses the GPU:
+pixel and per vertex for shaders of increasing length, and then the CPU time of
+a draw, of one check of a cached texture and of one picture read back, with
+sizes taken from play. Do not run it while a game uses the GPU:
 
 ```powershell
 $env:RECOMP_GPU_SCALE = "2"
@@ -315,6 +316,10 @@ slot: with the option off it must fail and exit, with it on it must survive,
 be woken through its wake slot and see the job. The default case takes
 about 2 seconds because it waits out the worker that never wakes.
 
+`memory_regressions` also covers patch 0064: every allocation, free, claim and
+bounds registration moves the identity epoch, and the lookups themselves,
+rejected registrations and repeated frees do not.
+
 `kernel_file_io_log` (patch 0063) checks that a file read or write the host
 refuses logs one line with the host error, handle, length, position, size and
 file, and that reading at the end of a file logs nothing. In the game these
@@ -348,7 +353,8 @@ ordering case under `RECOMP_PGRAPH_TRAP=1`) and the `no-trap` mode (the
 requirement error). `nv2a_pb_constants` includes `nv2a-pb-runs-audit`,
 which checks that `nv2a_pb_exec_run` declines under `RECOMP_GPU_AUDIT=1`.
 `nv2a_pb_walk` runs its bad-jump, nested and loop fail-stops as separate
-processes through `check_error.cmake`. The project's own fixtures for these
+processes through `check_error.cmake`. Its `staged` mode runs the same checks
+on the staged walk, including that `DMA_GET` is written before each command. The project's own fixtures for these
 changes are `tests\test_fence.py` (`event-trap`, `trap-framework`),
 `tests\test_pushbuffer.py`, `tests\test_build.py` and
 `tests\test_bench_performance.py`.
@@ -589,7 +595,8 @@ cmake --build build\smoke --config Release --parallel 4 --target `
   bruteforce_frame_stats_test bruteforce_gpu_audit_test `
   bruteforce_d3d11_test bruteforce_gpu_shared_present_test `
   bruteforce_renderer_startup_test bruteforce_surface_layout_test `
-  bruteforce_vulkan_test
+  bruteforce_guest_snapshot_test bruteforce_vulkan_test
+$env:BRUTEFORCE_TEST_GUEST_SNAPSHOT = "$PWD\build\smoke\Release\bruteforce_guest_snapshot_test.exe"
 $env:BRUTEFORCE_TEST_HOST = "$PWD\build\smoke\Release\bruteforce.exe"
 $env:BRUTEFORCE_TEST_FENCE = "$PWD\build\smoke\Release\bruteforce_fence_test.exe"
 $env:BRUTEFORCE_TEST_CAMERA_TRACE = "$PWD\build\smoke\Release\bruteforce_camera_trace_test.exe"
@@ -615,6 +622,12 @@ python -m pytest -q tests
 For hardware-device coverage as well as WARP, set
 `BRUTEFORCE_TEST_D3D11_HARDWARE=1` before the pytest command.
 The host fixture does not contain game code and cannot run the game.
+
+`tests\test_guest_snapshot.py` covers the in-place comparison of guest memory
+that both renderers use: a change of any byte, guard and no-access pages, freed
+and reused blocks, and other threads that write or allocate meanwhile. It checks
+the answers against a copy followed by a comparison. It does not cover an
+allocation that changes in the middle of one comparison.
 
 The depth-ownership fixture (`test_packed_depth_guest_writes_and_ownership`)
 runs once per depth-probe mode: `pass`, the default, where a pass of the
@@ -817,6 +830,19 @@ rewrites, including guarded base-level fallback under approximate-cache mode.
 Rendered 2D and cube scenes exercise supplied levels, stage-specific clamps,
 the disabled path and 2x physical-scale LOD selection. It does not prove title
 image equivalence, hardware NV2A behavior, resource budgets or performance.
+
+`-k "device_is_checked or lost_device"` runs the checks for a lost device: how often
+the renderer asks for it, that a lost device writes no visibility report, and that
+it stops within one batch of work. The fixture answers "removed" while the real
+device goes on working. To measure what a draw and a report cost the CPU on D3D11
+(not a test, a few seconds, no game running):
+
+```powershell
+$env:RECOMP_GPU_PSCACHE = "0"
+build\smoke\Release\bruteforce_d3d11_test.exe `
+  "$PWD\.deps\xboxrecomp\tools\conformance\test.xbe" gpu-cpu-cost-async-hardware unused
+$env:RECOMP_GPU_PSCACHE = $null
+```
 
 For the checked texture, colour-alias and preparation-diagnostic changes:
 

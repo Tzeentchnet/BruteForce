@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <emmintrin.h>
 
 #include <stdint.h>
 
@@ -130,4 +131,106 @@ int gpu_guest_identity_still_valid(uint32_t va, size_t bytes, int bounds_policy,
     }
     return bounds == expected->bounds &&
            xbox_MemoryLayoutGeneration() == expected->layout;
+}
+
+/*
+ * Whether live guest memory equals the kept bytes. Other threads may write the
+ * guest memory meanwhile, so each guest byte is read once. memcmp does not
+ * promise that: reading a difference a second time, to order it, could end the
+ * comparison as "equal" with the rest unread.
+ */
+static __declspec(noinline) int live_bytes_equal(const uint8_t *live,
+                                                 const uint8_t *kept, size_t bytes)
+{
+    const __m128i zero = _mm_setzero_si128();
+    unsigned i;
+
+    for (; bytes >= 64; bytes -= 64, live += 64, kept += 64) {
+        __m128i difference = zero;
+        for (i = 0; i < 64; i += 16)
+            difference = _mm_or_si128(difference, _mm_xor_si128(
+                _mm_loadu_si128((const __m128i *)(live + i)),
+                _mm_loadu_si128((const __m128i *)(kept + i))));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(difference, zero)) != 0xFFFF)
+            return 0;
+    }
+    for (; bytes; --bytes, ++live, ++kept)
+        if (*(const volatile uint8_t *)live != *kept)
+            return 0;
+    return 1;
+}
+
+/*
+ * A fault while reading [first, end). ReadProcessMemory leaves a guard page
+ * armed, but a direct read disarms it, so put the guard back; the caller then
+ * takes the checked copy, which rejects the page.
+ */
+static int live_read_fault(const EXCEPTION_RECORD *record, uintptr_t first,
+                           uintptr_t end)
+{
+    MEMORY_BASIC_INFORMATION info;
+    uintptr_t address;
+    DWORD old;
+
+    if ((record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION &&
+         record->ExceptionCode != EXCEPTION_IN_PAGE_ERROR &&
+         record->ExceptionCode != EXCEPTION_GUARD_PAGE) ||
+        record->NumberParameters < 2)
+        return EXCEPTION_CONTINUE_SEARCH;
+    address = record->ExceptionInformation[1];
+    if (address < first || address >= end)
+        return EXCEPTION_CONTINUE_SEARCH;
+    if (record->ExceptionCode == EXCEPTION_GUARD_PAGE &&
+        (VirtualQuery((const void *)address, &info, sizeof info) != sizeof info ||
+         !VirtualProtect((void *)address, 1, info.Protect | PAGE_GUARD, &old)))
+        return EXCEPTION_CONTINUE_SEARCH;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static GuestMatch compare_live(uint32_t va, size_t bytes, const void *kept)
+{
+    const uint8_t *live = (const uint8_t *)((uintptr_t)xbox_GetMemoryOffset() + va);
+
+    __try {
+        return live_bytes_equal(live, (const uint8_t *)kept, bytes)
+             ? GUEST_MATCH_SAME : GUEST_MATCH_DIFFERENT;
+    } __except (live_read_fault(GetExceptionInformation()->ExceptionRecord,
+                                (uintptr_t)live, (uintptr_t)live + bytes)) {
+        return GUEST_MATCH_UNKNOWN;
+    }
+}
+
+static int kept_spans_valid(const GuestKeptSpan *spans, unsigned count,
+                            int bounds_policy)
+{
+    uint64_t physical;
+    unsigned i;
+
+    for (i = 0; i < count; ++i)
+        if (!spans[i].kept || !guest_data_span(spans[i].va, spans[i].bytes, &physical) ||
+            !gpu_guest_identity_still_valid(spans[i].va, spans[i].bytes,
+                                            bounds_policy, spans[i].identity))
+            return 0;
+    return count != 0;
+}
+
+GuestMatch gpu_guest_compare(const GuestKeptSpan *spans, unsigned count,
+                             int bounds_policy, uint64_t *checked_epoch)
+{
+    uint64_t epoch = xbox_MemoryIdentityEpoch();
+    GuestMatch match = GUEST_MATCH_SAME;
+    unsigned i;
+
+    if (*checked_epoch != epoch) {
+        if (!kept_spans_valid(spans, count, bounds_policy))
+            return GUEST_MATCH_UNKNOWN;
+        *checked_epoch = epoch;
+    }
+    for (i = 0; i < count && match == GUEST_MATCH_SAME; ++i)
+        match = compare_live(spans[i].va, spans[i].bytes, spans[i].kept);
+    /* As the copy does: the same allocation before and after the read. */
+    if (xbox_MemoryIdentityEpoch() != epoch &&
+        !kept_spans_valid(spans, count, bounds_policy))
+        return GUEST_MATCH_UNKNOWN;
+    return match;
 }

@@ -142,6 +142,14 @@ window. The walker handles the submitted method stream and its
 JUMP and CALL/RETURN control flow; the executor maintains NV2A state and
 dispatches clear, draw, report and flip operations.
 
+The staged walker writes its position to `DMA_GET` before every command
+(framework patch 0065). The game depends on this. When it waits for a fence, it
+may still change two commands behind it so that the GPU wakes it, and it reads
+`DMA_GET` to decide whether there is time. A `DMA_GET` that lags lets the game
+sleep on a wake-up that never comes
+([FINDINGS](FINDINGS.md#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)).
+The optional segment queue still advances `DMA_GET` only after each segment.
+
 Since the v0.19 rebase the framework's method runs (upstream #365) replace
 the local `RECOMP_PB_INDEX_RUNS` option. The runs are always on, a host
 dispatch optimization rather than a synchronization mode. Each walker
@@ -766,7 +774,10 @@ not:
   so projection, physical resources, and the displayed picture cannot
   disagree;
 - device removal or loss reports the failed API operation and stops rather
-  than claiming queued work completed or switching backend.
+  than claiming queued work completed or switching backend. D3D11 asks for the
+  loss once per batch of up to 128 operations, before it writes each visibility
+  report, at each readback and flip, and at intervals while it waits; it does not
+  ask on every draw.
 
 ### Rollout and completion gates
 
@@ -1158,14 +1169,33 @@ bare executable does not, the renderer exposes level 0 only, while retaining
 the guest's declared mip padding for cube-face spacing.
 
 Render-target and enabled depth/stencil aliases are checked before the
-ordinary texture cache. For ordinary successful textures, checked copies
-snapshot the source and, for P8, the programmed palette on each use, and the
-default cache compares those bytes with its retained snapshots. Tracked
+ordinary texture cache. For ordinary successful textures, a checked copy
+snapshots the source and, for P8, the programmed palette. Tracked
 heap/contiguous allocation identities and the mapping generation are checked
 around each copy and are part of cache validity. Known-short ranges and failed
 copies, including guarded or reprotected pages, are rejected; checked reads
 do not clear a guard flag. The CPU texture-decoding fallback uses the same
 immutable input snapshot rather than rereading guest memory.
+
+On every later use both renderers compare all of those bytes again, where they
+lie in guest memory (`gpu_guest_compare` in
+[guest_snapshot.c](../src/gpu/guest_snapshot.c)), and copy only if something is
+different. Vulkan checks its colour surfaces the same way. The answer is the one
+that a copy and a comparison would give:
+
+- Every byte is read, once each. Nothing is sampled, hashed or skipped.
+- The allocation identities are looked up again whenever the framework's
+  identity epoch has moved (patch
+  [0064](../patches/xboxrecomp/0064-memory-identity-epoch.patch)), before and
+  after the comparison. While it stands still, no lookup can answer differently.
+- Anything else, such as a fault, a freed block or a reused address, falls back
+  to the checked copy, which rejects the range as before. A direct read disarms
+  a guard page, unlike `ReadProcessMemory`, so the fault handler arms it again.
+  Another thread that touches the page in between would miss the guard.
+
+`RECOMP_GPU_COMPARE_IN_PLACE=0` copies first on every use, for comparison. The
+approximate D3D11 cache always copies.
+
 The v0.18 framework rebase preserves the upstream heap split/address ordering
 and contiguous-page protection rules while tracking those identities. This
 has synthetic coverage. Bounded audio-on CPU and D3D11 runs reached the same
@@ -1245,6 +1275,11 @@ tracked flip as guest-visible. Before a failed flip, a successful full clear
 or readback can resolve the ambiguity. These checks are not
 atomic: a concurrent reprotection after the preflight can still consume a
 newly set guard or leave a partial write.
+
+The Vulkan readback buffer asks for cached host memory. Memory that is only
+visible and coherent, which both tested drivers list first, is not cached, and a
+readback through it takes six to nine times as long
+([measurement](FINDINGS.md#2026-12-30-the-renderer-thread-uncached-readback-and-copied-textures)).
 
 #### Experimental mipmaps and anisotropy
 

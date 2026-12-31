@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLKIT_DIR = ROOT / ".deps" / "xboxrecomp"
 TOOLKIT_URL = "https://github.com/sp00nznet/xboxrecomp.git"
 TOOLKIT_BASE = "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2"
-TOOLKIT_TREE = "01be0658a16d5f33d2bb93b05fb32dfdf1c82830"
+TOOLKIT_TREE = "c38022a4422f733c54aa4170f873bf18416a4a95"
 LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0002-model-wbinvd.patch",
     ROOT / "patches" / "xboxrecomp" / "0003-synchronize-semaphore-target.patch",
@@ -72,6 +72,8 @@ LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0061-wait-any-skip-null.patch",
     ROOT / "patches" / "xboxrecomp" / "0062-repeat-shared-frame.patch",
     ROOT / "patches" / "xboxrecomp" / "0063-log-failed-file-io.patch",
+    ROOT / "patches" / "xboxrecomp" / "0064-memory-identity-epoch.patch",
+    ROOT / "patches" / "xboxrecomp" / "0065-staged-walk-publishes-get.patch",
 )
 
 # v0.19.0 includes #371 and #365, which retired local patches 0037 and 0046.

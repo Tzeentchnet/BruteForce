@@ -45,7 +45,7 @@ A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
 and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patches
-0062 and 0063 have since changed the tree; see NEXTSTEPS.)
+0062 to 0065 have since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -3828,6 +3828,80 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     neighbouring lines.
     *Before filing:* build and run the fixture on Linux, and rebase on #507 if
     it merges first. Request explicit user approval before any issue, pull
+    request or comment.
+    *Status:* local framework patch; synthetic validation passes. Not filed.
+
+69. **Tell a caller when an allocation lookup could answer differently.**
+    *Problem:* `xbox_ContiguousBlockIdentity`, `xbox_HeapBlockIdentity` and
+    `xbox_GuestBoundsIdentity` (item 46) search a table on every call: back page
+    by page to the block's first page, along the heap's blocks, or through 1,024
+    bounds entries. A renderer that checks a cached texture asks several times
+    per draw, although the answer changes only when memory is allocated or freed.
+    *Evidence:* in Brute Force these lookups took 9.4% of the renderer thread's
+    samples in scripted play. Its textures lie inside contiguous blocks that it
+    allocates at startup, 16 blocks with 40 MB in all, so the search for the
+    first page is long. The whole launch made 26 logged heap allocations.
+    *Change:*
+    [0064-memory-identity-epoch.patch](../patches/xboxrecomp/0064-memory-identity-epoch.patch),
+    generic, in `src/kernel/xbox_memory_layout.c/.h`. `xbox_MemoryIdentityEpoch`
+    returns a counter that moves with every allocation, claim, free, bounds
+    registration or removal, and mapping reset. Each change bumps it under the
+    lock its lookup takes, so a caller that reads the epoch first cannot pair an
+    old answer with a new epoch. It adds a function and changes no behaviour, so
+    it has no switch.
+    *Tests:* `tests/memory_regressions`, all six modes, on Windows: each kind of
+    change moves the epoch, and lookups, rejected registrations, a repeated free
+    and a free that releases nothing do not. The project's own
+    `bruteforce_guest_snapshot_test` uses it while another thread allocates.
+    Not compiled on Linux.
+    *Overlap:* checked 2026-12-30. None of the 502 pull requests returned
+    (through #521) mentions these lookups, an epoch or a texture cache check in
+    its title or text; open #472 is about the CPU renderer's texture cache per
+    thread. The tracking index #184 was read for the same words.
+    *Before filing:* it depends on item 46 and belongs in the same proposal.
+    Build and run the fixture on Linux. Request explicit user approval before any
+    issue, pull request or comment.
+    *Status:* local framework patch; synthetic validation passes. Not filed.
+
+70. **Publish `DMA_GET` while the pushbuffer is walked, not after it.**
+    *Problem:* the local staged walk (patch 0008, `RECOMP_PB_WALK=staged`) wrote
+    `DMA_GET` once, when a whole submission had run. Until then a title reads an
+    old position. XDK D3D uses that distance to decide whether it can still
+    change commands ahead of the GPU: its fence wait turns two spare commands
+    behind the fence into "wait for idle" and "raise an interrupt", checks the
+    distance again, and sleeps on the interrupt's event. If the walker has
+    already passed those commands but `DMA_GET` still says it is far behind, the
+    interrupt never comes and the title's thread sleeps for good.
+    *Evidence:* one Brute Force launch stopped in exactly this state as seen from
+    outside, but its fence state was not recorded, so the cause of that stop is
+    likely and not proven
+    ([FINDINGS](FINDINGS.md#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)).
+    A test program with the real walker and a transcription of the game's wait
+    loses wake-ups with the old walk and none with the new one.
+    *Change:*
+    [0065-staged-walk-publishes-get.patch](../patches/xboxrecomp/0065-staged-walk-publishes-get.patch),
+    generic, in `src/kernel/nv2a_pb_scan.c` and `xbox_memory_layout.c`. The
+    staged walk of the ring now writes `DMA_GET` before every command, as the
+    `dma` walk has done since #162. It has no switch, because it corrects a
+    register that was wrong.
+    *Still open:* two other walks write `DMA_GET` only at the end. One is the
+    optional segment queue (`RECOMP_NV2A_SEGMENTS=1`, local). The other is
+    upstream's default segment scan, found by reading v0.19.0; neither has been
+    reproduced with this wait. #97 moved the default scan's write from before the
+    walk to after it, which is right for reusing the ring but leaves this case.
+    *Tests:* `tests/nv2a_pb_walk` has a `staged` mode that runs every check of
+    the `dma` walk on the staged one; ten of them fail without the change. The
+    project's `bruteforce_pushbuffer_test` changes the commands behind a fence
+    during a walk. The segment, trap and PFB flush fixtures still pass. Windows
+    only so far.
+    *Overlap:* checked 2026-12-31 in the titles and texts of the 502 pull
+    requests returned (through #521) and in the index #184. #162 (merged) made
+    the `dma` walk publish per command and #97 (merged) is described above. Open
+    #231 calls its synchronization before `DMA_GET` is published, and must do so
+    before each write if it is combined with this. None covers this wait.
+    *Before filing:* fold it into 0008 for the staged walk. For the default scan,
+    reproduce the loss first; that part could be filed on its own. Build and run
+    the fixture on Linux. Request explicit user approval before any issue, pull
     request or comment.
     *Status:* local framework patch; synthetic validation passes. Not filed.
 

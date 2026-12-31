@@ -274,6 +274,7 @@ typedef struct VulkanSurface {
     uint8_t *guest_shadow;
     size_t guest_shadow_bytes;
     GuestSpanIdentity guest_identity;
+    uint64_t guest_epoch;           /* when guest_identity was last looked up */
     uint64_t guest_check_flip;
     int gpu_dirty;
     int guest_pending_upload;
@@ -296,6 +297,7 @@ typedef struct VulkanTexture {
     uint32_t faces;
     GuestSpanIdentity source_identity;
     GuestSpanIdentity palette_identity;
+    uint64_t identity_epoch;        /* when both were last looked up */
     uint8_t *snapshot;
     size_t source_bytes;
     size_t palette_bytes;
@@ -560,6 +562,7 @@ typedef struct VulkanState {
     int zpass_enabled;
     int zpass_async;
     int texture_mips;
+    int compare_in_place;
     int texture_aniso;
     int native_present;
     int present_registered;
@@ -927,7 +930,8 @@ static uint32_t find_memory_type(uint32_t bits, VkMemoryPropertyFlags required,
 }
 
 static int create_buffer(VkDeviceSize size, VkBufferUsageFlags usage,
-                         VkMemoryPropertyFlags properties, VulkanBuffer *buffer)
+                         VkMemoryPropertyFlags properties,
+                         VkMemoryPropertyFlags preferred, VulkanBuffer *buffer)
 {
     VkBufferCreateInfo info = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
     VkMemoryRequirements requirements;
@@ -943,7 +947,8 @@ static int create_buffer(VkDeviceSize size, VkBufferUsageFlags usage,
     if (result != VK_SUCCESS)
         return 0;
     s_vk.fn.GetBufferMemoryRequirements(s_vk.device, buffer->buffer, &requirements);
-    type = find_memory_type(requirements.memoryTypeBits, properties, properties);
+    type = find_memory_type(requirements.memoryTypeBits, properties,
+                            properties | preferred);
     if (type == UINT32_MAX)
         return 0;
     allocation.allocationSize = requirements.size;
@@ -1079,6 +1084,22 @@ static void image_barrier(VkCommandBuffer command, VulkanImage *image,
     s_vk.fn.CmdPipelineBarrier(command, source_stage, destination_stage, 0,
                                0, NULL, 0, NULL, 1, &barrier);
     image->layout = new_layout;
+}
+
+/* Waiting for the fence does not by itself let the CPU see the copied bytes. */
+static void make_readback_visible(VkCommandBuffer command,
+                                  const VulkanBuffer *readback)
+{
+    VkBufferMemoryBarrier barrier = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = readback->buffer;
+    barrier.size = VK_WHOLE_SIZE;
+    s_vk.fn.CmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               VK_PIPELINE_STAGE_HOST_BIT, 0,
+                               0, NULL, 1, &barrier, 0, NULL);
 }
 
 /* Round a logical edge to physical pixels exactly as the D3D11 backend does. */
@@ -1439,7 +1460,7 @@ static VulkanUpload slot_upload(VulkanCommandSlot *slot, VkDeviceSize size,
         if (!create_buffer(upload_chunk_size(size), usage,
                            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                           &chunk->buffer))
+                           0, &chunk->buffer))
             runtime_failure("creating an upload buffer", VK_ERROR_OUT_OF_DEVICE_MEMORY);
         s_vk.upload_buffer_creates++;
         offset = 0;
@@ -1457,11 +1478,13 @@ static VulkanBuffer *slot_readback(VulkanCommandSlot *slot, VkDeviceSize size)
 {
     if (slot->readback.buffer && slot->readback.size < size)
         destroy_buffer(&slot->readback);
+    /* The CPU reads this buffer. Memory that is visible but not cached reads at
+     * a few hundred MB/s, and drivers list that type first. */
     if (!slot->readback.buffer &&
         !create_buffer(upload_chunk_size(size), VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                       &slot->readback))
+                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT, &slot->readback))
         runtime_failure("creating a readback buffer", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     return &slot->readback;
 }
@@ -1664,6 +1687,7 @@ static void remember_surface_guest(VulkanSurface *surface,
     memcpy(surface->guest_shadow, s_vk.surface_probe,
            surface->guest_shadow_bytes);
     surface->guest_identity = *identity;
+    surface->guest_epoch = 0;
     surface->guest_check_flip = s_vk.flips;
 }
 
@@ -1774,10 +1798,13 @@ static int upload_surface_guest(VulkanSurface *surface,
     return 1;
 }
 
+enum { VULKAN_CONFLICT_REPORTS = 16 };
+
 static int sync_surface_guest(VulkanSurface *surface,
                               VulkanCommandSlot *slot, int force,
                               int upload)
 {
+    static unsigned reports;
     GuestSpanIdentity identity;
     int identity_changed;
     int bytes_changed;
@@ -1788,6 +1815,28 @@ static int sync_surface_guest(VulkanSurface *surface,
             !upload_surface_guest(surface, slot))
             return 0;
         return 1;
+    }
+    if (s_vk.compare_in_place) {
+        GuestKeptSpan kept;
+        GuestMatch match;
+        kept.va = surface->va;
+        kept.bytes = surface->guest_shadow_bytes;
+        kept.kept = surface->guest_shadow;
+        kept.identity = &surface->guest_identity;
+        match = gpu_guest_compare(&kept, 1, GUEST_BOUNDS_TRACK_IF_REGISTERED,
+                                  &surface->guest_epoch);
+        if (match == GUEST_MATCH_SAME) {
+            surface->guest_check_flip = s_vk.flips;
+            return !(upload && surface->guest_pending_upload) ||
+                   upload_surface_guest(surface, slot);
+        }
+        /* The GPU's picture wins, so the new bytes only matter for a report. */
+        if (match == GUEST_MATCH_DIFFERENT && surface->gpu_dirty &&
+            reports >= VULKAN_CONFLICT_REPORTS) {
+            surface->guest_check_flip = s_vk.flips;
+            s_vk.guest_surface_conflicts++;
+            return 2;
+        }
     }
     if (!snapshot_surface_guest(surface, &identity))
         return 0;
@@ -1800,27 +1849,26 @@ static int sync_surface_guest(VulkanSurface *surface,
     surface->guest_check_flip = s_vk.flips;
     if (changed) {
         if (surface->gpu_dirty) {
-            static unsigned reports;
-            size_t first = SIZE_MAX;
-            size_t last = 0;
-            size_t count = 0;
-            size_t i;
-
             if (identity_changed) {
                 fprintf(stderr, "[GPU-Vulkan] guest allocation identity changed"
                                 " for dirty color surface %08X\n", surface->va);
                 return 0;
             }
-            for (i = 0; i < surface->guest_shadow_bytes; ++i) {
-                if (surface->guest_shadow[i] == s_vk.surface_probe[i])
-                    continue;
-                if (first == SIZE_MAX)
-                    first = i;
-                last = i;
-                count++;
-            }
             s_vk.guest_surface_conflicts++;
-            if (reports++ < 16) {
+            if (reports < VULKAN_CONFLICT_REPORTS) {
+                size_t first = SIZE_MAX;
+                size_t last = 0;
+                size_t count = 0;
+                size_t i;
+                for (i = 0; i < surface->guest_shadow_bytes; ++i) {
+                    if (surface->guest_shadow[i] == s_vk.surface_probe[i])
+                        continue;
+                    if (first == SIZE_MAX)
+                        first = i;
+                    last = i;
+                    count++;
+                }
+                reports++;
                 fprintf(stderr, "[GPU-Vulkan] guest writes raced GPU color work"
                                 " on surface %08X at flip %llu; changed %zu bytes"
                                 " in [%zu,%zu] of %zu (%ux%u pitch %u bpp %u);"
@@ -1831,7 +1879,8 @@ static int sync_surface_guest(VulkanSurface *surface,
                         surface->guest_shadow_bytes,
                         surface->layout.width, surface->layout.height,
                         surface->layout.pitch, surface->layout.bytes_per_pixel,
-                        reports == 16 ? " (further reports suppressed)" : "");
+                        reports == VULKAN_CONFLICT_REPORTS
+                            ? " (further reports suppressed)" : "");
             }
             return 2;
         }
@@ -3501,6 +3550,29 @@ static VkImageView prepare_surface_texture(VulkanCommandSlot *slot,
     return alias->image.view;
 }
 
+/* Whether a cached texture still holds what guest memory holds, compared where
+ * it lies. A no may also mean that this could not be told: copy and see. */
+static int texture_unchanged(VulkanTexture *entry, const Nv2aTexture *texture,
+                             size_t source_bytes, size_t palette_bytes)
+{
+    GuestKeptSpan kept[2];
+
+    if (entry->source_bytes != source_bytes ||
+        entry->palette_bytes != palette_bytes)
+        return 0;
+    kept[0].va = texture->offset;
+    kept[0].bytes = source_bytes;
+    kept[0].kept = entry->snapshot;
+    kept[0].identity = &entry->source_identity;
+    kept[1].va = texture->palette;
+    kept[1].bytes = palette_bytes;
+    kept[1].kept = entry->snapshot + source_bytes;
+    kept[1].identity = &entry->palette_identity;
+    return gpu_guest_compare(kept, palette_bytes ? 2 : 1,
+                             GUEST_BOUNDS_TRACK_IF_REGISTERED,
+                             &entry->identity_epoch) == GUEST_MATCH_SAME;
+}
+
 static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
                            const Nv2aTexture *texture, int cube, unsigned stage,
                            VkImageView *view, VkSampler *sampler)
@@ -3566,19 +3638,55 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
         *sampler = s_vk.white_sampler;
         return 0;
     }
+    palette_entries = texture->color == 0x0B
+                    ? nv2a_p8_palette_entries(texture->palette_entries) : 0;
     perf_start = vulkan_perf_begin();
-    if (!snapshot_texture(texture, faces, stage, &layout,
-                          &palette_entries, &source_bytes,
-                          &palette_bytes, &source_identity, &palette_identity)) {
-        fprintf(stderr, "[GPU-Vulkan] unsupported or invalid texture layout 0x%02X"
-                        " at %08X\n", texture->color, texture->offset);
-        abort();
+    entry = find_cached_texture(texture, palette_entries, faces);
+    vulkan_perf_finish_call(
+        perf_start, &s_vk.perf.lookup_ticks, &s_vk.perf.lookup_calls);
+    cache_hit = 0;
+    if (entry && s_vk.compare_in_place) {
+        source_bytes = layout.span;
+        palette_bytes = (size_t)palette_entries * 4;
+        perf_start = vulkan_perf_begin();
+        cache_hit = texture_unchanged(entry, texture, source_bytes, palette_bytes);
+        if (perf_start) {
+            vulkan_perf_finish_call(
+                perf_start, &s_vk.perf.exact_ticks,
+                &s_vk.perf.exact_checks);
+            s_vk.perf.exact_bytes += source_bytes + palette_bytes;
+        }
     }
-    if (perf_start) {
-        vulkan_perf_finish_call(
-            perf_start, &s_vk.perf.snapshot_ticks,
-            &s_vk.perf.snapshot_calls);
-        s_vk.perf.snapshot_bytes += source_bytes + palette_bytes;
+    if (!cache_hit) {
+        perf_start = vulkan_perf_begin();
+        if (!snapshot_texture(texture, faces, stage, &layout,
+                              &palette_entries, &source_bytes,
+                              &palette_bytes, &source_identity, &palette_identity)) {
+            fprintf(stderr, "[GPU-Vulkan] unsupported or invalid texture layout 0x%02X"
+                            " at %08X\n", texture->color, texture->offset);
+            abort();
+        }
+        if (perf_start) {
+            vulkan_perf_finish_call(
+                perf_start, &s_vk.perf.snapshot_ticks,
+                &s_vk.perf.snapshot_calls);
+            s_vk.perf.snapshot_bytes += source_bytes + palette_bytes;
+        }
+        snapshot_bytes = source_bytes + palette_bytes;
+        perf_start = entry ? vulkan_perf_begin() : 0;
+        cache_hit = entry && entry->snapshot_bytes == snapshot_bytes &&
+                    entry->source_bytes == source_bytes &&
+                    entry->palette_bytes == palette_bytes &&
+                    same_guest_identity(&entry->source_identity, &source_identity) &&
+                    (!palette_bytes ||
+                     same_guest_identity(&entry->palette_identity, &palette_identity)) &&
+                    memcmp(entry->snapshot, s_vk.texture_probe, snapshot_bytes) == 0;
+        if (perf_start) {
+            vulkan_perf_finish_call(
+                perf_start, &s_vk.perf.exact_ticks,
+                &s_vk.perf.exact_checks);
+            s_vk.perf.exact_bytes += snapshot_bytes;
+        }
     }
     if (s_vk.texture_mips) {
         if (layout.storage != GPU_TEXTURE_LINEAR &&
@@ -3593,25 +3701,6 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
                  mip_filter_requested(texture->filter))
             mip_fallback("no additional mip levels declared; sampling level 0",
                          texture, stage);
-    }
-    snapshot_bytes = source_bytes + palette_bytes;
-    perf_start = vulkan_perf_begin();
-    entry = find_cached_texture(texture, palette_entries, faces);
-    vulkan_perf_finish_call(
-        perf_start, &s_vk.perf.lookup_ticks, &s_vk.perf.lookup_calls);
-    perf_start = entry ? vulkan_perf_begin() : 0;
-    cache_hit = entry && entry->snapshot_bytes == snapshot_bytes &&
-                entry->source_bytes == source_bytes &&
-                entry->palette_bytes == palette_bytes &&
-                same_guest_identity(&entry->source_identity, &source_identity) &&
-                (!palette_bytes ||
-                 same_guest_identity(&entry->palette_identity, &palette_identity)) &&
-                memcmp(entry->snapshot, s_vk.texture_probe, snapshot_bytes) == 0;
-    if (perf_start) {
-        vulkan_perf_finish_call(
-            perf_start, &s_vk.perf.exact_ticks,
-            &s_vk.perf.exact_checks);
-        s_vk.perf.exact_bytes += snapshot_bytes;
     }
     if (cache_hit) {
         entry->last_use = ++s_vk.texture_serial;
@@ -3715,6 +3804,7 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
     entry->palette_bytes = palette_bytes;
     entry->source_identity = source_identity;
     entry->palette_identity = palette_identity;
+    entry->identity_epoch = 0;
     entry->key = *texture;
     entry->key.palette_entries = palette_entries;
     entry->faces = faces;
@@ -5079,6 +5169,7 @@ static int vulkan_readback_internal(uint32_t color_va, int publish_source)
                   VK_ACCESS_TRANSFER_READ_BIT,
                   VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    make_readback_visible(slot->command, readback);
     slot->operation_count++;
     submit_commands(slot, 1);
     if (present_source)
@@ -6187,6 +6278,8 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
     memset(&s_vk, 0, sizeof s_vk);
     if (!parse_bool_option("RECOMP_VULKAN_VALIDATION", 0, &s_vk.validation, &result) ||
         !parse_bool_option("RECOMP_GPU_MIPS", 0, &s_vk.texture_mips, &result) ||
+        !parse_bool_option("RECOMP_GPU_COMPARE_IN_PLACE", 1,
+                           &s_vk.compare_in_place, &result) ||
         !parse_bool_option("RECOMP_GPU_ANISO", 0, &s_vk.texture_aniso, &result) ||
         !parse_bool_option("RECOMP_VULKAN_PRESENT", 0, &s_vk.native_present, &result) ||
         !parse_bool_option("RECOMP_VULKAN_FIXED_SHADERS", 1, &s_vk.fixed_shaders, &result) ||
@@ -6646,6 +6739,11 @@ void bruteforce_vulkan_test_pipeline_stats(unsigned *count, double *total_ms,
 void bruteforce_vulkan_test_fixed_shaders(int enabled)
 {
     s_vk.fixed_shaders = enabled;
+}
+
+uint64_t bruteforce_vulkan_test_guest_conflicts(void)
+{
+    return s_vk.guest_surface_conflicts;
 }
 
 void bruteforce_vulkan_test_zpass_poll_stats(uint64_t *deferred)

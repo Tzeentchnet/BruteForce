@@ -1,0 +1,250 @@
+diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
+index 23fd889..049c322 100644
+--- a/src/kernel/nv2a_pb_scan.c
++++ b/src/kernel/nv2a_pb_scan.c
+@@ -356,7 +356,7 @@ static int trace_calls(void)
+     return on;
+ }
+ 
+-static void pb_walk(uint32_t put_phys, int publish_get)
++static void pb_walk(uint32_t put_phys, int publish_get, int staged)
+ {
+     const uint8_t *mem = (const uint8_t *)xbox_GetMemoryOffset();
+     uint32_t put = put_phys & PB_PHYS_MASK;
+@@ -380,7 +380,7 @@ static void pb_walk(uint32_t put_phys, int publish_get)
+     }
+     if (s_exec_enabled && publish_get)
+         get_reg = xbox_Nv2aRegPtr(NV2A_USER_DMA_GET);
+-    if (s_exec_enabled && !publish_get) {
++    if (s_exec_enabled && staged) {
+         nv2a_pb_exec_walk_begin();
+     }
+ 
+@@ -535,12 +535,22 @@ static void pb_walk(uint32_t put_phys, int publish_get)
+ 
+ void nv2a_pb_scan(uint32_t put_phys)
+ {
+-    pb_walk(put_phys, 1);
++    pb_walk(put_phys, 1, 0);
+ }
+ 
++/* One captured segment of the RECOMP_NV2A_SEGMENTS queue, which owns GET and
++ * moves it only when the segment is done, so there the fence wait described
++ * above can still sleep for good. */
+ void nv2a_pb_scan_staged(uint32_t put_phys)
+ {
+-    pb_walk(put_phys, 0);
++    pb_walk(put_phys, 0, 1);
++}
++
++/* RECOMP_PB_WALK=staged without that queue: GET says where the walk is, for
++ * the reason given above. */
++void nv2a_pb_scan_staged_ring(uint32_t put_phys)
++{
++    pb_walk(put_phys, 1, 1);
+ }
+ 
+ int nv2a_pb_staged_walk(void)
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 26c89c6..46ca518 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -39,6 +39,7 @@ extern void nv2a_pb_exec_poll(void);
+ extern void nv2a_pb_resync(uint32_t);
+ extern void nv2a_pb_scan_report(void);
+ extern void nv2a_pb_scan_staged(uint32_t);
++extern void nv2a_pb_scan_staged_ring(uint32_t);
+ 
+ /* XBE header field offsets (per xboxdevwiki.net/Xbe) */
+ #define XBE_MAGIC_OFFSET        0x0000
+@@ -2008,7 +2009,7 @@ static DWORD WINAPI nv2a_ack_thread(LPVOID param)
+                         else if (get_written != 0xFFFFFFFFu && get_now != get_written)
+                             nv2a_pb_resync(get_now);
+                         if (last_put && put != last_put)
+-                            nv2a_pb_scan_staged(put);
++                            nv2a_pb_scan_staged_ring(put);
+                     } else {
+                         /* The segment scan, the default: the bytes between
+                          * the previous PUT and this one. The pushbuffer is a
+diff --git a/tests/nv2a_pb_walk/CMakeLists.txt b/tests/nv2a_pb_walk/CMakeLists.txt
+index 08413f4..de23b5e 100644
+--- a/tests/nv2a_pb_walk/CMakeLists.txt
++++ b/tests/nv2a_pb_walk/CMakeLists.txt
+@@ -7,6 +7,7 @@ if(MSVC)
+     target_compile_definitions(nv2a-pb-walk-test PRIVATE _CRT_SECURE_NO_WARNINGS)
+ endif()
+ add_test(NAME nv2a-pushbuffer-walk COMMAND nv2a-pb-walk-test)
++add_test(NAME nv2a-pushbuffer-walk-staged COMMAND nv2a-pb-walk-test staged)
+ foreach(mode bad-jump nested loop)
+     add_test(NAME nv2a-pushbuffer-walk-${mode} COMMAND ${CMAKE_COMMAND}
+         -DPROGRAM=$<TARGET_FILE:nv2a-pb-walk-test> -DMODE=${mode}
+diff --git a/tests/nv2a_pb_walk/nv2a_pb_walk_test.c b/tests/nv2a_pb_walk/nv2a_pb_walk_test.c
+index 2a0a055..b41a129 100644
+--- a/tests/nv2a_pb_walk/nv2a_pb_walk_test.c
++++ b/tests/nv2a_pb_walk/nv2a_pb_walk_test.c
+@@ -5,7 +5,9 @@
+  * The executor and the guest memory are stubbed: the memory is a small buffer
+  * standing in for the contiguous window (physical address P is read at
+  * 0x80000000 | P, as the walk does), and the executor records what it was
+- * given. */
++ * given.
++ *
++ * The "staged" mode runs the same checks on RECOMP_PB_WALK=staged. */
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -77,6 +79,7 @@ void nv2a_pb_exec_walk_begin(void) {}       /* the flip hold's vblank sample */
+ 
+ void nv2a_pb_resync(uint32_t get_phys);
+ void nv2a_pb_scan(uint32_t put_phys);
++void nv2a_pb_scan_staged_ring(uint32_t put_phys);
+ 
+ static int s_fail;
+ #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); s_fail = 1; } } while (0)
+@@ -102,15 +105,31 @@ static void title_sets_get(uint32_t get)
+     nv2a_pb_resync(get);
+ }
+ 
++/* The walk under test: RECOMP_PB_WALK=dma, or the staged walk of the ring. */
++static int s_staged;
++static void scan(uint32_t put_phys)
++{
++    if (s_staged)
++        nv2a_pb_scan_staged_ring(put_phys);
++    else
++        nv2a_pb_scan(put_phys);
++}
++
+ int main(int argc, char **argv)
+ {
+-    const char *mode = argc == 2 ? argv[1] : "";
++    const char *mode = argc == 2 ? argv[1] : "", *walk;
++
++    if (strcmp(mode, "staged") == 0) {
++        s_staged = 1;
++        mode = "";
++    }
++    walk = s_staged ? "staged" : "dma";
+ #ifdef _WIN32
+     _putenv_s("RECOMP_PB_EXEC", "1");
+-    _putenv_s("RECOMP_PB_WALK", "dma");
++    _putenv_s("RECOMP_PB_WALK", walk);
+ #else
+     setenv("RECOMP_PB_EXEC", "1", 1);
+-    setenv("RECOMP_PB_WALK", "dma", 1);
++    setenv("RECOMP_PB_WALK", walk, 1);
+ #endif
+ 
+     /* What the walk refuses stops the process (check_error.cmake): a jump
+@@ -119,16 +138,16 @@ int main(int argc, char **argv)
+         if (strcmp(mode, "bad-jump") == 0) {
+             put(0x900, 0xFFFFFFFCu | 1u);
+             title_sets_get(0x900);
+-            nv2a_pb_scan(0x904);
++            scan(0x904);
+         } else if (strcmp(mode, "nested") == 0) {
+             put(0xD00, 0xD40u | 2u);
+             put(0xD40, 0xD80u | 2u);
+             title_sets_get(0xD00);
+-            nv2a_pb_scan(0xD04);
++            scan(0xD04);
+         } else if (strcmp(mode, "loop") == 0) {
+             put(0xE00, 0xE00u | 1u);
+             title_sets_get(0xE00);
+-            nv2a_pb_scan(0xE04);
++            scan(0xE04);
+         } else {
+             fprintf(stderr, "Unknown mode: %s\n", mode);
+             return 2;
+@@ -148,7 +167,7 @@ int main(int argc, char **argv)
+     put(0x208, 0x00020000u);                               /* RETURN */
+     put(0x400, hdr(1, 0, 0x0308)); put(0x404, 15);
+ 
+-    nv2a_pb_scan(0x408);
++    scan(0x408);
+     CHECK(s_n == 5);
+     expect(0, 0x0100, 11);
+     expect(1, 0x0104, 12);      /* the count walks the method up by 4 */
+@@ -158,7 +177,9 @@ int main(int argc, char **argv)
+ 
+     /* GET is published before each command, so it never runs ahead of the
+      * executor (it is the address of the header being executed), and it ends
+-     * on PUT. */
++     * on PUT. Nor may it lag: XDK D3D reads GET to tell whether the GPU has
++     * yet to reach a fence. If so, it turns the spare commands behind the
++     * fence into a wake-up and sleeps until the GPU runs them. */
+     CHECK(s_seen[0].get == 0x100);
+     CHECK(s_seen[2].get == 0x200);
+     CHECK(s_seen[3].get == 0x110);
+@@ -166,13 +187,13 @@ int main(int argc, char **argv)
+     CHECK(s_get_reg == 0x408);
+ 
+     /* Reaching PUT again does nothing: the walk keeps its own GET. */
+-    nv2a_pb_scan(0x408);
++    scan(0x408);
+     CHECK(s_n == 5);
+ 
+     /* Non-increasing: the same method for every parameter. */
+     put(0x408, 0x40000000u | (3u << 18) | 0x0200u);
+     put(0x40C, 1); put(0x410, 2); put(0x414, 3);
+-    nv2a_pb_scan(0x418);
++    scan(0x418);
+     CHECK(s_n == 8);
+     expect(5, 0x0200, 1);
+     expect(6, 0x0200, 2);
+@@ -190,9 +211,9 @@ int main(int argc, char **argv)
+             sum += (i * 5 + 2) * (i + 1);
+         }
+         put(at + 804, hdr(1, 0, 0x17FC)); put(at + 808, 6);
+-        nv2a_pb_scan(at + 4 + 4 * 10);
++        scan(at + 4 + 4 * 10);
+         CHECK(s_run_words == 10 && s_get_reg == at + 44);
+-        nv2a_pb_scan(at + 812);
++        scan(at + 812);
+         CHECK(s_run_words == 200 && s_run_sum == sum && s_n == n0 + 1);
+         expect(n0, 0x17FC, 6);
+         s_n = n0;
+@@ -203,7 +224,7 @@ int main(int argc, char **argv)
+      * it had got to. */
+     put(0x800, hdr(1, 0, 0x0314)); put(0x804, 21);
+     title_sets_get(0x800);
+-    nv2a_pb_scan(0x808);
++    scan(0x808);
+     CHECK(s_n == 9);
+     expect(8, 0x0314, 21);
+ 
+@@ -216,7 +237,7 @@ int main(int argc, char **argv)
+     title_sets_get(0xA00);
+     s_title_moves_get_at = 0x0400;
+     s_title_get = 0xB00;
+-    nv2a_pb_scan(0xB08);
++    scan(0xB08);
+     s_title_moves_get_at = 0;
+     CHECK(s_n == 11);
+     expect(9, 0x0400, 31);
+@@ -236,21 +257,21 @@ int main(int argc, char **argv)
+         put(0xC00, hdr(4, 0, 0x0500)); put(0xC04, 41);
+         put(0xC08, hdr(1, 0, 0x0600)); put(0xC0C, 43);
+         put(0xC10, 0x00000000u);       put(0xC14, hdr(1, 0, 0x0700)); put(0xC18, 71);
+-        nv2a_pb_scan(0xC08);
++        scan(0xC08);
+         CHECK(s_n == n0 + 1);
+         expect(n0, 0x0500, 41);
+         CHECK(s_get_reg == 0xC08);
+-        nv2a_pb_scan(0xC08);                               /* nothing moves */
++        scan(0xC08);                               /* nothing moves */
+         CHECK(s_n == n0 + 1);
+ 
+-        nv2a_pb_scan(0xC14);                               /* PUT moves: three more */
++        scan(0xC14);                               /* PUT moves: three more */
+         CHECK(s_n == n0 + 4);
+         expect(n0 + 1, 0x0504, hdr(1, 0, 0x0600));
+         expect(n0 + 2, 0x0508, 43);
+         expect(n0 + 3, 0x050C, 0);
+         CHECK(s_get_reg == 0xC14);
+ 
+-        nv2a_pb_scan(0xC1C);                               /* and a header after it */
++        scan(0xC1C);                               /* and a header after it */
+         CHECK(s_n == n0 + 5);
+         expect(n0 + 4, 0x0700, 71);
+     }

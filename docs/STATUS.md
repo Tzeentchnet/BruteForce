@@ -130,6 +130,14 @@ North American executable.
   79 flips per second instead of 65, and the still scene at 42 instead of 39, in
   one launch each. All renderers use this code, but only Vulkan on the Radeon has
   been measured ([FINDINGS](FINDINGS.md#2026-12-30-cpu-cost-the-fence-hook-checked-memory-on-every-fence)).
+  **Faster again, measured only in part:** the Vulkan renderer copied far more
+  memory than it needed. Without that, the first scenes of the tutorial run 1.7 to
+  2.4 times as fast on the Radeon. That launch then locked up (see below), so
+  longer play has not been measured
+  ([FINDINGS](FINDINGS.md#2026-12-30-the-renderer-thread-uncached-readback-and-copied-textures)).
+  D3D11 on an RTX 5070 ran scripted play at 115 flips per second. Two needless
+  calls per draw that it showed are now fixed, but not yet measured in the game
+  ([FINDINGS](FINDINGS.md#2026-12-31-a-d3d11-launch-two-needless-calls-per-draw)).
   In the first launch, making the shaders stops the game for about 5 seconds when
   the tutorial loads. In a second launch the driver had kept them and this stop
   was gone
@@ -268,10 +276,16 @@ North American executable.
   2026-12-30 did not. The cause is unknown; `xbox_kernel.log` now records the
   Windows error if it happens again
   ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
-- Reported and still open: a freeze at a tutorial prompt (#11), a black
-  screen that Synchronous visibility avoids (#8), heavy depth-of-field blur
-  (#9), and a character standing waist-deep in a hillside (#10). None has a
-  known cause.
+- **Lockup in play, likely fixed 2026-12-30, not proven.** The picture could stop
+  for good while sound went on. One benchmark launch did this. The game waited for
+  a signal from the renderer that a fault in the framework could lose. The fault is
+  reproduced in a test program and fixed (framework patch 0065), but that launch
+  did not record enough to prove the cause. The freeze that a player reported at a
+  tutorial prompt (#11) looks the same and may be the same fault
+  ([FINDINGS](FINDINGS.md#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)).
+- Reported and still open, with no known cause: a black screen that Synchronous
+  visibility avoids (#8), heavy depth-of-field blur (#9), and a character standing
+  waist-deep in a hillside (#10).
 - The pinned framework is now xboxrecomp v0.19.0 (rebased 2026-12-11). Its
   clean patch replay, framework tests, synthetic fixtures and regeneration
   pass. Discovery matches the v0.18 generation exactly. Bounded one-core,

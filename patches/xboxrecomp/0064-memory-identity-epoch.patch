@@ -1,0 +1,215 @@
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 53ea529..26c89c6 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -80,6 +80,24 @@ static uint64_t next_memory_identity(void)
+     }
+ }
+ 
++/* Moves with every change that lets an identity lookup answer differently.
++ * Bumped where the change is made, under the lock its lookup takes: a caller
++ * that reads the epoch, then looks up, can never pair an old answer with the
++ * new epoch. */
++static volatile LONGLONG g_identity_epoch = 1;
++
++static void identities_changed(void)
++{
++    LONGLONG old = InterlockedCompareExchange64(&g_identity_epoch, 0, 0), seen;
++    while ((seen = InterlockedCompareExchange64(&g_identity_epoch, old + 1, old)) != old)
++        old = seen;
++}
++
++uint64_t xbox_MemoryIdentityEpoch(void)
++{
++    return (uint64_t)InterlockedCompareExchange64(&g_identity_epoch, 0, 0);
++}
++
+ uint64_t xbox_MemoryLayoutGeneration(void)
+ {
+     return (uint64_t)InterlockedCompareExchange64(&g_layout_generation, 0, 0);
+@@ -91,6 +109,7 @@ static void advance_layout_generation(void)
+     LONGLONG next = (LONGLONG)next_memory_identity();
+     while (InterlockedCompareExchange64(&g_layout_generation, next, old) != old)
+         old = InterlockedCompareExchange64(&g_layout_generation, 0, 0);
++    identities_changed();
+ }
+ 
+ /* Actual mapped RAM for this run; see the header. Default retail 64 MB. */
+@@ -4405,6 +4424,7 @@ static uint32_t heap_carve_block(int i, uint32_t size, uint32_t alignment)
+     g_heap_blocks[i].size = size;
+     g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
+     g_heap_blocks[i].identity = next_memory_identity();
++    identities_changed();
+     if (back && !heap_insert_free(i + 1, start + size, back))
+         g_heap_blocks[i].size += back;   /* table full: keep it attached */
+     memset((void *)((uintptr_t)start + g_memory_offset), 0, size);
+@@ -4672,6 +4692,7 @@ static void contig_take(uint32_t first, uint32_t n)
+     memset(&g_contig_used[first], 1, n);
+     g_contig_len[first] = n;
+     g_contig_identity[first] = next_memory_identity();
++    identities_changed();
+     g_contig_pages_in_use += n;
+     if (g_contig_pages_in_use > g_contig_peak_pages)
+         g_contig_peak_pages = g_contig_pages_in_use;
+@@ -4855,6 +4876,7 @@ int xbox_ContiguousFree(uint32_t va)
+     }
+     memset(&g_contig_used[first], 0, n);
+     g_contig_len[first] = 0;
++    identities_changed();
+     g_contig_pages_in_use -= n;
+     if (first < g_contig_first_free)
+         g_contig_first_free = first;
+@@ -5177,6 +5199,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
+             }
+             g_heap_blocks[i].free = 0; g_heap_blocks[i].named = 0;
+             g_heap_blocks[i].identity = next_memory_identity();
++            identities_changed();
+             result = g_heap_blocks[i].addr;
+             memset((void *)((uintptr_t)result + g_memory_offset), 0, size);
+             return result;
+@@ -5233,6 +5256,7 @@ static uint32_t heap_alloc_locked(uint32_t size, uint32_t alignment)
+         g_heap_blocks[g_heap_block_count].free = 0; g_heap_blocks[g_heap_block_count].named = 0;
+         g_heap_blocks[g_heap_block_count].identity = next_memory_identity();
+         g_heap_block_count++;
++        identities_changed();
+     }
+ 
+     g_heap_alloc_count++;
+@@ -5357,6 +5381,7 @@ int xbox_GuestBoundsRegister(uint32_t va, uint32_t bytes)
+         struct GuestBounds *b = &g_guest_bounds[slot];
+         b->va = va; b->size = bytes; b->identity = identity;
+         b->parent = parent; b->layout = layout;
++        identities_changed();
+     }
+     ReleaseSRWLockExclusive(&g_guest_bounds_lock);
+     return slot >= 0;
+@@ -5369,6 +5394,7 @@ int xbox_GuestBoundsUnregister(uint32_t va)
+     for (i = 0; i < XBOX_GUEST_BOUNDS_MAX; ++i)
+         if (g_guest_bounds[i].identity && g_guest_bounds[i].va == va) {
+             memset(&g_guest_bounds[i], 0, sizeof g_guest_bounds[i]);
++            identities_changed();
+             found = 1;
+             break;
+         }
+@@ -5426,6 +5452,7 @@ void xbox_HeapFree(uint32_t xbox_va)
+             continue;
+         }
+         g_heap_blocks[i].free = 1; g_heap_blocks[i].named = 0;
++        identities_changed();
+         if (++matched % 512 == 0) {
+             fprintf(stderr, "  [HEAP] frees=%d matched=%d blocks=%d\n",
+                     frees, matched, g_heap_block_count);
+diff --git a/src/kernel/xbox_memory_layout.h b/src/kernel/xbox_memory_layout.h
+index 8f93f88..eee769b 100644
+--- a/src/kernel/xbox_memory_layout.h
++++ b/src/kernel/xbox_memory_layout.h
+@@ -236,6 +236,11 @@ uint64_t xbox_MemoryLayoutGeneration(void);
+ int xbox_GuestBoundsRegister(uint32_t va, uint32_t bytes);
+ int xbox_GuestBoundsUnregister(uint32_t va);
+ uint64_t xbox_GuestBoundsIdentity(uint32_t va, uint32_t *remaining);
++/* Changes whenever one of the identity lookups above, or the mapping
++ * generation, could answer differently. Each lookup searches a table, so a
++ * caller that asks about the same addresses often can read the epoch, look up
++ * once, and keep the answer until the epoch moves. Never 0. */
++uint64_t xbox_MemoryIdentityEpoch(void);
+ /* High-water mark (never decreases) and current usage, in bytes. */
+ uint32_t xbox_ContiguousAllocatedBytes(void);
+ /* One byte per 4 KB page of the window, nonzero while the page is allocated
+diff --git a/tests/memory_regressions/test_main.c b/tests/memory_regressions/test_main.c
+index 6f78eff..6363027 100644
+--- a/tests/memory_regressions/test_main.c
++++ b/tests/memory_regressions/test_main.c
+@@ -89,6 +89,16 @@ static uint32_t scratch;                 /* guest VA of a 64 KB block */
+ static uint32_t slot_va[N_SLOTS];
+ static int failures;
+ 
++/* Whether the identity epoch moved since the last time this was asked. */
++static int epoch_moved(void)
++{
++    static uint64_t last;
++    uint64_t now = xbox_MemoryIdentityEpoch();
++    int moved = now != last;
++    last = now;
++    return moved;
++}
++
+ static uint32_t *G(uint32_t va)
+ {
+     return (uint32_t *)((uintptr_t)va + xbox_GetMemoryOffset());
+@@ -226,6 +236,7 @@ int main(int argc, char **argv)
+     char d[160];
+     int i;
+     uint64_t before_layout = xbox_MemoryLayoutGeneration(), live_layout;
++    uint64_t before_epoch = xbox_MemoryIdentityEpoch();
+ 
+     setvbuf(stdout, NULL, _IONBF, 0);
+     if (!reclaim && !ext && !avoid && !split_off && strcmp(mode, "default")) {
+@@ -255,6 +266,8 @@ int main(int argc, char **argv)
+     live_layout = xbox_MemoryLayoutGeneration();
+     check(live_layout && live_layout != before_layout,
+           "mapping initialization changes its identity", NULL);
++    check(epoch_moved() && xbox_MemoryIdentityEpoch() != before_epoch,
++          "mapping initialization moves the identity epoch", NULL);
+ 
+     {
+         uint32_t remaining;
+@@ -266,9 +279,15 @@ int main(int argc, char **argv)
+               "register an untracked logical suballocation", NULL);
+         first = xbox_GuestBoundsIdentity(0x1010, &remaining);
+         check(first && remaining == 48, "untracked range has independent bounds", NULL);
++        check(epoch_moved(), "registering bounds moves the identity epoch", NULL);
++        check(!xbox_GuestBoundsRegister(0x1000, 64) && !epoch_moved(),
++              "a rejected registration leaves the epoch alone", NULL);
++        check(!xbox_GuestBoundsUnregister(0x2000) && !epoch_moved(),
++              "unregistering nothing leaves the epoch alone", NULL);
+         check(xbox_GuestBoundsUnregister(0x1000) &&
+               !xbox_GuestBoundsIdentity(0x1010, &remaining),
+               "unregister invalidates the logical identity", NULL);
++        check(epoch_moved(), "unregistering bounds moves the identity epoch", NULL);
+         check(xbox_GuestBoundsRegister(0x1000, 64) &&
+               xbox_GuestBoundsIdentity(0x1010, &remaining) != first,
+               "logical range reuse receives a new identity", NULL);
+@@ -706,9 +725,43 @@ int main(int argc, char **argv)
+         }
+     }
+ 
++    /* 10. Everything that can change an identity lookup moves the epoch, and
++     * the lookups themselves do not. Last, because it leaves holes behind. */
++    if (!ext) {
++        uint32_t h, c, at, remaining;
++        epoch_moved();
++        h = xbox_HeapAlloc(4096, 16);
++        check(h && epoch_moved(), "a heap allocation moves the identity epoch", NULL);
++        c = xbox_ContiguousAlloc(0x3000, 4096);
++        check(c && epoch_moved(), "a contiguous allocation moves the identity epoch", NULL);
++        check(xbox_HeapBlockIdentity(h, &remaining) &&
++              xbox_ContiguousBlockIdentity(c + 0x2000, &remaining) &&
++              !xbox_GuestBoundsIdentity(h, &remaining) &&
++              xbox_HeapBlockSize(h) && xbox_ContiguousBlockSize(c) &&
++              xbox_MemoryLayoutGeneration() && !epoch_moved(),
++              "identity lookups leave the epoch alone", NULL);
++        xbox_HeapFree(h);
++        check(epoch_moved(), "a heap free moves the identity epoch", NULL);
++        xbox_HeapFree(h);
++        check(!epoch_moved(), "freeing it twice changes nothing", NULL);
++        check(xbox_HeapAlloc(16, 16) && epoch_moved(),
++              "reuse of a freed heap block moves the identity epoch", NULL);
++        xbox_ContiguousFree(c);
++        check(epoch_moved() == !!xbox_HeapReclaimEnabled(),
++              "a contiguous free moves the epoch when it releases the block", NULL);
++        at = XBOX_CONTIG_BASE + XBOX_CONTIG_SIZE / 2;
++        xbox_ContiguousClaim(at, 4096);
++        check(xbox_ContiguousBlockIdentity(at, NULL) && epoch_moved(),
++              "a claimed block moves the identity epoch", NULL);
++        if (xbox_HeapReclaimEnabled())
++            xbox_ContiguousFree(at);
++    }
++
++    epoch_moved();
+     xbox_MemoryLayoutShutdown();
+     check(xbox_MemoryLayoutGeneration() != live_layout,
+           "mapping shutdown changes its identity", NULL);
++    check(epoch_moved(), "mapping shutdown moves the identity epoch", NULL);
+     {
+         uint32_t remaining;
+         check(!xbox_GuestBoundsIdentity(0x1010, &remaining) && !remaining,

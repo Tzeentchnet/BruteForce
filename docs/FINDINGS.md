@@ -622,6 +622,172 @@ the time. The largest parts:
   timers and other programs slowing this run. This confirms the earlier guess
   about small textured draws.
 
+### 2026-12-30 The renderer thread: uncached readback and copied textures
+
+**The Vulkan renderer spent most of its thread on copying memory. Fixed: the
+first scenes of the tutorial ran 1.7 to 2.4 times as fast on the integrated
+Radeon. That launch then locked up, for another reason
+([below](#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)),
+so the still view and scripted play have not been measured.**
+
+**Causes (observed, profile above).**
+
+- *Uncached memory.* The renderer took the first host-visible memory type for
+  reading the finished picture back. Both tested drivers list an uncached type
+  first, and reading it cost about 2.7 ms of CPU time per flip.
+- *Copied textures.* Each check of a cached texture copied it with
+  `ReadProcessMemory` and then compared the copy: about 800 checks per flip at
+  5.7 microseconds.
+- *Allocation lookups.* Each check asked before and after the copy which
+  allocation the texture belongs to. Each answer needs a search.
+- *A report nobody sees.* When the game had changed a surface, the renderer
+  counted the changed bytes, for a message that is printed 16 times at most.
+
+**The changes.** Readback memory is cached. A texture or surface is compared
+where it lies, byte for byte, and only copied when something differs or cannot be
+read. An allocation is looked up again only after one has changed (framework
+patch 0064). The bytes are only counted while the message is printed. The check is
+as exact as before. `RECOMP_GPU_COMPARE_IN_PLACE=0` copies first again.
+
+**Synthetic result.** `bruteforce_vulkan_test --cost` at twice 480p, best of
+seven, two runs each:
+
+| | RTX 5070 | Radeon |
+|---|---|---|
+| Check of one 53 KB texture, before | 8.9 to 9.6 us | 9.1 to 9.5 us |
+| The same, after | 1.4 to 1.5 us | 1.2 to 1.3 us |
+| One 640x480 readback, before | 2.46 to 2.66 ms | 3.13 to 3.27 ms |
+| The same, after | 0.26 to 0.27 ms | 0.51 to 0.56 ms |
+
+**In the game (observed, one launch each).** Vulkan on the Radeon, 12 raster
+threads, 960x720 window, with sound, generation `20261230-230818-9602b677`,
+executables `24eeb37b6dea` and `f13ad51366c5`. Other programs used 1 to 3.5 cores
+in both. The same introduction scenes, found by their draw counts:
+
+| Seconds after the world appears | Draws | Flips per second, before | After | GPU per flip, before | After |
+|---|---|---|---|---|---|
+| 0.5 to 6 | 814 | 45.2 | 109.5 | 9.01 ms | 6.34 ms |
+| 7.5 to 10.5 | 405, 409 | 81.3 | 141.7 | 6.58 ms | 5.09 ms |
+| 12.5 to 15.5 | 200, 202 | 115.0 | 210.8 | 4.15 ms | 2.92 ms |
+| 16.5 to 18 | 122, 124 | 119.5 | 221.6 | 4.03 ms | 2.83 ms |
+
+- These are flips. Every flip changed the picture, but no labels were reviewed, so
+  they are not a count of distinct world frames.
+- The "before" launch was complete: 76.1 flips per second in scripted play and a
+  23.4 ms median in the still view. There is no "after" for either.
+- One launch each is not the three alternating runs that the plan asks for.
+
+### 2026-12-31 A D3D11 launch: two needless calls per draw
+
+**D3D11 on the RTX 5070 ran scripted play at 115 flips per second. A third of the
+renderer thread went to two calls that the renderer did not need. Both are fixed;
+the game has not been run with the fixes.**
+
+**The launch (observed, one, complete).** Same generation and settings as above,
+executable `074c1e038e20` with the changes above and framework patch 0065, and
+the sampling profiler. There is no earlier launch with these settings to compare.
+
+| | Scripted play | Still view |
+|---|---|---|
+| Flips per second | 115.3 | 51.7 |
+| Median and 99th percentile | 8.4 and 17.3 ms | 19.6 and 25.0 ms |
+| GPU time per flip | 1.8 ms | 4.2 ms |
+
+- These are flips, as above. The longest took 50 ms.
+- The renderer thread was busy 90% of the time, and the game thread spent 66% of
+  its time waiting for it. The renderer thread is still the limit.
+- Another program used the GPU for part of the introduction, and had ended before
+  the measured parts.
+
+**What the renderer thread did (16,533 samples).**
+
+| Share | Work | |
+|---|---|---|
+| 18.0% | asking Windows whether the device is lost | fixed |
+| 14.4% | the benchmark's own GPU timing | only in a benchmark |
+| 14.0% | an environment variable and the length of a shader's source | fixed |
+| 6.7% | comparing textures in place | |
+| 5.5% | other comparisons and copies | |
+| 4.0% | checked copies with `ReadProcessMemory` | |
+
+- **The device check.** The renderer asked before every draw, at every step of a
+  visibility report and at every poll: 557 times for 24 counted draws in a
+  synthetic test, at 0.2 microseconds each. It now asks once per batch of up to
+  128 operations, before each report is written, at each readback and flip, and
+  every quarter of a millisecond while a report is pending. In the same test that
+  is 28 times. A lost device still stops the game before any result reaches it.
+- **The lookup.** `vsh_filter_gs` returns a shader that is made once. Since
+  2026-12-18 it read `RECOMP_GPU_VSH_GS_CLIP` and measured the shader's source
+  first, for every draw with a vertex program: about 1.4 microseconds.
+- **Synthetic result** (`gpu-cpu-cost-async-hardware`, RTX 5070, best of seven,
+  two to four runs): a draw with a vertex program went from 4.3 to 4.9
+  microseconds to 2.2 to 2.3, and a counted draw with its report from 7.1 to 7.6
+  to 3.1 to 3.3. The game made about 580 draws and 240 reports per flip.
+- **The benchmark slows what it measures.** The GPU timing asks Windows about 15
+  times per flip, at about 0.12 ms each on this PC. That is about 1.2 ms of the
+  8.7 ms per flip here. Every launch with GPU timing has this cost, so
+  comparisons between them hold, but the game runs faster without it.
+
+### 2026-12-30 A lockup in play: the pushbuffer walk could lose a wake-up
+
+**One launch stopped for good 19.5 seconds after the tutorial world appeared. The
+likely cause is a fault in the framework's pushbuffer walk that is as old as our
+patch 0008. It is reproduced in a test program and fixed. That it caused this
+lockup is not proven, because the launch did not record the state that would show
+it.**
+
+**What was observed.** Vulkan on the Radeon, executable `f13ad51366c5`, flip
+8,595.
+
+- Flips and draws stopped. The renderer thread went on running and had carried out
+  everything that was submitted.
+- Graphics interrupts fell from 38 to 196 per 10 seconds to none. Vertical blank
+  interrupts, sound and about 1,500 kernel calls per second went on.
+- So the game's main thread was asleep, and nothing woke it. No driver error was
+  logged.
+- A player's freeze at a tutorial prompt (issue #11) looks the same
+  ([above](#2026-12-26-crash-when-mission-1s-reinforcements-arrive)): flips and the pushbuffer
+  stop while interrupts and kernel calls go on.
+
+**How the game waits for the GPU (static reading, North American version).**
+`sub_00371CE0` waits for a fence. If the GPU still seems at least 0x2400 bytes
+away, the game changes two spare commands behind the fence, so that the GPU goes
+idle there and raises an interrupt. It checks the distance again (0x2000 bytes)
+and sleeps until the interrupt. The distance comes from the GPU's read position,
+the `DMA_GET` register.
+
+**The fault (source inspection).** The staged walk, which this port uses, wrote
+`DMA_GET` only after a whole submission. If the renderer passes the fence just as
+the game changes the commands, the register still says that it is far away. The
+renderer has already read the old commands, the interrupt never comes, and the
+game sleeps for ever. The framework's `dma` walk writes the register before every
+command, and a comment in it describes this freeze.
+
+**Reproduced (synthetic).** A program with the framework's real walk and a
+transcription of the game's wait. The first column is how long the game takes
+between looking at the fence and changing the commands.
+
+| Time taken | Old walk: sleeps without a wake-up | New walk, and the `dma` walk |
+|---|---|---|
+| 0.1 us | 3 of 32,007 | 0 |
+| 1 us | 16 of 24,497 | 0 |
+| 5 us | 36 of 14,149 | 0 |
+| 50 us | 34 of 768 | 0 |
+
+- The new walk lost none in 245,476 waits, about 48,500 of them with a sleep.
+- The end state is the same as in the lockup: the fence has passed, the renderer is
+  idle, and everything submitted has been read.
+- A launch makes about 600 to 900 such waits, so a rare stop fits.
+
+**The fix.** Framework patch 0065 writes `DMA_GET` before every command in the
+staged walk. The D3D11 launch above ran to its end with it, but so did most
+launches without it. The optional segment queue (`RECOMP_NV2A_SEGMENTS=1`) still
+writes the register late.
+
+**What would prove it.** At the next stop, read the fence's time, the GPU's
+semaphore, both pushbuffer registers and the changed commands. If the commands are
+still in place behind a fence that has passed, this is the cause.
+
 ### The screens before the tutorial, by draw count
 
 **Each menu draws a constant number of batches while it waits (observed in local

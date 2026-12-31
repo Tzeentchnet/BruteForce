@@ -171,8 +171,15 @@ with #405 and 0055, before mouse aim,
 `00856c864ca37686c4aac27e1dc1ac625404c7cd`. On 2026-12-12, 0052 and 0057
 gained presenter-capture fixture stubs, a test-only change that the trees
 above predate. With 0059 (the presenter's FSR 1) the tree is
-`b61c9ef7f9dbd922b814d3ff6d88322cd788bd64`, and with 0060 (the DPI-aware
-window) `2a98872c74c3f2754cba08d9ffd571c58b89b5c1`.
+`b61c9ef7f9dbd922b814d3ff6d88322cd788bd64`, with 0060 (the DPI-aware
+window) `2a98872c74c3f2754cba08d9ffd571c58b89b5c1`, with 0061 (null handles in
+a wait-any) `72fca06403b68db74f1fe2976728fa10b49b71c6`, with 0062 (repeated
+refreshes keep the shared frame) `483fedfc61221c770368126eb9f362ddc4ebfc0c`,
+with 0063 (the host error behind a failed file access)
+`01be0658a16d5f33d2bb93b05fb32dfdf1c82830`, with 0064 (the memory identity
+epoch) `f0bde6502d82b0725af58e706743e0075c4ccb8e`, and with 0065 (the staged
+walk reports its position before every command)
+`c38022a4422f733c54aa4170f873bf18416a4a95`.
 
 The preceding v0.18.0 pin (`37b61d589168adee3680fabd51805ee81427bf07`, 47
 patches, tree `a4ff697fa73b7b17347f6dc277a8d58bec6afc96`) passed its clean
@@ -781,6 +788,34 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     - *Reference kept:* `BRUTEFORCE_FENCE_RECHECK=1`.
     - *Remaining:* alternating runs, and a measurement with D3D11.
 
+21. **The Vulkan renderer thread copies much less memory (2026-12-30; synthetic,
+    and part of one launch on AMD).** Readback memory is cached. Textures and
+    surfaces are compared where they lie, and only copied when something differs.
+    An allocation is looked up again only after one has changed (framework patch
+    0064). In the first scenes of the tutorial, the Radeon went from 45 to 110 and
+    from 120 to 222 flips per second
+    ([FINDINGS](FINDINGS.md#2026-12-30-the-renderer-thread-uncached-readback-and-copied-textures)).
+    - *Synthetic:* the texture check takes 1.2 to 1.5 microseconds instead of 9, and
+      a readback 0.3 to 0.6 ms instead of 2.5 to 3.3. The new
+      `bruteforce_guest_snapshot_test` covers changed, freed, guarded and
+      unreadable pages, and another thread that allocates during the check. The
+      Vulkan fixture passes on NVIDIA and AMD with validation.
+    - *D3D11* uses the same check for textures.
+    - *Reference kept:* `RECOMP_GPU_COMPARE_IN_PLACE=0`.
+    - *Remaining:* the still view and scripted play. That launch locked up before
+      them, for a reason of its own (section D).
+
+22. **D3D11 no longer makes two needless calls per draw (2026-12-31; synthetic
+    only).** It asked Windows whether the device was lost about 23 times per
+    counted draw, and looked up an environment variable for every draw with a
+    vertex program. Together that was a third of its renderer thread
+    ([FINDINGS](FINDINGS.md#2026-12-31-a-d3d11-launch-two-needless-calls-per-draw)).
+    - *Synthetic:* on an RTX 5070 a draw takes 2.3 microseconds instead of 4.6, and
+      a counted draw with its report 3.2 instead of 7.4. New tests count the
+      questions, and show that a lost device writes no report and stops within
+      one batch of 128 operations.
+    - *Remaining:* a launch of the game with the fix.
+
 ## C. Game audio
 
 **Implemented and verified**
@@ -1061,6 +1096,14 @@ long-session acceptance remain open.
   which drew ground passing under the camera in the fog colour on some
   frames (fixed 2026-12-18; see
   [FINDINGS](FINDINGS.md#2026-12-18-ground-drawn-in-the-fog-colour-with-gpu-vertex-programs)).
+- **The staged pushbuffer walk no longer loses the game's wake-up (2026-12-30;
+  synthetic).** It wrote `DMA_GET` only after a whole submission, so the game could
+  change commands that the renderer had already passed and then sleep for ever.
+  Framework patch 0065 writes it before every command
+  ([UPSTREAM](UPSTREAM.md) item 70). A test program lost up to 34 of 768 wake-ups
+  with the old walk and none of about 48,500 with the new one. This is the likely
+  cause of a lockup in one launch, and perhaps of issue #11, but neither is proven
+  ([FINDINGS](FINDINGS.md#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)).
 
 ## F. Vulkan-default renderer migration
 

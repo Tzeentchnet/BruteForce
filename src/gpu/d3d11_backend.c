@@ -644,8 +644,6 @@ static int ensure_device_for_scale(int scale_requested)
     D3D11_RASTERIZER_DESC rd;
     HRESULT hr;
 
-    if (s_dev)
-        gpu_d3d11_check_device(s_dev, S_OK, "starting GPU work");
     if (s_failed)
         return 0;
     if (s_dev)
@@ -2561,6 +2559,7 @@ typedef struct {
     uint32_t offset, w, h, pitch, color, levels, uploaded_levels, palette, palette_entries;
     uint64_t hash, sparse, palette_hash;
     GuestSpanIdentity source_identity, palette_identity;
+    uint64_t identity_epoch;    /* when both identities were last looked up */
     uint32_t gen, stable, last_use;
     int index_next;
     uint8_t cube, unsupported;
@@ -2580,6 +2579,7 @@ static size_t s_tex_probe_cap;
 static size_t s_tex_snapshot_bytes;
 static GpuTextureDecoder s_texture_decoder;
 static int s_tex_gpu = 1, s_tex_log, s_tex_approx, s_tex_aniso, s_tex_index_enabled = 1;
+static int s_compare_in_place = 1;
 
 static uint64_t hash_bytes(const uint8_t *p, size_t n)
 {
@@ -3334,6 +3334,26 @@ reject:
     return -1;
 }
 
+/* Whether a cached texture still holds what guest memory holds, compared where
+ * it lies. A no may also mean that this could not be told: copy and see. */
+static int texture_unchanged(Tex *e, size_t source_bytes, size_t palette_bytes)
+{
+    GuestKeptSpan kept[2];
+
+    if (e->unsupported || !e->snapshot || e->snapshot_bytes != source_bytes + palette_bytes)
+        return 0;
+    kept[0].va = e->offset;
+    kept[0].bytes = source_bytes;
+    kept[0].kept = e->snapshot;
+    kept[0].identity = &e->source_identity;
+    kept[1].va = e->palette;
+    kept[1].bytes = palette_bytes;
+    kept[1].kept = e->snapshot + source_bytes;
+    kept[1].identity = &e->palette_identity;
+    return gpu_guest_compare(kept, palette_bytes ? 2 : 1, s_tex_strict_bounds,
+                             &e->identity_epoch) == GUEST_MATCH_SAME;
+}
+
 /* The view a stage samples, and the size its texel-space coordinates are
  * divided by (*tw, *th). */
 static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, unsigned stage,
@@ -3432,13 +3452,15 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
     /* Unsupported-format entries depend on metadata and allocation identity,
      * not the inaccessible bytes. Preserve the existing no-read fallback. */
     if (t->color != 0x0B) {
-        uint32_t remaining;
+        uint32_t remaining = 0;
         GuestSpanIdentity current = {0};
-        current.layout = xbox_MemoryLayoutGeneration();
-        current.allocation = guest_allocation_identity(t->offset, &remaining);
-        if (s_tex_strict_bounds)
-            current.bounds = xbox_GuestBoundsIdentity(t->offset, &remaining);
         Tex *negative = tex_descriptor_find(t, cube, 0, layout.levels, NULL);
+        if (negative && negative->unsupported) {
+            current.layout = xbox_MemoryLayoutGeneration();
+            current.allocation = guest_allocation_identity(t->offset, &remaining);
+            if (s_tex_strict_bounds)
+                current.bounds = xbox_GuestBoundsIdentity(t->offset, &remaining);
+        }
         if (negative && negative->unsupported &&
             (!s_tex_strict_bounds || (current.bounds && layout.span <= remaining)) &&
             same_guest_identity(&negative->source_identity, &current)) {
@@ -3466,6 +3488,25 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
         }
     }
     palette_bytes = (size_t)palette_entries * 4;
+    if (s_compare_in_place && !s_tex_approx) {
+        if (perf)
+            perf_start = bruteforce_perf_clock();
+        e = tex_descriptor_find(t, cube, palette_entries, layout.levels,
+                                perf ? &perf_probes : NULL);
+        if (e) {
+            int same = texture_unchanged(e, layout.span, palette_bytes);
+            if (perf)
+                bruteforce_perf_record_texture_exact(layout.span, palette_bytes, same,
+                                                     bruteforce_perf_clock() - perf_start);
+            if (same) {
+                if (perf)
+                    bruteforce_perf_record_texture_lookup(perf_probes, 1, 0);
+                e->last_use = s_gen;
+                *mip_levels = e->uploaded_levels;
+                return e->srv;
+            }
+        }
+    }
     if (palette_bytes > SIZE_MAX - layout.span || !ensure_tex_probe(layout.span + palette_bytes)) {
         fprintf(stderr, "[GPU-D3D11] cannot allocate checked texture snapshot\n");
         return NULL;
@@ -4870,14 +4911,16 @@ static ID3D11GeometryShader *vsh_filter_gs(void)
     static ID3D11GeometryShader *gs;
     static int tried;
     ID3DBlob *blob = NULL;
-    const char *e = getenv("RECOMP_GPU_VSH_GS_CLIP");
-    size_t n = strlen(gpu_vsh_gs_hlsl);
+    const char *e;
     char *src = NULL;
+    size_t n;
     int ok;
 
-    if (tried)
+    if (tried)                  /* first: this runs for every program draw */
         return gs;
     tried = 1;
+    e = getenv("RECOMP_GPU_VSH_GS_CLIP");
+    n = strlen(gpu_vsh_gs_hlsl);
     if (e && e[0] == '0') {
         src = (char *)malloc(sizeof noclip + n);
         if (!src)
@@ -5446,13 +5489,18 @@ static void gpu_work_checkpoint(void)
     s_work_operations = 0;
 }
 
+/* Asking whether the device is lost is a system call, so it is asked once per
+ * batch, not per draw. Submitting work to a lost device completes nothing; a
+ * readback, a report and a flip ask again before the guest sees a result. */
 static void gpu_work_begin(void)
 {
-    gpu_d3d11_check_device(s_dev, S_OK, "submitting GPU work");
     if (s_work_operations >= MAX_GPU_WORK_OPERATIONS)
         gpu_work_checkpoint();
-    if (!s_work_operations && s_work_count == MAX_GPU_WORK_BATCHES)
-        gpu_work_retire();
+    if (!s_work_operations) {
+        gpu_d3d11_check_device(s_dev, S_OK, "submitting GPU work");
+        if (s_work_count == MAX_GPU_WORK_BATCHES)
+            gpu_work_retire();
+    }
     ++s_work_operations;
 }
 
@@ -5576,6 +5624,8 @@ static void report_pending(void)
 {
     double now = qpc_ms();
     if (now - s_rep_last_flush > 0.25) {
+        /* The queries of a lost device may stay pending for ever. */
+        gpu_d3d11_check_device(s_dev, S_OK, "polling a pending visibility report");
         ID3D11DeviceContext_Flush(s_ctx);
         s_rep_last_flush = now;
     }
@@ -5594,28 +5644,32 @@ static void d3d_poll(void)
         BOOL done = FALSE;
         HRESULT hr;
         int i;
-        hr = gpu_d3d11_get_data(s_dev, s_ctx, (ID3D11Asynchronous *)r->event, &done,
-                                sizeof done, D3D11_ASYNC_GETDATA_DONOTFLUSH,
-                                "polling visibility report event");
+        hr = ID3D11DeviceContext_GetData(s_ctx, (ID3D11Asynchronous *)r->event, &done,
+                                         sizeof done, D3D11_ASYNC_GETDATA_DONOTFLUSH);
         if (hr == S_FALSE || (hr == S_OK && !done)) {
             report_pending();
             return;
         }
-        if (hr != S_OK)
+        if (hr != S_OK) {
+            gpu_d3d11_check_device(s_dev, hr, "polling visibility report event");
             query_error("GetData(report event)", hr);
+        }
         for (i = 0; i < r->nq; i++) {
             UINT64 n = 0;
-            hr = gpu_d3d11_get_data(s_dev, s_ctx, (ID3D11Asynchronous *)r->q[i], &n,
-                                    sizeof n, D3D11_ASYNC_GETDATA_DONOTFLUSH,
-                                    "polling visibility query");
+            hr = ID3D11DeviceContext_GetData(s_ctx, (ID3D11Asynchronous *)r->q[i], &n,
+                                             sizeof n, D3D11_ASYNC_GETDATA_DONOTFLUSH);
             if (hr == S_FALSE) {
                 report_pending();
                 return;
             }
-            if (hr != S_OK)
+            if (hr != S_OK) {
+                gpu_d3d11_check_device(s_dev, hr, "polling visibility query");
                 query_error("GetData(occlusion)", hr);
+            }
             sum += normalize_query_count(n, r->divisor[i]);
         }
+        /* The one check that keeps a lost device's count from the guest. */
+        gpu_d3d11_check_device(s_dev, S_OK, "completing visibility report");
         if (r->reset)
             s_rep_running = 0;
         s_rep_running += sum;
@@ -5645,7 +5699,6 @@ static int d3d_zpass_report(uint32_t report_va, uint64_t stamp)
 
     if (!s_zpass_async || !s_dev)
         return 0;
-    gpu_d3d11_check_device(s_dev, S_OK, "starting visibility report");
     gpu_work_begin();
     if (!s_rep && !(s_rep = (Report *)calloc(MAX_REPORTS, sizeof *s_rep))) {
         fprintf(stderr, "[GPU-D3D11] cannot allocate asynchronous reports; using synchronous queries\n");
@@ -6765,6 +6818,7 @@ int bruteforce_d3d11_install(void)
     const char *tex_log = getenv("RECOMP_GPU_TEXLOG");
     const char *tex_approx = getenv("RECOMP_GPU_TEX_CACHE_APPROX");
     const char *tex_index = getenv("RECOMP_GPU_TEX_INDEX");
+    const char *in_place = getenv("RECOMP_GPU_COMPARE_IN_PLACE");
     const char *tex_bounds = getenv("RECOMP_GPU_TEXTURE_BOUNDS");
     const char *tex_mips = getenv("RECOMP_GPU_MIPS");
     const char *tex_aniso = getenv("RECOMP_GPU_ANISO");
@@ -6811,6 +6865,11 @@ int bruteforce_d3d11_install(void)
     if (tex_index && *tex_index && strcmp(tex_index, "0") != 0 &&
         strcmp(tex_index, "1") != 0) {
         fprintf(stderr, "[GPU-D3D11] RECOMP_GPU_TEX_INDEX must be 0 or 1\n");
+        return 0;
+    }
+    if (in_place && *in_place && strcmp(in_place, "0") != 0 &&
+        strcmp(in_place, "1") != 0) {
+        fprintf(stderr, "[GPU-D3D11] RECOMP_GPU_COMPARE_IN_PLACE must be 0 or 1\n");
         return 0;
     }
     if (tex_bounds && *tex_bounds && strcmp(tex_bounds, "0") != 0 &&
@@ -6896,6 +6955,7 @@ int bruteforce_d3d11_install(void)
     s_tex_log = tex_log && strcmp(tex_log, "1") == 0;
     s_tex_approx = tex_approx && strcmp(tex_approx, "1") == 0;
     s_tex_index_enabled = !tex_index || strcmp(tex_index, "0") != 0;
+    s_compare_in_place = !in_place || strcmp(in_place, "0") != 0;
     s_tex_strict_bounds = tex_bounds && strcmp(tex_bounds, "1") == 0;
     s_tex_mips = tex_mips && strcmp(tex_mips, "1") == 0;
     s_tex_aniso = tex_aniso && strcmp(tex_aniso, "1") == 0;

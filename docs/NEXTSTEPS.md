@@ -8,16 +8,19 @@ v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 57 local patches
 and two selected upstream pull requests: open PR #405 (keyboard rebinding)
 and open PR #406 (mouse-layer fixes, aim-only mode and smoothing, three
 commits). Its reconstructed tree is
-`01be0658a16d5f33d2bb93b05fb32dfdf1c82830`: the rebase's tree
+`c38022a4422f733c54aa4170f873bf18416a4a95`: the rebase's tree
 `9575e4dbf5a410d0553bb2a40f35268203062118` plus patches 0053 (CPU clear
 rectangle), 0054 (EEPROM defaults comment), 0055 (controller remapping),
 0056-0058 (mouse aim), 0059 (the presenter's FSR 1), 0060 (a
 DPI-aware framebuffer window), 0061 (null handles in a wait-any), 0062
-(repeated refreshes keep the shared frame) and 0063 (the host error behind a
-failed file read or write), with
-presenter-capture fixture stubs added to 0052 and 0057. 0059-0063 change
+(repeated refreshes keep the shared frame), 0063 (the host error behind a
+failed file read or write), 0064 (a counter that moves when an allocation
+changes) and 0065 (the staged walk reports its position before every command),
+with presenter-capture fixture stubs added to 0052 and 0057. 0059-0065 change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0063 was
+regeneration. The tree before 0065 was
+`f0bde6502d82b0725af58e706743e0075c4ccb8e`, before 0064
+`01be0658a16d5f33d2bb93b05fb32dfdf1c82830`, before 0063
 `483fedfc61221c770368126eb9f362ddc4ebfc0c`, before 0062
 `72fca06403b68db74f1fe2976728fa10b49b71c6`, and before 0061
 `2a98872c74c3f2754cba08d9ffd571c58b89b5c1`. The tree after each of those patches, the rebase's
@@ -688,16 +691,25 @@ changes slightly. Every new option is off by default.
      Two ways: make the clipping step of the vertex shaders cheaper to create,
      or create several at once on other threads.
    - **CPU cost (in progress).** The CPU limits the frame rate on both GPUs. The
-     largest cost, on the game thread, is fixed
-     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 20). The renderer
-     thread is now the likely limit ([profile](FINDINGS.md#2026-12-30-cpu-cost-the-fence-hook-checked-memory-on-every-fence)). In this order:
-     1. Count changed surface bytes only when the report will be printed.
-     2. Make the exact texture check cheaper, without skipping it: avoid the
-        copy when nothing changed, and look up each allocation fewer times. Keep
-        the rules for guarded and freed pages
-        ([RENDERING](RENDERING.md#textures-and-caching)).
-     3. Then look at the write-back of the picture and the fence polls.
-     Afterwards, profile again and compare in alternating runs, once with D3D11.
+     largest cost, on the game thread, is fixed, and so are the largest on the
+     renderer thread of both renderers
+     ([COMPLETED](COMPLETED.md#b-internal-upscaling) items 20 to 22). The renderer
+     thread is still the limit
+     ([profile](FINDINGS.md#2026-12-31-a-d3d11-launch-two-needless-calls-per-draw)).
+     In this order:
+     1. Run the Radeon once more with Vulkan. The launch with the faster renderer
+        thread locked up before the still view and scripted play, so neither has
+        an "after" ([FINDINGS](FINDINGS.md#2026-12-30-the-renderer-thread-uncached-readback-and-copied-textures)).
+     2. Run D3D11 once more, to measure its two fixes against the launch of
+        2026-12-31.
+     3. Then make the benchmark's GPU timing cheaper, for example by asking ten
+        times per second instead of on every flip. It takes about 1.2 ms per flip
+        on the RTX 5070. Not before steps 1 and 2, which compare with launches
+        that had this cost.
+     4. On D3D11, compare the finished picture in place during the write-back, as
+        Vulkan does for surfaces. It is copied twice per flip now.
+     Alternating runs, as the plan asks for, need the user's approval for more
+     launches.
    - Decide about vertices with w = +infinity. The CPU path draws them at w = 1,
      and both GPU renderers drop their triangles
      ([RENDERING](RENDERING.md#vertex-processing-and-pixel-combiners)). Count
@@ -904,8 +916,14 @@ From the 2026-12-26 review of the open issues:
   or in play.
 - **Tutorial freeze (#11).** Flips stop while interrupts and kernel calls
   continue ([FINDINGS](FINDINGS.md#2026-12-26-crash-when-mission-1s-reinforcements-arrive)).
-  Next: a diagnostic that logs each guest thread's state when flips stop for
-  several seconds, then a new log from the player.
+  A local launch stopped in the same way on 2026-12-30. The likely cause, a lost
+  wake-up in the pushbuffer walk, is fixed by patch 0065 but not proven
+  ([FINDINGS](FINDINGS.md#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)).
+  Next: a diagnostic that logs the fence's time, the GPU's semaphore, `DMA_PUT`,
+  `DMA_GET` and each guest thread's state when flips stop for several seconds. Then
+  a release with the fix, and a new log if it still happens.
+- **Segment queue.** `RECOMP_NV2A_SEGMENTS=1` (optional, off) still writes
+  `DMA_GET` late and can lose the same wake-up. Fix it before using it again.
 - **Black screen with asynchronous visibility (#8).** Synchronous fixed it
   for the player. Next: ask for a log and the GPU model.
 - **Depth-of-field blur (#9).** Compare with a console capture before

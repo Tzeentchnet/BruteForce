@@ -16,6 +16,7 @@
 #include <windows.h>
 #include <math.h>
 #include <stdint.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -4546,6 +4547,189 @@ static int test_pipeline_queue(const char *mode, const char *path)
     return 1;
 }
 
+/* Counts how often the renderer asks whether the device is lost, and answers
+ * "removed" on request. The device and its queries go on working, so only the
+ * renderer's own check can keep a result from the guest. */
+typedef HRESULT (STDMETHODCALLTYPE *RemovedReason)(ID3D11Device *);
+static RemovedReason s_real_removed_reason;
+static unsigned s_removed_checks, s_loss_progress, s_loss_completed;
+static uint32_t s_loss_reports;
+static int s_pretend_lost;
+static FILE *s_loss_marker;
+#define DEVICE_CHECK_REPORTS 24u
+
+static HRESULT STDMETHODCALLTYPE counted_removed_reason(ID3D11Device *device)
+{
+    ++s_removed_checks;
+    return s_pretend_lost ? DXGI_ERROR_DEVICE_REMOVED : s_real_removed_reason(device);
+}
+
+static int count_removed_checks(void)
+{
+    ID3D11Device *device = bruteforce_d3d11_test_device();
+    RemovedReason *slot;
+    DWORD old;
+
+    REQUIRE(device != NULL, "D3D11 device for the counted check");
+    slot = (RemovedReason *)&device->lpVtbl->GetDeviceRemovedReason;
+    s_real_removed_reason = *slot;
+    REQUIRE(VirtualProtect(slot, sizeof *slot, PAGE_READWRITE, &old), "open the method table");
+    *slot = counted_removed_reason;
+    REQUIRE(VirtualProtect(slot, sizeof *slot, old, &old), "close the method table");
+    return 1;
+}
+
+static unsigned completed_reports(void)
+{
+    unsigned i, done = 0;
+    for (i = 0; i < DEVICE_CHECK_REPORTS; ++i)
+        done += ((volatile uint32_t *)guest(s_loss_reports + i * 16))[3] == 0;
+    return done;
+}
+
+static void device_loss_aborted(int signal_number)
+{
+    (void)signal_number;
+    if (s_loss_reports)
+        fprintf(s_loss_marker, completed_reports() == s_loss_completed ?
+                " untouched" : " written");
+    else
+        fprintf(s_loss_marker, " after %u", s_loss_progress);
+    fflush(s_loss_marker);
+}
+
+static void counted_quads(uint32_t report)
+{
+    unsigned i;
+    for (i = 0; i < DEVICE_CHECK_REPORTS; ++i) {
+        method(0x17C8, 0);
+        method(0x17CC, 1);
+        screen_quad(0xFF40A020u);
+        method(0x17CC, 0);
+        report_at(report, i);
+    }
+}
+
+static int test_device_checks(const char *mode, const char *path)
+{
+    uint32_t color = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t report = xbox_ContiguousAlloc(0x1000, 4096);
+    LARGE_INTEGER frequency, begin, end;
+    unsigned checks, allowed, i;
+
+    REQUIRE(color && report && (s_loss_marker = fopen(path, "wb")) != NULL,
+            "initialize device check fixture");
+    fprintf(s_loss_marker, "pending");
+    fflush(s_loss_marker);
+    surface(color, B_SIZE, 0);
+    clear(0xF0, 0xFF000000u, 0);
+    screen_quad(0xFF40A020u);                       /* makes every shader and state */
+    if (!count_removed_checks())
+        return 0;
+    bruteforce_d3d11_test_finish_work();
+    REQUIRE(signal(SIGABRT, device_loss_aborted) != SIG_ERR, "watch for the stop");
+
+    if (strstr(mode, "lost-work")) {
+        s_pretend_lost = 1;
+        for (i = 0; i < 400; ++i) {
+            s_loss_progress = i;
+            clear(0xF0, 0xFF000000u | i, 0);
+        }
+        REQUIRE(0, "a lost device stops the submission of work");
+    }
+    QueryPerformanceFrequency(&frequency);
+    QueryPerformanceCounter(&begin);
+    s_removed_checks = 0;
+    counted_quads(report);
+    if (strstr(mode, "lost-report")) {
+        ID3D11DeviceContext_Flush(bruteforce_d3d11_test_context());
+        if (strstr(mode, "ready"))
+            Sleep(200);                             /* the queries have finished */
+        s_loss_reports = report;
+        s_loss_completed = completed_reports();
+        REQUIRE(s_loss_completed < DEVICE_CHECK_REPORTS, "a report is still outstanding");
+        s_pretend_lost = 1;
+    }
+    s_loss_reports = report;
+    for (i = 0; i < 100000 && completed_reports() < DEVICE_CHECK_REPORTS; ++i) {
+        nv2a_pb_exec_poll();
+        Sleep(0);
+    }
+    REQUIRE(!s_pretend_lost, "a lost device stops the polls");
+    QueryPerformanceCounter(&end);
+    checks = s_removed_checks;
+    REQUIRE(completed_reports() == DEVICE_CHECK_REPORTS, "every report arrived");
+    for (i = 0; i < DEVICE_CHECK_REPORTS; ++i)
+        REQUIRE(((uint32_t *)guest(report + i * 16))[2] == B_SIZE * B_SIZE,
+                "every report counts the quad's pixels");
+    /* One check for each report before it is written, one for each batch of
+     * work, and one each quarter of a millisecond while a report is pending. */
+    allowed = DEVICE_CHECK_REPORTS + 2 + 1 +
+              (unsigned)((end.QuadPart - begin.QuadPart) * 4000 / frequency.QuadPart);
+    printf("device checks %u for %u reports, at most %u allowed\n",
+           checks, DEVICE_CHECK_REPORTS, allowed);
+    REQUIRE(checks >= DEVICE_CHECK_REPORTS, "every report is written after a check");
+    REQUIRE(checks <= allowed, "draws and polls do not check the device each time");
+    fprintf(s_loss_marker, " completed");
+    REQUIRE(fclose(s_loss_marker) == 0, "write completed device check marker");
+    return 1;
+}
+
+/* What a draw and a visibility report cost the renderer thread. A measurement,
+ * not a test. */
+static int measure_cpu_cost(void)
+{
+    enum { DRAWS = 4000, REPORTS = 800, REPEATS = 7 };
+    static const Pos p[3] = {{4, 4, 1000, 1}, {8, 4, 1000, 1}, {4, 8, 1000, 1}};
+    static const uint32_t c[3] = {0xFFFFFFFFu, 0xFFFF8080u, 0xFF80FF80u};
+    static const float uv[3][2] = {{0, 0}, {1, 0}, {0, 1}};
+    uint32_t color = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    uint32_t report = xbox_ContiguousAlloc(REPORTS * 16, 4096);
+    double best_draw = 1e9, best_report = 1e9;
+    LARGE_INTEGER frequency, begin, end;
+    unsigned i, repeat;
+
+    REQUIRE(color && vb && report, "allocate cost fixture");
+    QueryPerformanceFrequency(&frequency);
+    for (i = 0; i < 16; ++i)
+        method_float(0x0680 + i * 4, i % 5 == 0 ? 1.0f : 0.0f);
+    method(0x0314, 0);
+    load_program();
+    surface(color, B_SIZE, 0);
+    clear(0xF0, 0xFF000000u, 0);
+    combiners(0);
+    for (repeat = 0; repeat < REPEATS; ++repeat) {
+        double us;
+        bruteforce_d3d11_test_finish_work();
+        QueryPerformanceCounter(&begin);
+        for (i = 0; i < DRAWS; ++i)
+            draw(5, p, c, uv, 3, vb);
+        QueryPerformanceCounter(&end);
+        us = (double)(end.QuadPart - begin.QuadPart) * 1e6 / frequency.QuadPart / DRAWS;
+        if (us < best_draw)
+            best_draw = us;
+        bruteforce_d3d11_test_finish_work();
+        QueryPerformanceCounter(&begin);
+        for (i = 0; i < REPORTS; ++i) {
+            method(0x17C8, 0);
+            method(0x17CC, 1);
+            draw(5, p, c, uv, 3, vb);
+            method(0x17CC, 0);
+            report_at(report, i);
+        }
+        while (((volatile uint32_t *)guest(report + (REPORTS - 1) * 16))[3])
+            nv2a_pb_exec_poll();
+        QueryPerformanceCounter(&end);
+        us = (double)(end.QuadPart - begin.QuadPart) * 1e6 / frequency.QuadPart / REPORTS;
+        if (us < best_report)
+            best_report = us;
+    }
+    printf("cost: %.2f us per program draw, %.2f us per counted draw with its report"
+           " (best of %u)\n", best_draw, best_report, (unsigned)REPEATS);
+    return 1;
+}
+
 static int test_pipeline_readback_failure(const char *mode, const char *path)
 {
     uint32_t color = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
@@ -4906,7 +5090,8 @@ int main(int argc, char **argv)
                        strstr(argv[2], "off") ? "0" : "1") != 0) ||
             (strstr(argv[2], "bc") && _putenv_s("RECOMP_GPU_TEXLOG", "1") != 0) ||
             _putenv_s("RECOMP_GPU_VSH_SYNC", "1") != 0 ||
-            _putenv_s("RECOMP_GPU_VSH_VERIFY", "1") != 0 || !bruteforce_d3d11_install())
+            _putenv_s("RECOMP_GPU_VSH_VERIFY", strstr(argv[2], "cpu-cost") ? "0" : "1") != 0 ||
+            !bruteforce_d3d11_install())
             return 1;
     } else if (strncmp(argv[2], "cpu", 3) != 0) {
         return 2;
@@ -4953,6 +5138,10 @@ int main(int argc, char **argv)
         return test_pipeline_guest_coherence(argv[2]) ? 0 : 1;
     if (strstr(argv[2], "pipeline-16bit"))
         return test_pipeline_16bit() ? 0 : 1;
+    if (strstr(argv[2], "pipeline-device-checks"))
+        return test_device_checks(argv[2], argv[3]) ? 0 : 1;
+    if (strstr(argv[2], "cpu-cost"))
+        return measure_cpu_cost() ? 0 : 1;
     if (strstr(argv[2], "pipeline-queue"))
         return test_pipeline_queue(argv[2], argv[3]) ? 0 : 1;
     if (strstr(argv[2], "pipeline-readback-failure") ||

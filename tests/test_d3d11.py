@@ -125,10 +125,12 @@ def test_detailed_performance_counters(tmp_path):
 ])
 @pytest.mark.parametrize("decoder", ["compute", "software-texture"])
 @pytest.mark.parametrize("strict", ["0", "1"])
-def test_texture_allocation_lifetimes_and_checked_reads(tmp_path, device, decoder, strict):
+@pytest.mark.parametrize("in_place", ["", "0"])
+def test_texture_allocation_lifetimes_and_checked_reads(
+        tmp_path, device, decoder, strict, in_place):
     result = render_compatibility_fixture(
         f"gpu-texture-lifetime-{decoder}-{device}", tmp_path / "unused.raw",
-        RECOMP_GPU_TEXTURE_BOUNDS=strict,
+        RECOMP_GPU_TEXTURE_BOUNDS=strict, RECOMP_GPU_COMPARE_IN_PLACE=in_place,
     )
     assert result.returncode == 0, result.stderr
     assert "texture lifetime, bounds and checked reads verified" in result.stdout
@@ -148,6 +150,14 @@ def test_color_alias_validity_and_bound_target_snapshot(tmp_path, device, scale,
     assert result.returncode == 0, result.stderr
     assert "color surface alias validity verified" in result.stdout
     assert "color surface region aliases verified" in result.stdout
+
+
+def test_compare_in_place_option_rejects_invalid_values(tmp_path):
+    result = render_compatibility_fixture(
+        "gpu-texture-lifetime-warp", tmp_path / "unused.raw",
+        RECOMP_GPU_COMPARE_IN_PLACE="invalid")
+    assert result.returncode != 0
+    assert "RECOMP_GPU_COMPARE_IN_PLACE must be 0 or 1" in result.stderr
 
 
 def test_texture_bounds_option_rejects_invalid_values(tmp_path):
@@ -334,6 +344,18 @@ def test_texture_descriptor_linear_reference_preserves_exact_cache_behavior(tmp_
             assert "using diagnostic linear reference lookup" in result.stderr
         else:
             assert "using diagnostic linear reference lookup" not in result.stderr
+        images.append(output.read_bytes())
+    assert images[0] == images[1]
+
+
+def test_comparing_in_place_draws_what_copying_first_draws(tmp_path):
+    images = []
+    for option in ("0", "1"):
+        output = tmp_path / f"in-place-{option}.raw"
+        result = render_compatibility_fixture(
+            "gpu-cache-rewrite-compute-warp", output, RECOMP_GPU_COMPARE_IN_PLACE=option
+        )
+        assert result.returncode == 0, result.stderr
         images.append(output.read_bytes())
     assert images[0] == images[1]
 
@@ -644,6 +666,49 @@ def test_pipeline_backpressures_work_even_without_flips(tmp_path, device):
     assert result.returncode == 0, result.stderr
     assert "bounded GPU queue verified" in result.stdout
     assert marker.read_bytes() == b"pending completed"
+
+
+@pytest.mark.parametrize("device", [
+    "warp",
+    pytest.param("hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+def test_device_is_checked_per_report_and_batch(tmp_path, device):
+    marker = tmp_path / "check-marker"
+    result = render_compatibility_fixture(f"gpu-pipeline-device-checks-async-{device}", marker)
+    assert result.returncode == 0, result.stderr
+    assert "device checks" in result.stdout
+    assert marker.read_bytes() == b"pending completed"
+
+
+@pytest.mark.parametrize("device", [
+    "warp",
+    pytest.param("hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+@pytest.mark.parametrize("mode", ["lost-report", "lost-report-ready"])
+def test_lost_device_writes_no_visibility_report(tmp_path, device, mode):
+    marker = tmp_path / "check-marker"
+    result = render_compatibility_fixture(
+        f"gpu-pipeline-device-checks-async-{mode}-{device}", marker)
+    assert result.returncode != 0
+    assert "device lost during" in result.stderr
+    assert marker.read_bytes() == b"pending untouched"
+
+
+@pytest.mark.parametrize("device", [
+    "warp",
+    pytest.param("hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+def test_lost_device_stops_within_one_batch_of_work(tmp_path, device):
+    marker = tmp_path / "check-marker"
+    result = render_compatibility_fixture(
+        f"gpu-pipeline-device-checks-async-lost-work-{device}", marker)
+    assert result.returncode != 0
+    assert "device lost during submitting GPU work" in result.stderr
+    stopped = re.fullmatch(rb"pending after (\d+)", marker.read_bytes())
+    assert stopped and int(stopped[1]) <= 128
 
 
 @pytest.mark.parametrize(("mode", "diagnostic"), [

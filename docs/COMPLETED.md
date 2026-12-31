@@ -712,7 +712,8 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     [FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes).
     The table of what a lower size saves stays in
     [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
-17. **Repeated refreshes keep the scaled frame (2026-12-30; synthetic).** At
+17. **Repeated refreshes keep the scaled frame (2026-12-30; synthetic, and in
+    the menus of one D3D11 run).** At
     any internal resolution above 480p, both hardware renderers showed each
     frame at that resolution for one refresh and then its 640x480 copy until
     the next flip. Framework patch
@@ -722,7 +723,9 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     [vulkan_present.c](../src/gpu/vulkan_present.c) fixes Vulkan and reuses
     the upscaled picture. The numbers are in
     [FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run).
-    The game has not been run with it.
+    The one retail run with it stalled before gameplay, in the way two runs
+    from before the fix did
+    ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
 
 ## C. Game audio
 

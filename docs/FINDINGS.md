@@ -13,7 +13,8 @@ in [UPSTREAM.md](./UPSTREAM.md).
 ## 2026-12-30 Scaled frames were shown for one refresh only, and a Radeon run
 
 **Defect found while reading a failed U1 run, and fixed the same day on both
-GPU renderers; the game has not been run with the fix.** With an internal
+GPU renderers. One run of the game confirms it on D3D11 in the menus and
+movies; it stalled before gameplay.** With an internal
 resolution above 480p, the window showed each frame at the scaled resolution
 once. Every further refresh until the next flip showed the 640x480 copy of the
 same frame, enlarged.
@@ -74,9 +75,23 @@ same frame, enlarged.
   fixture (RTX 5070 and integrated Radeon, with validation) present one frame
   ID several times and read the output each time. The Vulkan fixture fails
   when the reuse is removed.
-- **To check in the game.** The D3D11 presenter now logs every 3,000 presents
-  how many showed a shared frame, a repeat of one, or a CPU frame, and the
-  Vulkan line counts repeats.
+- **In the game on D3D11 (observed, one launch, menus and movies only).**
+  Executable `e4f4ea45…`, generation `20261230-033017-f6343b67`, RTX 5070,
+  12 raster threads, with exactly the settings of the earlier 4K run. Local
+  results: `analysis\bench\20261230-repeat-fix-4k`. The presenter now logs
+  every 3,000 presents how many showed a shared frame, a repeat of one, or a
+  CPU frame: of the first 6,000, 3,134 showed a new scaled frame, 2,665 a
+  repeat and 201 the 640x480 copy, so 96.7% were scaled. The old presenter had
+  no such counter, so there is no matching figure from before. In the first six
+  renderer reports, about the first minute, 4.8% of 4,878 flips were not handed
+  over, against 64.4% of 4,114 in the earlier 4K run and 39.1% of 4,447 in the
+  native one. That was also so in the earlier run's first 15 seconds, when
+  other programs used at most about 20% of the GPU.
+- **Not confirmed: gameplay.** The run then hit the
+  [load stall](#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)
+  and never reached the tutorial. While stalled the game flipped about 410
+  times a second, and only 14-17% of presents were scaled: flips much faster
+  than the display still show mostly the CPU copy.
 
 **The Radeon run (one launch, no result for U1).** Executable `557e44fc…`,
 generation `20261230-033017-f6343b67`, Vulkan on the integrated AMD Radeon
@@ -97,6 +112,40 @@ results: `analysis\bench\20261230-gpu-time-radeon-performance`.
 - **Not measured.** Native and 4K on the Radeon, and any size in the tutorial.
   Both should be slower still, so the timed menu script is unlikely to get
   there either.
+
+## 2026-12-30 The tutorial load stall again, at 12 raster threads
+
+**Open: the cause is not known.** The one 4K launch made to confirm the
+repeated-refresh fix (D3D11, settings above) stopped drawing about a minute in,
+while the tutorial loaded. It then only cleared the screen, at about 410 flips/s
+with an unchanging picture, until the benchmark's 240 s limit.
+
+- **Same signature as [2026-12-11](#2026-12-11-30-fps-flip-pacing-trial)
+  (observed).** A sequential read from `0x002F343A` returned
+  `STATUS_UNSUCCESSFUL` (`0xC0000001`) where good runs read to the end of the
+  archive (`0xC0000011`). Of the 226 benchmark logs kept directly under
+  `analysis\bench\<run>`, only this one and the two attempts of 2026-12-11 have
+  that status, and all three stalled in the tutorial load.
+- **It does not need four raster threads (observed).** The 2026-12-11
+  attempts used 4 threads at scale 1; this run used 12 at 4.5x. That was the
+  only remaining difference then.
+- **Not introduced by the repeated-refresh fix (observed), but its effect on
+  the odds is unknown.** The older attempts ran an executable from before it.
+  This is one stall in the one launch with the fix, which cannot show whether
+  the fix changes how often it happens.
+- **The unpacked files are complete (observed).** The status came twice: once
+  while the splash screen's files loaded, which the game survived, and once
+  after `tutorial-en.xwb`. Both unpacked sound files are byte-identical to the
+  archives' contents, so the failed read was at or after the end of the useful
+  data.
+- **What is missing.** `xbox_NtReadFile` turns every Windows error except
+  `ERROR_HANDLE_EOF` into `STATUS_UNSUCCESSFUL` and logs the error only through
+  a compiled-out `XBOX_TRACE`. The next step is to log it
+  ([NEXTSTEPS](NEXTSTEPS.md#d-remaining-pipeline-and-compatibility-work)).
+- **Other load.** Another program used about 25% of the GPU from just before
+  the stall until about 80 s into the run. It was not identified. The
+  `bfbc2_recomp` process seen afterwards started more than two minutes after
+  the stall.
 
 ## 2026-12-30 GPU time per frame, and two retail runs at different sizes
 
@@ -2019,8 +2068,9 @@ saw a sequential read from `0x002F343A` return `STATUS_UNSUCCESSFUL`
 flips/s, with an unchanging picture, until the 240 s timeout. Eight later
 12-thread runs reached the world at 87.8–88.4 s: a smoke-configuration
 control, four single-difference checks, and the three runs above. The thread
-count is the only remaining configuration difference; the cause is not
-established. The host error behind the status is logged only by a
+count was the only remaining configuration difference then, but the stall
+[came back at 12 threads](#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads);
+the cause is not established. The host error behind the status is logged only by a
 compiled-out `XBOX_TRACE`.
 
 ## 2026-12-11 v0.19 regeneration

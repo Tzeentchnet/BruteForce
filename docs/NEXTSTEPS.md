@@ -676,10 +676,11 @@ changes slightly. Every new option is off by default.
      was limited by the GPU in the menus and never reached the tutorial
      ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)).
      The timed menu script needs a slower or state-driven version there.
-   - Confirm the repeated-refresh fix in the game
-     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17): the user
-     reviews the picture, and the presenter's counters show almost no CPU
-     frames in play. Review U3 only after this, because the defect hid part of
+   - Confirm the repeated-refresh fix in gameplay
+     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17). The D3D11
+     counters confirm it in the menus and movies, but that run stalled before
+     the tutorial. Remaining: the user reviews the picture, and the counters
+     show almost no CPU frames in play. Review U3 only after this, because the defect hid part of
      its effect. Then measure again: timings made before the fix include an
      extra upload and filter pass per repeated refresh.
    - Consider switching the render size during one static scene, so that one
@@ -859,6 +860,11 @@ From the 2026-12-26 review of the open issues:
   the first mission past the reinforcements, locally or through a player.
 - **Untouched disc images (#6).** Both executable forms are accepted.
   Remaining: confirm the untouched SHA-256 with a player's own image.
+- **Tutorial load stall (seen locally 2026-12-11 and 2026-12-30).** A file
+  read fails with an unknown Windows error and the game stops drawing
+  ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
+  Next: log the Windows error and the handle whenever a guest read fails, a
+  small framework patch, then wait for it to happen again.
 - **Tutorial freeze (#11).** Flips stop while interrupts and kernel calls
   continue ([FINDINGS](FINDINGS.md#2026-12-26-crash-when-mission-1s-reinforcements-arrive)).
   Next: a diagnostic that logs each guest thread's state when flips stop for

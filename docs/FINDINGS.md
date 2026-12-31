@@ -10,6 +10,62 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 Zooming stopped the game on Vulkan, and the first draw census
+
+**Pressing the right mouse button (zoom) closed the game on Vulkan. The renderer
+stopped itself; that is fixed, but not yet tried in the game.** Observed in one
+launch, reviewed by the user: commit `19ee886`, generation
+`20261230-230818-9602b677`, RTX 5070, driver 621.40, 4.5x with the FSR 1 filter in
+a 960x720 window, sound on, started with `"Brute Force.cmd" --play`. It lasted 110
+seconds. The user found everything before that point fine: the movies, the menus
+and the start of the tutorial.
+
+- The last line of the log is `depth surface 803DC000 changed layout during
+  bring-up; safe migration is not implemented`. `0x803DC000` is the scene's depth
+  buffer. The next picture used it with another size or format, and the Vulkan
+  renderer stopped at any such change. The log does not say which, so the size
+  that zooming draws at is not known.
+- D3D11 keeps one depth texture for each address. A smaller picture uses its
+  corner, and a larger one enlarges it.
+- The same kind of stop existed for color buffers, for a dirty color buffer whose
+  memory was freed, and for a texture that covers a drawn picture in another
+  layout. None of these has been seen in the game. All four now continue; the rules
+  are in [RENDERING](RENDERING.md#vulkan-surfaces-that-change-layout).
+- *Evidence for the fix:* synthetic only. The Vulkan fixture's layout test stops
+  the committed renderer with the same line, and passes with the fix at 1x and 2x on
+  the RTX 5070 and the integrated Radeon, with core and synchronization
+  validation.
+
+**In that session 99.3% of the solid world's pixels could be matched with the frame
+before.** This is the first run of the draw census
+([USER_GUIDE](USER_GUIDE.md#counting-draws-that-can-be-matched)): 4,180 frames over
+37 seconds, from the briefing's fly-over to the start of Basic Controls. The
+recorder itself slows the game, so its frame rate says nothing about Vulkan's.
+
+| Main picture (640x480), per frame | Pixels, as a share of the screen | Matched |
+| --- | --- | --- |
+| Solid | 101% | 99.3% |
+| Blended | 333% | 61.4% |
+| Flat, such as the HUD | 13.6% | 77.1% |
+
+- Solid draws: 84 a frame. 47% were the only one of their kind (92.5% of the
+  pixels) and 49% were told apart by the order they were drawn in (6.9%).
+- 27 of 4,180 frames had less than 90% of their solid pixels matched. Three were
+  below 4%, as a cut to another shot would be.
+- The search took 0.22 ms a frame in the middle and 0.65 ms at the 95th percentile.
+- No draw in the main picture was transformed on the CPU.
+- **Blended draws cover the screen more than three times over**, and more than a
+  third of those pixels have no match. An upscaler needs these marked, so they are
+  the harder part.
+- *Not covered:* combat, explosions, other characters close by, other missions,
+  zooming, and anything the user did not reach in 37 seconds.
+
+The camera log of the same session sampled every 47th projection. In the
+briefing's 1.8768:1 shots the field of view ranged from 20.5 to 28.0 degrees. In the 4:3
+view it was 27.7 degrees with near 0.1 and far 250. The same views are also built with far
+60,000, and the 1.8768:1 ones with near 0.005 and far 500. Which of these the
+world's depth is drawn with has not been established.
+
 ## 2026-12-31 What AMD's FSR library offers on this PC
 
 **The library loads and draws on both GPUs here, but offers FSR 3.1.6 and 2.3.4,

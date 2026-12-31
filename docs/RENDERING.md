@@ -418,6 +418,30 @@ but the exact writer was not intercepted. Do not convert that pattern into a
 guest-wins rule or skip readback. Generic DMA-object resolution plus live
 surface lifetime tracking is the framework-level prerequisite.
 
+### Vulkan surfaces that change layout
+
+The game uses one address with several sizes. Zooming draws into another picture
+with the scene's depth buffer. Until 2026-12-31 the Vulkan renderer stopped at any
+such change ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
+Now:
+
+| Change | Vulkan | D3D11 |
+| --- | --- | --- |
+| Depth buffer, smaller picture | Uses the corner of the same image | The same |
+| Depth buffer, larger picture | Enlarges it and clears it | Enlarges it, contents undefined |
+| Depth buffer, 16-bit instead of 24-bit | A second image for that address | One 24-bit texture for both |
+| Color buffer, same rows, taller | Enlarges it, keeps the picture at full resolution | With scaling on, stretches the old picture over the new image; at 1x, starts from guest memory |
+| Color buffer, other pitch, pixel size or anti-aliasing | Starts from guest memory with the picture's bytes over it, at guest resolution | The same as for a taller one |
+| Memory freed and given out again | Drops the picture, starts from guest memory | The same |
+| Texture over a drawn picture, in a layout no view can show | Stores the bytes it covers in guest memory and reads them there | Skips the draw |
+
+A layout change never writes guest memory, because of the shared range at
+`0x80000000` described above. Storing for a texture writes only the bytes the
+texture covers, and only if the CPU has not written them since; if it has, its bytes
+are used. When a color buffer becomes smaller in bytes, the part of the picture
+outside the new layout is lost, which is not what the console does. The log names
+each change, 32 times at most for each kind.
+
 ### Vulkan window clipping
 
 The Vulkan backend advertises `NV2A_BACKEND_CAP_WINDOW_CLIP` and consumes the

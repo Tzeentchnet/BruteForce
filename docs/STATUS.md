@@ -65,9 +65,13 @@ North American executable.
   renderer with native presentation, disable the options it does not use
   with the reason shown, and report a failed Vulkan start with its stage
   and reason (exit code 122 from `--play`). This is covered by launcher
-  tests only; a manual launch to the title from each launcher is still to
-  be done. **Vulkan is still marked experimental.** What is left before that
-  can go is a played and reviewed session, a comparison of matched frames
+  tests; the launcher's play command has also started the game on Vulkan, but
+  the launchers' windows have not. In the first reviewed session (2026-12-31) the
+  movies, menus and the start of the tutorial looked right, and then zooming closed the
+  game. The cause is fixed and tested, but zooming has not been tried again in the
+  game ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
+  **Vulkan is still marked experimental.** What is left before that
+  can go is a complete reviewed session, a comparison of matched frames
   with Direct3D 11 and the CPU renderer, and a speed comparison. Direct3D 11
   remains the default.
 - A Vulkan-first default with D3D12 startup fallback remains the gated design

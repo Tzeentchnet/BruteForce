@@ -1808,6 +1808,314 @@ static int run_scaled_render_test(void)
     return 1;
 }
 
+static int block_is(const uint32_t *pixels, unsigned stride, unsigned x0, unsigned y0,
+                    unsigned x1, unsigned y1, uint32_t expected)
+{
+    unsigned x, y;
+    for (y = y0; y < y1; ++y)
+        for (x = x0; x < x1; ++x)
+            if (pixels[y * stride + x] != expected) {
+                fprintf(stderr, "pixel %u,%u is %08X, not %08X\n", x, y,
+                        pixels[y * stride + x], expected);
+                return 0;
+            }
+    return 1;
+}
+
+/*
+ * The title binds one address with several sizes and formats: zooming draws a
+ * smaller picture with the scene's depth buffer. None of these may stop the
+ * game. `scaled` leaves out the pixels a resampled seed blends at an edge.
+ */
+static int run_layout_change_test(int scaled)
+{
+    const uint32_t scene_va = XBOX_CONTIG_BASE + 0x80000;
+    const uint32_t small_va = XBOX_CONTIG_BASE + 0x81000;
+    const uint32_t large_va = XBOX_CONTIG_BASE + 0x82000;
+    const uint32_t depth_va = XBOX_CONTIG_BASE + 0x83000;
+    const uint32_t grown_va = XBOX_CONTIG_BASE + 0x84000;
+    const uint32_t shared_va = XBOX_CONTIG_BASE + 0x85000;
+    const uint32_t target_va = XBOX_CONTIG_BASE + 0x86000;
+    const uint32_t scale = scaled ? 2 : 1;
+    const uint32_t edge = scaled ? 1 : 0;
+    const float near_z = 16777215.0f * 0.25f, far_z = 16777215.0f * 0.75f;
+    Nv2aSurface scene, small, large, grown, shared, target;
+    Nv2aRenderState flat = default_state(), state = default_state();
+    Nv2aVertex quad[6];
+    Nv2aBatch batch;
+    Nv2aXVertex xquad[6];
+    Nv2aXBatch xbatch;
+    Nv2aCombiner combiner;
+    Nv2aTexture texture;
+    uint32_t width, height, freed_va, x, y;
+    uint32_t *pixels;
+    uint16_t *halves;
+
+#define PIXELS(va) ((uint32_t *)((uintptr_t)(va) + xbox_GetMemoryOffset()))
+    memset(PIXELS(scene_va), 0, 0x7000);
+    memset(&scene, 0, sizeof scene);
+    scene.color_va = scene_va;
+    scene.width = scene.height = 8;
+    scene.pitch = 32;
+    scene.bytes_per_pixel = 4;
+    scene.aa_sx = scene.aa_sy = 1;
+    small = large = grown = shared = target = scene;
+    small.color_va = small_va;
+    small.width = small.height = 4;
+    small.pitch = 16;
+    large.color_va = large_va;
+    large.width = 4;
+    large.height = 12;
+    large.pitch = 16;
+    grown.color_va = grown_va;
+    grown.height = 4;
+    shared.color_va = shared_va;
+    target.color_va = target_va;
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &state;
+    state.zeta_va = depth_va;
+    state.depth_test_enable = state.depth_write = 1;
+    state.depth_func = 0x201;
+    set_clear_rect(0, 0, 0x1000, 0x1000);
+
+    /* A smaller picture uses the corner of the scene's depth buffer. */
+    bruteforce_vulkan_test_clear(&scene, &state, 0xF1, SCALED_BLACK, 0xFFFFFF00);
+    make_quad(quad, 0, 0, 8, 8, near_z, SCALED_RED);
+    bruteforce_vulkan_test_draw(&scene, &batch);
+    bruteforce_vulkan_test_clear(&small, &state, 0xF1, SCALED_BLACK, 0xFFFFFF00);
+    make_quad(quad, 0, 0, 4, 4, far_z, SCALED_BLUE);
+    bruteforce_vulkan_test_draw(&small, &batch);
+    CHECK(bruteforce_vulkan_test_readback(small_va) &&
+          block_is(PIXELS(small_va), 4, 0, 0, 4, 4, SCALED_BLUE),
+          "a smaller picture draws with the scene's depth buffer");
+    CHECK(bruteforce_vulkan_test_depth_size(depth_va, &width, &height) &&
+          width == 8 * scale && height == 8 * scale,
+          "the smaller picture leaves the depth buffer's size alone");
+    make_quad(quad, 0, 0, 8, 8, far_z, SCALED_GREEN);
+    bruteforce_vulkan_test_draw(&scene, &batch);
+    CHECK(bruteforce_vulkan_test_readback(scene_va) &&
+          block_is(PIXELS(scene_va), 8, 4, 0, 8, 8, SCALED_RED) &&
+          block_is(PIXELS(scene_va), 8, 0, 4, 4, 8, SCALED_RED) &&
+          block_is(PIXELS(scene_va), 8, 0, 0, 4, 4, SCALED_RED),
+          "the scene's depth stays outside the corner the smaller picture used");
+
+    /* A taller picture enlarges it in the one direction it needs. */
+    make_quad(quad, 0, 0, 4, 12, far_z, SCALED_BLUE);
+    bruteforce_vulkan_test_clear(&large, &state, 0xF1, SCALED_BLACK, 0xFFFFFF00);
+    bruteforce_vulkan_test_draw(&large, &batch);
+    CHECK(bruteforce_vulkan_test_readback(large_va) &&
+          block_is(PIXELS(large_va), 4, 0, 0, 4, 12, SCALED_BLUE) &&
+          bruteforce_vulkan_test_depth_size(depth_va, &width, &height) &&
+          width == 8 * scale && height == 12 * scale,
+          "a taller picture enlarges the shared depth buffer");
+    bruteforce_vulkan_test_clear(&scene, &state, 0xF1, SCALED_BLACK, 0xFFFFFF00);
+    make_quad(quad, 0, 0, 8, 8, near_z, SCALED_RED);
+    bruteforce_vulkan_test_draw(&scene, &batch);
+
+    /* 16-bit depth at the same address does not disturb the 24-bit buffer. */
+    nv2a_pb_exec_method(0, 0x0208, 0x118);
+    bruteforce_vulkan_test_clear(&small, &state, 0xF1, SCALED_BLACK, 0xFFFF);
+    make_quad(quad, 0, 0, 4, 4, 65535.0f * 0.5f, SCALED_GREEN);
+    bruteforce_vulkan_test_draw(&small, &batch);
+    make_quad(quad, 0, 0, 4, 4, 65535.0f * 0.75f, SCALED_BLUE);
+    bruteforce_vulkan_test_draw(&small, &batch);
+    nv2a_pb_exec_method(0, 0x0208, 0x128);
+    CHECK(bruteforce_vulkan_test_readback(small_va) &&
+          block_is(PIXELS(small_va), 4, 0, 0, 4, 4, SCALED_GREEN),
+          "16-bit depth works at the address of a 24-bit depth buffer");
+    make_quad(quad, 0, 0, 8, 8, far_z, SCALED_GREEN);
+    bruteforce_vulkan_test_draw(&scene, &batch);
+    CHECK(bruteforce_vulkan_test_readback(scene_va) &&
+          block_is(PIXELS(scene_va), 8, 0, 0, 8, 8, SCALED_RED),
+          "the 24-bit depth is still there");
+
+    /* A color buffer that becomes taller keeps its picture at full resolution. */
+    batch.state = &flat;
+    for (x = 0; x < 64; ++x)
+        PIXELS(grown_va)[x] = SCALED_BLUE;
+    bruteforce_vulkan_test_clear(&grown, &flat, 0xF0, SCALED_BLACK, 0);
+    make_quad(quad, 0, 0, 0.5f, 4, 0, SCALED_RED);
+    bruteforce_vulkan_test_draw(&grown, &batch);
+    make_quad(quad, 4, 0, 8, 4, 0, SCALED_GREEN);
+    bruteforce_vulkan_test_draw(&grown, &batch);
+    grown.height = 8;
+    make_quad(quad, 0, 7, 4, 8, 0, SCALED_RED);
+    bruteforce_vulkan_test_draw(&grown, &batch);
+    pixels = PIXELS(grown_va);
+    CHECK(bruteforce_vulkan_test_readback(grown_va) &&
+          bruteforce_vulkan_test_surface_size(grown_va, &width, &height) &&
+          width == 8 * scale && height == 8 * scale &&
+          block_is(pixels, 8, 4, 0, 8, 4, SCALED_GREEN) &&
+          block_is(pixels, 8, 1, 0, 4, 4, SCALED_BLACK) &&
+          block_is(pixels, 8, 0, 4 + edge, 8, 7, SCALED_BLUE) &&
+          block_is(pixels, 8, 0, 7, 4, 8, SCALED_RED),
+          "a taller use keeps the picture and takes the new rows from guest memory");
+    if (scaled)
+        CHECK(((pixels[0] >> 16) & 0xFF) >= 0x70 && ((pixels[0] >> 16) & 0xFF) <= 0x90,
+              "the kept picture keeps its half guest pixel");
+    grown.height = 4;
+    bruteforce_vulkan_test_clear(&grown, &flat, 0xF0, SCALED_RED, 0);
+    CHECK(bruteforce_vulkan_test_readback(grown_va) &&
+          bruteforce_vulkan_test_surface_size(grown_va, &width, &height) &&
+          height == 8 * scale && block_is(pixels, 8, 0, 0, 8, 4, SCALED_RED) &&
+          block_is(pixels, 8, 0, 4 + edge, 8, 7, SCALED_BLUE),
+          "a shorter use clears its own rows only");
+
+    /* Another pitch reads the same bytes: rows 0 and 1 of the old picture are
+     * columns of the new one, as on the console. */
+    pixels = PIXELS(shared_va);
+    bruteforce_vulkan_test_clear(&shared, &flat, 0xF0, SCALED_BLACK, 0);
+    make_quad(quad, 0, 0, 4, 8, 0, SCALED_GREEN);
+    bruteforce_vulkan_test_draw(&shared, &batch);
+    shared.width = 16;
+    shared.height = 4;
+    shared.pitch = 64;
+    make_quad(quad, 0, 2, 16, 4, 0, SCALED_RED);
+    bruteforce_vulkan_test_draw(&shared, &batch);
+    CHECK(block_is(pixels, 16, 0, 0, 16, 4, SCALED_BLACK),
+          "a layout change does not write guest memory");
+    CHECK(bruteforce_vulkan_test_readback(shared_va) &&
+          block_is(pixels, 16, 0, 0, 4 - edge, 2 - edge, SCALED_GREEN) &&
+          block_is(pixels, 16, 4 + edge, 0, 8 - edge, 2 - edge, SCALED_BLACK) &&
+          block_is(pixels, 16, 8 + edge, 0, 12 - edge, 2 - edge, SCALED_GREEN) &&
+          block_is(pixels, 16, 0, 2, 16, 4, SCALED_RED),
+          "another pitch reads the drawn picture's bytes");
+
+    /* What the CPU writes after the last draw wins over the drawn picture. */
+    for (x = 0; x < 64; ++x)
+        pixels[x] = x < 32 ? 0x07E0F800u : 0x001F001Fu;
+    shared.width = 32;
+    shared.height = 4;
+    shared.bytes_per_pixel = 2;
+    make_quad(quad, 0, 3, 32, 4, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&shared, &batch);
+    halves = (uint16_t *)pixels;
+    CHECK(bruteforce_vulkan_test_readback(shared_va), "read back a 16-bit use");
+    for (x = 0; !scaled && x < 128; ++x)
+        CHECK(halves[x] == (x >= 96 ? 0xFFFF : x >= 64 ? 0x001F : x & 1 ? 0x07E0 : 0xF800),
+              "a 16-bit use starts from what the CPU wrote");
+    CHECK(halves[96] == 0xFFFF, "a 16-bit use is drawn on");
+
+    /* A texture that covers a drawn picture in a layout no view can show. */
+    memset(&texture, 0, sizeof texture);
+    texture.offset = scene_va;
+    texture.width = 4;
+    texture.height = 3;                             /* rows 0, 2 and 4 of the picture */
+    texture.pitch = 64;
+    texture.color = 0x12;
+    texture.addr_u = texture.addr_v = 3;
+    texture.levels = 1;
+    texture.filter = (1u << 16) | (1u << 24);
+    bruteforce_vulkan_test_clear(&scene, &flat, 0xF0, SCALED_BLACK, 0);
+    for (y = 0; y < 8; y += 2) {
+        make_quad(quad, 0, (float)y, 8, (float)y + 1, 0, SCALED_GREEN);
+        bruteforce_vulkan_test_draw(&scene, &batch);
+    }
+    CHECK(!bruteforce_vulkan_test_texture_aliases_surface(&texture),
+          "every second row is not a view of the picture");
+    bruteforce_vulkan_test_clear(&target, &flat, 0xF0, SCALED_BLACK, 0);
+    batch.texture = &texture;
+    make_quad(quad, 0, 0, 4, 4, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&target, &batch);
+    CHECK(bruteforce_vulkan_test_readback(target_va) &&
+          block_is(PIXELS(target_va), 8, 0, 0, 4, 4, SCALED_GREEN) &&
+          block_is(PIXELS(scene_va), 8, 0, 1, 8, 2, SCALED_BLACK),
+          "the texture shows the drawn picture's bytes");
+    CHECK(block_is(PIXELS(scene_va), 8, 0, 4, 8, 5, SCALED_GREEN) &&
+          block_is(PIXELS(scene_va), 8, 0, 6, 8, 7, SCALED_BLACK),
+          "only the bytes the texture covers are stored");
+    bruteforce_vulkan_test_clear(&target, &flat, 0xF0, SCALED_BLACK, 0);
+    bruteforce_vulkan_test_draw(&target, &batch);
+    CHECK(bruteforce_vulkan_test_readback(target_va) &&
+          block_is(PIXELS(target_va), 8, 0, 0, 4, 4, SCALED_GREEN),
+          "the stored picture is read again");
+    batch.texture = NULL;
+    CHECK(bruteforce_vulkan_test_readback(scene_va) &&
+          block_is(PIXELS(scene_va), 8, 0, 6, 8, 7, SCALED_GREEN),
+          "the drawn picture is still whole");
+
+    /* Two textures of one draw over different parts of one picture. */
+    make_quad(quad, 0, 0, 8, 2, 0, 0xFFFF00FFu);
+    bruteforce_vulkan_test_draw(&scene, &batch);
+    make_quad(quad, 0, 4, 8, 6, 0, 0xFFFFFF00u);
+    bruteforce_vulkan_test_draw(&scene, &batch);
+    memset(xquad, 0, sizeof xquad);
+    for (x = 0; x < 6; ++x) {
+        xquad[x].x = x == 1 || x == 3 || x == 4 ? 4.0f : 0.0f;
+        xquad[x].y = x == 2 || x == 4 || x == 5 ? 4.0f : 0.0f;
+        xquad[x].rhw = 1.0f;
+        for (y = 0; y < 4; ++y)
+            xquad[x].d0[y] = xquad[x].tc[y][3] = 1.0f;
+    }
+    memset(&combiner, 0, sizeof combiner);
+    combiner.control = 1;
+    combiner.stage_program = 1u | (1u << 5);
+    combiner.color_icw[0] = 0x08u << 24 | 0x09u << 16;
+    combiner.alpha_icw[0] = 0x18u << 24 | 0x19u << 16;
+    combiner.color_ocw[0] = combiner.alpha_ocw[0] = 0x0Cu << 4;
+    memset(&xbatch, 0, sizeof xbatch);
+    xbatch.vertices = xquad;
+    xbatch.count = 6;
+    xbatch.state = &flat;
+    xbatch.rc = &combiner;
+    xbatch.tex_valid[0] = xbatch.tex_valid[1] = 1;
+    xbatch.tex_normalized[0] = xbatch.tex_normalized[1] = 1;
+    xbatch.tex[0] = texture;
+    xbatch.tex[0].height = 1;
+    xbatch.tex[1] = xbatch.tex[0];
+    xbatch.tex[1].offset += 4 * 32;
+    bruteforce_vulkan_test_clear(&target, &flat, 0xF0, SCALED_BLACK, 0);
+    bruteforce_vulkan_test_xdraw(&target, &xbatch);
+    CHECK(bruteforce_vulkan_test_readback(target_va) &&
+          block_is(PIXELS(target_va), 8, 0, 0, 4, 4, SCALED_RED),
+          "two textures over one picture each show their part");
+    make_quad(quad, 0, 0, 8, 8, 0, SCALED_RED);
+    bruteforce_vulkan_test_draw(&scene, &batch);
+    for (x = 0; x < 64; ++x)
+        PIXELS(scene_va)[x] = SCALED_BLUE;
+    batch.texture = &texture;
+    make_quad(quad, 0, 0, 4, 4, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&target, &batch);
+    CHECK(bruteforce_vulkan_test_readback(target_va) &&
+          block_is(PIXELS(target_va), 8, 0, 0, 4, 4, SCALED_BLUE) &&
+          block_is(PIXELS(scene_va), 8, 0, 0, 8, 8, SCALED_BLUE),
+          "a texture the CPU wrote over a drawn picture is read, not overwritten");
+    batch.texture = NULL;
+
+    /* Freed memory comes back as something else: the old picture is gone. */
+    freed_va = xbox_ContiguousAlloc(4096, 4096);
+    CHECK(freed_va != 0, "allocate a color buffer to free");
+    scene.color_va = freed_va;
+    bruteforce_vulkan_test_clear(&scene, &flat, 0x70, SCALED_RED, 0);
+    make_quad(quad, 0, 0, 8, 8, 0, SCALED_RED);
+    bruteforce_vulkan_test_draw(&scene, &batch);
+    CHECK(xbox_ContiguousFree(freed_va), "free a drawn color buffer");
+    CHECK(xbox_ContiguousAlloc(4096, 4096) == freed_va, "its address is given out again");
+    for (x = 0; x < 64; ++x)
+        PIXELS(freed_va)[x] = SCALED_GREEN;
+    texture.offset = freed_va;
+    batch.texture = &texture;
+    make_quad(quad, 0, 0, 4, 4, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&target, &batch);
+    CHECK(bruteforce_vulkan_test_readback(target_va) &&
+          block_is(PIXELS(target_va), 8, 0, 0, 4, 4, SCALED_GREEN),
+          "a texture in freed and reused memory is not the old picture");
+    batch.texture = NULL;
+    bruteforce_vulkan_test_flip();
+    make_quad(quad, 0, 6, 8, 8, 0, SCALED_BLUE);
+    bruteforce_vulkan_test_draw(&scene, &batch);
+    CHECK(bruteforce_vulkan_test_readback(freed_va) &&
+          block_is(PIXELS(freed_va), 8, 0, 0, 8, 6 - edge, SCALED_GREEN) &&
+          block_is(PIXELS(freed_va), 8, 0, 6, 8, 8, SCALED_BLUE),
+          "a color buffer in reused memory starts from what is there");
+    CHECK(xbox_ContiguousFree(freed_va), "free the reused color buffer");
+    nv2a_pb_exec_method(0, 0x0208, 0);
+#undef PIXELS
+    return 1;
+}
+
 static int run_scaled_tests(const char *xbe_path)
 {
     BruteforceRendererStartupResult result;
@@ -1826,6 +2134,7 @@ static int run_scaled_tests(const char *xbe_path)
     }
     CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
     CHECK(run_scaled_render_test(), "run scaled Vulkan rendering fixture");
+    CHECK(run_layout_change_test(1), "run scaled surface layout changes");
     CHECK(run_presentation_test(),
           "run Vulkan presentation fixture with physical sources");
     CHECK(bruteforce_vulkan_test_validation_errors() == 0,
@@ -3895,6 +4204,7 @@ static int run_tests(const char *xbe_path)
     CHECK(bruteforce_vulkan_test_installed(), "successful startup registers");
     CHECK(bruteforce_vulkan_test_native_present(), "Vulkan presents by default");
     CHECK(run_render_test(), "run Vulkan rendering fixture");
+    CHECK(run_layout_change_test(0), "run surface layout changes");
     CHECK(!bruteforce_vulkan_test_texture_aniso(),
           "RECOMP_GPU_ANISO=0 leaves anisotropy off");
     CHECK(run_aniso_probe_test(0), "run the isotropic mip probe");
@@ -4024,6 +4334,8 @@ int main(int argc, char **argv)
     /* Fixtures that need the presenter turn it on themselves. */
     if (!getenv("RECOMP_VULKAN_PRESENT"))
         (void)_putenv_s("RECOMP_VULKAN_PRESENT", "0");
+    /* run_layout_change_test frees guest memory and gets its address again. */
+    (void)_putenv_s("RECOMP_HEAP_RECLAIM", "1");
     if (argc == 3 && strcmp(argv[2], "--scaled") == 0)
         result = run_scaled_tests(argv[1]);
     else if (argc == 3 && strcmp(argv[2], "--native") == 0)

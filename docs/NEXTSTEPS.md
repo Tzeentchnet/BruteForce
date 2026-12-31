@@ -647,8 +647,9 @@ artifacts that the fixtures do not cover, and G5 is recorded.
 retail run and now a switch in both menus, but unreviewed. U1 has its table for a
 fast and a slow GPU. A lower render size does not raise the frame rate on either,
 because the CPU is the limit. The user decided to go on with U6 onward (decision 5).
-U6's census and U9's probe exist and pass synthetic tests; both now wait for
-hardware or a game run. Nothing else here is implemented. This section
+U6's census and U9's probe exist and pass synthetic tests. The census has one short
+game run and needs one with combat; the probe needs a GPU that is offered FSR
+4.1.2. Nothing else here is implemented. This section
 improves the FSR 1 path that item 11 built, then adds temporal upscaling: FSR
 3.1 for any capable GPU, and FSR 4.1.2 for supported AMD GPUs, including the
 handhelds and laptops that run its lightweight ("Lite") model. The design,
@@ -775,9 +776,14 @@ changes slightly. Every new option is off by default.
 
 **Temporal foundation, on Vulkan.**
 
-6. **U6: Draw-matching census, a go/no-go step.** *Tool done 2026-12-31, no game
-   run yet* ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 26,
-   [USER_GUIDE](USER_GUIDE.md#counting-draws-that-can-be-matched)). Count how many world draws,
+6. **U6: Draw-matching census, a go/no-go step.** *Tool done 2026-12-31; one short
+   run, without combat* ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 26,
+   [USER_GUIDE](USER_GUIDE.md#counting-draws-that-can-be-matched)). In 37 seconds of the
+   briefing and Basic Controls the hash matched 99.3% of the solid world's pixels
+   at 0.22 ms a frame, so it looks strong and fast enough without a framework
+   change. Blended draws covered the screen 3.3 times and matched 61%
+   ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
+   Combat and the user's decision are still open. Count how many world draws,
    and how much of the screen, can be matched to the same draw one frame
    earlier. Start with a hash of the program, indices and object-space
    inputs, which needs no framework change. Record which world batches are
@@ -1100,7 +1106,8 @@ These are synthetic results, not a title comparison.
   **Settled 2026-12-12 (user decision):** speed 8 (0.2° per count) is the
   launchers' default, and with mouse aim on the left button fires and the
   right button zooms. Open:
-  - check in a retail run that the clicks fire and zoom;
+  - check in a retail run that the clicks fire and zoom (on 2026-12-31 a right
+    click zoomed, or began to, and stopped the Vulkan renderer; that is fixed);
   - decide whether a zoomed weapon should slow the mouse as it slows the
     stick (the hook adds after the game's zoom scaling at `0x00133F47`), and
     whether mouse aim should default on;
@@ -1517,7 +1524,12 @@ Steps, in order:
    gate open:* `RECOMP_VULKAN_PRESENT` is on unless set to `0`, and the
    cross-vendor fixtures pass with validation
    ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 5).
-   The run reviewed by the operator is still to be made. Close F6's open
+   The run reviewed by the operator was started on 2026-12-31 and ended early.
+   Movies, menus and the start of the tutorial looked right with sound on, then
+   zooming closed the game. That stop is fixed and tested
+   ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 6).
+   Still to be reviewed: zooming, more of Basic Controls, fullscreen, a resize and the
+   filters besides FSR 1. Close F6's open
    physical fullscreen and audio-on movie review, the F7 DPI check under
    patch 0060, and the movement-phase rise in no-exact-source CPU
    presentations, using bounded counters. Mandatory readback, PFB, semaphore and flip
@@ -1572,8 +1584,9 @@ Steps, in order:
    migration, the disabled options and their reasons, the manifest
    conditions and the failure report (65 passed).
    *Gate, still open:* one manual launch per launcher reaches the title on
-   Vulkan. That needs a game run with the operator, and can share F-V2's
-   operator-reviewed run.
+   Vulkan. `"Brute Force.cmd" --play`, the command RecompLauncher uses, did on
+   2026-12-31. Starting from the launcher's own window and from RecompLauncher
+   is still to be done, and can share F-V2's operator-reviewed run.
 5. **F-V5: Matched-frame parity.** Compare matched CPU, D3D11 and Vulkan
    frames for the opening movies, menus, stationary Basic Controls,
    scripted movement, fades, HUD, render-to-texture, PVIDEO and CPU

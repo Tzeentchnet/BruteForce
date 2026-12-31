@@ -285,6 +285,11 @@ typedef struct VulkanSurface {
     uint64_t guest_check_flip;
     int gpu_dirty;
     int guest_pending_upload;
+    /* The parts of the drawn picture that store_overlapped_surface put in guest
+     * memory since the last draw. A draw samples four textures, so with four
+     * ranges it never has to store one again. */
+    struct { uint64_t start, end; } stored[4];
+    unsigned stored_count;
 } VulkanSurface;
 
 typedef struct VulkanDepth {
@@ -500,6 +505,9 @@ typedef struct VulkanState {
     unsigned surface_count;
     VulkanDepth depths[VULKAN_MAX_DEPTHS];
     unsigned depth_count;
+    VulkanSurface *overlapped;      /* see texture_source_surface */
+    uint64_t overlap_start;
+    uint64_t overlap_end;
     VulkanTexture textures[VULKAN_MAX_TEXTURES];
     unsigned texture_count;
     int texture_index[VULKAN_TEXTURE_BUCKETS];
@@ -1125,6 +1133,12 @@ static int surface_scaled(const VulkanSurface *surface)
            surface->ph != surface->layout.height;
 }
 
+static void surface_drawn(VulkanSurface *surface)
+{
+    surface->gpu_dirty = 1;
+    surface->stored_count = 0;
+}
+
 static void record_scale_blit(VulkanCommandSlot *slot, VulkanImage *source,
                               uint32_t source_width, uint32_t source_height,
                               VulkanImage *target,
@@ -1627,30 +1641,6 @@ static VulkanSurface *find_surface(uint32_t va)
     return NULL;
 }
 
-static VulkanSurface *find_texture_surface_alias(const Nv2aTexture *texture,
-                                                 const GpuTextureLayout *layout)
-{
-    uint64_t texture_span;
-    uint64_t texture_start;
-    uint64_t texture_end;
-    unsigned i;
-
-    if (!texture || !layout)
-        return NULL;
-    texture_span = layout->span;
-    texture_start = texture->offset;
-    texture_end = texture_span > UINT64_MAX - texture_start
-                ? UINT64_MAX : texture_start + texture_span;
-    for (i = 0; i < s_vk.surface_count; ++i) {
-        VulkanSurface *surface = &s_vk.surfaces[i];
-        uint64_t surface_start = surface->va;
-        uint64_t surface_end = surface_start + surface->layout.span_bytes;
-        if (texture_start < surface_end && surface_start < texture_end)
-            return surface;
-    }
-    return NULL;
-}
-
 static VkPipelineStageFlags image_layout_stage(VkImageLayout layout);
 static VkAccessFlags image_layout_access(VkImageLayout layout);
 
@@ -1827,7 +1817,33 @@ static int upload_surface_guest(VulkanSurface *surface,
     return 1;
 }
 
-enum { VULKAN_CONFLICT_REPORTS = 16 };
+enum { VULKAN_CONFLICT_REPORTS = 16, VULKAN_CHANGE_REPORTS = 32 };
+
+static void report_surface_change(const VulkanSurface *surface,
+                                  const GpuSurfaceLayout *layout,
+                                  const char *what)
+{
+    static unsigned reports;
+    if (reports == VULKAN_CHANGE_REPORTS)
+        return;
+    reports++;
+    fprintf(stderr, "[GPU-Vulkan] color surface %08X (%ux%u pitch %u bpp %u)",
+            surface->va, surface->layout.width, surface->layout.height,
+            surface->layout.pitch, surface->layout.bytes_per_pixel);
+    if (layout)
+        fprintf(stderr, " is now %ux%u pitch %u bpp %u", layout->width,
+                layout->height, layout->pitch, layout->bytes_per_pixel);
+    fprintf(stderr, ": %s%s\n", what, reports == VULKAN_CHANGE_REPORTS
+                                       ? " (further reports suppressed)" : "");
+}
+
+/* Whether the memory a surface was made for is still that allocation. */
+static int surface_memory_current(const VulkanSurface *surface)
+{
+    return gpu_guest_identity_still_valid(
+        surface->va, surface->guest_shadow_bytes,
+        GUEST_BOUNDS_TRACK_IF_REGISTERED, &surface->guest_identity);
+}
 
 static int sync_surface_guest(VulkanSurface *surface,
                               VulkanCommandSlot *slot, int force,
@@ -1877,12 +1893,12 @@ static int sync_surface_guest(VulkanSurface *surface,
     changed = identity_changed || bytes_changed;
     surface->guest_check_flip = s_vk.flips;
     if (changed) {
+        if (surface->gpu_dirty && identity_changed) {
+            report_surface_change(surface, NULL, "its memory was freed; the"
+                                                 " drawn picture is dropped");
+            surface->gpu_dirty = 0;
+        }
         if (surface->gpu_dirty) {
-            if (identity_changed) {
-                fprintf(stderr, "[GPU-Vulkan] guest allocation identity changed"
-                                " for dirty color surface %08X\n", surface->va);
-                return 0;
-            }
             s_vk.guest_surface_conflicts++;
             if (reports < VULKAN_CONFLICT_REPORTS) {
                 size_t first = SIZE_MAX;
@@ -1923,17 +1939,22 @@ static int sync_surface_guest(VulkanSurface *surface,
     return 1;
 }
 
-static VulkanSurface *get_surface(const Nv2aSurface *input, VulkanCommandSlot *slot)
+/* The checked layout of a color target and its physical size when it is
+ * `height` lines tall, or as tall as the target for 0. */
+static GpuSurfaceLayout target_layout(const Nv2aSurface *input, uint32_t height,
+                                      uint32_t *pw, uint32_t *ph)
 {
     GpuSurfaceLayout layout;
-    VulkanSurface *surface = find_surface(input ? input->color_va : 0);
-    GuestSpanIdentity identity;
+    Nv2aSurface target;
     uint32_t aa_sx;
     uint32_t aa_sy;
-    uint32_t pw;
-    uint32_t ph;
 
-    if (!input || !input->color_va || !gpu_surface_layout(input, &layout) ||
+    if (input) {
+        target = *input;
+        if (height > target.height)
+            target.height = height;
+    }
+    if (!input || !input->color_va || !gpu_surface_layout(&target, &layout) ||
         input->pitch % layout.bytes_per_pixel != 0 ||
         layout.width > 16384 || layout.height > 16384) {
         fprintf(stderr, "[GPU-Vulkan] invalid color surface layout\n");
@@ -1942,49 +1963,40 @@ static VulkanSurface *get_surface(const Nv2aSurface *input, VulkanCommandSlot *s
     aa_sx = input->aa_sx > 1 ? input->aa_sx : 1;
     aa_sy = input->aa_sy > 1 ? input->aa_sy : 1;
     if (!gpu_scale_surface_size(layout.width, layout.height, aa_sx, aa_sy,
-                                &pw, &ph) ||
-        pw > s_vk.properties.limits.maxImageDimension2D ||
-        ph > s_vk.properties.limits.maxImageDimension2D) {
+                                pw, ph) ||
+        *pw > s_vk.properties.limits.maxImageDimension2D ||
+        *ph > s_vk.properties.limits.maxImageDimension2D) {
         fprintf(stderr, "[GPU-Vulkan] color surface %08X (%ux%u, AA %ux%u)"
                         " has no supported physical size at render scale"
                         " %.3f\n", input->color_va, layout.width,
                 layout.height, aa_sx, aa_sy, gpu_scale_value());
         abort();
     }
-    if (surface) {
-        if (surface->layout.width != layout.width ||
-            surface->layout.height != layout.height ||
-            surface->layout.pitch != layout.pitch ||
-            surface->layout.bytes_per_pixel != layout.bytes_per_pixel ||
-            surface->pw != pw || surface->ph != ph) {
-            fprintf(stderr, "[GPU-Vulkan] color surface %08X changed layout during"
-                            " bring-up; safe migration is not implemented\n",
-                    input->color_va);
-            abort();
-        }
-        if (!sync_surface_guest(surface, slot, 0, 1)) {
-            fprintf(stderr, "[GPU-Vulkan] cannot synchronize guest color"
-                            " surface %08X\n", input->color_va);
-            abort();
-        }
-        return surface;
-    }
-    if (s_vk.surface_count == VULKAN_MAX_SURFACES) {
-        fprintf(stderr, "[GPU-Vulkan] color surface limit reached\n");
-        abort();
-    }
-    surface = &s_vk.surfaces[s_vk.surface_count++];
-    memset(surface, 0, sizeof *surface);
+    return layout;
+}
+
+/* Give a surface this layout and fill its new image from guest memory, with
+ * `drawn` over it: the bytes of a picture that guest memory does not hold. */
+static void create_surface(VulkanSurface *surface, const Nv2aSurface *input,
+                           const GpuSurfaceLayout *layout,
+                           uint32_t pw, uint32_t ph, const uint8_t *drawn,
+                           size_t drawn_bytes, VulkanCommandSlot *slot)
+{
+    GuestSpanIdentity identity;
+    uint8_t *shadow;
+
     surface->va = input->color_va;
-    surface->layout = layout;
-    surface->aa_sx = aa_sx;
-    surface->aa_sy = aa_sy;
+    surface->layout = *layout;
+    surface->aa_sx = input->aa_sx > 1 ? input->aa_sx : 1;
+    surface->aa_sy = input->aa_sy > 1 ? input->aa_sy : 1;
     surface->pw = pw;
     surface->ph = ph;
-    surface->guest_shadow_bytes = layout.span_bytes;
-    surface->guest_shadow = malloc(surface->guest_shadow_bytes);
-    if (!surface->guest_shadow ||
-        !snapshot_surface_guest(surface, &identity)) {
+    shadow = realloc(surface->guest_shadow, layout->span_bytes);
+    if (shadow) {
+        surface->guest_shadow = shadow;
+        surface->guest_shadow_bytes = layout->span_bytes;
+    }
+    if (!shadow || !snapshot_surface_guest(surface, &identity)) {
         fprintf(stderr, "[GPU-Vulkan] cannot allocate or initialize color"
                         " surface snapshot\n");
         abort();
@@ -1998,9 +2010,205 @@ static VulkanSurface *get_surface(const Nv2aSurface *input, VulkanCommandSlot *s
                       VK_IMAGE_ASPECT_COLOR_BIT, &surface->image)) {
         runtime_failure("creating a color surface", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     }
+    if (drawn_bytes > layout->span_bytes)
+        drawn_bytes = layout->span_bytes;
+    if (drawn_bytes)
+        memcpy(surface->guest_shadow, drawn, drawn_bytes);
     if (!upload_surface_guest(surface, slot))
         runtime_failure("uploading a guest color surface",
                         VK_ERROR_OUT_OF_HOST_MEMORY);
+    if (drawn_bytes)                /* the shadow is what guest memory holds */
+        memcpy(surface->guest_shadow, s_vk.surface_probe, drawn_bytes);
+}
+
+static int vulkan_readback_internal(uint32_t color_va, int publish_source,
+                                    uint8_t *store);
+
+/* The drawn picture as guest memory would hold it, without writing it there. */
+static uint8_t *copy_drawn_bytes(VulkanSurface *surface)
+{
+    uint8_t *bytes = malloc(surface->layout.span_bytes);
+    if (!bytes || !vulkan_readback_internal(surface->va, 0, bytes))
+        runtime_failure("copying a drawn color surface",
+                        VK_ERROR_OUT_OF_HOST_MEMORY);
+    return bytes;
+}
+
+/* Whether guest memory in [start, end) still holds what the surface last saw
+ * there. If not, the CPU has written it since, and its bytes are the newer. */
+static int surface_guest_untouched(VulkanSurface *surface, uint64_t start,
+                                   uint64_t end)
+{
+    uint64_t last = (uint64_t)surface->va + surface->guest_shadow_bytes;
+    GuestSpanIdentity identity;
+    size_t bytes;
+
+    if (start < surface->va)
+        start = surface->va;
+    if (end > last)
+        end = last;
+    if (start >= end)
+        return 1;
+    bytes = (size_t)(end - start);
+    return ensure_surface_probe(bytes) &&
+           gpu_guest_copy((uint32_t)start, bytes, s_vk.surface_probe,
+                          GUEST_BOUNDS_TRACK_IF_REGISTERED,
+                          &identity) == GUEST_COPY_OK &&
+           memcmp(surface->guest_shadow + (size_t)(start - surface->va),
+                  s_vk.surface_probe, bytes) == 0;
+}
+
+/*
+ * The title may bind one color address with different layouts. This runs
+ * before a draw or a clear starts recording, because it may have to submit.
+ *
+ * With the same rows only the height differs: a shorter use stays inside the
+ * taller image, as in D3D11, and a taller one enlarges it and keeps the picture
+ * at its full resolution. Any other change reads the same bytes in another way:
+ * the new image starts from guest memory with the drawn picture's bytes over it.
+ * Guest memory is not written. The title's shadow maps are drawn at an address
+ * the pushbuffer ring also uses (docs/RENDERING.md), where that would destroy
+ * commands that have not run yet.
+ */
+static void adapt_surface(const Nv2aSurface *input)
+{
+    VulkanSurface *surface = find_surface(input ? input->color_va : 0);
+    GpuSurfaceLayout layout;
+    VulkanCommandSlot *slot;
+    VkImageCopy copy;
+    uint32_t pw;
+    uint32_t ph;
+    uint32_t old_pw;
+    uint32_t old_ph;
+    uint8_t *drawn = NULL;
+    size_t drawn_bytes = 0;
+    unsigned retired;
+    int dirty;
+    int same_rows;
+
+    if (!surface)
+        return;
+    if (surface->guest_check_flip != s_vk.flips &&
+        !surface_memory_current(surface)) {
+        layout = target_layout(input, 0, &pw, &ph);
+        report_surface_change(surface, &layout, "its memory was freed; the"
+                                                " drawn picture is dropped");
+        same_rows = 0;
+        surface->gpu_dirty = 0;
+    } else {
+        layout = target_layout(input, surface->layout.height, &pw, &ph);
+        old_pw = pw;
+        old_ph = ph;
+        /* Another anti-aliasing mode gives the same rows another size. */
+        same_rows = surface->layout.pitch == layout.pitch &&
+                    surface->layout.bytes_per_pixel == layout.bytes_per_pixel &&
+                    (layout.height == surface->layout.height ||
+                     gpu_scale_surface_size(surface->layout.width,
+                                            surface->layout.height,
+                                            input->aa_sx > 1 ? input->aa_sx : 1,
+                                            input->aa_sy > 1 ? input->aa_sy : 1,
+                                            &old_pw, &old_ph)) &&
+                    old_pw == surface->pw && old_ph == surface->ph;
+        if (same_rows && layout.height == surface->layout.height)
+            return;
+        if (!same_rows) {
+            layout = target_layout(input, 0, &pw, &ph);
+            report_surface_change(surface, &layout,
+                                  surface->gpu_dirty
+                                      ? "it starts from the drawn picture's bytes"
+                                      : "it starts from guest memory");
+            if (surface->gpu_dirty) {
+                drawn = copy_drawn_bytes(surface);
+                drawn_bytes = surface->layout.span_bytes;
+            }
+        }
+    }
+
+    slot = begin_commands();
+    if (same_rows) {
+        report_surface_change(surface, &layout, "the picture is kept");
+        if (!sync_surface_guest(surface, slot, 1, 1)) {
+            fprintf(stderr, "[GPU-Vulkan] cannot synchronize guest color"
+                            " surface %08X\n", surface->va);
+            abort();
+        }
+    }
+    dirty = surface->gpu_dirty;
+    old_ph = surface->ph;
+    retired = slot->texture_count;
+    /* Earlier work may still use these: they go when this batch has finished. */
+    *slot_texture(slot) = surface->image;
+    *slot_texture(slot) = surface->logical;
+    *slot_texture(slot) = surface->sample_copy;
+    memset(&surface->image, 0, sizeof surface->image);
+    memset(&surface->logical, 0, sizeof surface->logical);
+    memset(&surface->sample_copy, 0, sizeof surface->sample_copy);
+    surface->guest_pending_upload = 0;
+    create_surface(surface, input, &layout, pw, ph, drawn, drawn_bytes, slot);
+    free(drawn);
+    surface->gpu_dirty = dirty;
+    surface->stored_count = 0;
+    if (same_rows) {
+        VulkanImage *source = &slot->textures[retired];
+        VkImageLayout old_layout = source->layout;
+        image_barrier(slot->command, source,
+                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      image_layout_stage(old_layout),
+                      VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      image_layout_access(old_layout),
+                      VK_ACCESS_TRANSFER_READ_BIT);
+        image_barrier(slot->command, &surface->image,
+                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                      VK_ACCESS_TRANSFER_WRITE_BIT);
+        memset(&copy, 0, sizeof copy);
+        copy.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        copy.srcSubresource.layerCount = 1;
+        copy.dstSubresource = copy.srcSubresource;
+        copy.extent.width = pw;
+        copy.extent.height = old_ph;
+        copy.extent.depth = 1;
+        s_vk.fn.CmdCopyImage(slot->command, source->image,
+                             VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                             surface->image.image,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        image_barrier(slot->command, &surface->image,
+                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                      VK_PIPELINE_STAGE_TRANSFER_BIT,
+                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_TRANSFER_WRITE_BIT,
+                      VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                      VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    }
+    finish_commands(slot);
+}
+
+/* adapt_surface has run: an existing surface holds the target's layout. */
+static VulkanSurface *get_surface(const Nv2aSurface *input, VulkanCommandSlot *slot)
+{
+    VulkanSurface *surface = find_surface(input ? input->color_va : 0);
+    GpuSurfaceLayout layout;
+    uint32_t pw;
+    uint32_t ph;
+
+    if (surface) {
+        if (!sync_surface_guest(surface, slot, 0, 1)) {
+            fprintf(stderr, "[GPU-Vulkan] cannot synchronize guest color"
+                            " surface %08X\n", input->color_va);
+            abort();
+        }
+        return surface;
+    }
+    layout = target_layout(input, 0, &pw, &ph);
+    if (s_vk.surface_count == VULKAN_MAX_SURFACES) {
+        fprintf(stderr, "[GPU-Vulkan] color surface limit reached\n");
+        abort();
+    }
+    surface = &s_vk.surfaces[s_vk.surface_count++];
+    memset(surface, 0, sizeof *surface);
+    create_surface(surface, input, &layout, pw, ph, NULL, 0, slot);
     return surface;
 }
 
@@ -2019,40 +2227,57 @@ static VulkanDepth *get_depth(const Nv2aRenderState *state,
     VkImageSubresourceRange range;
     VkFormat format;
     VkImageAspectFlags aspect;
+    uint32_t width;
+    uint32_t height;
     unsigned i;
 
     if (!state || !state->zeta_va)
         return NULL;
+    /* Z16 and Z24S8 use of one address keep an image each: the bits of one
+     * mean nothing in the other, so the title must clear between them. */
+    format = current_depth_format();
     for (i = 0; i < s_vk.depth_count; ++i)
-        if (s_vk.depths[i].va == state->zeta_va) {
+        if (s_vk.depths[i].va == state->zeta_va &&
+            s_vk.depths[i].image.format == format) {
             depth = &s_vk.depths[i];
             break;
         }
-    format = current_depth_format();
     aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
     if (format == VK_FORMAT_D24_UNORM_S8_UINT ||
         format == VK_FORMAT_D32_SFLOAT_S8_UINT)
         aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
+    width = surface->pw;
+    height = surface->ph;
     if (depth) {
-        if (depth->width != surface->pw ||
-            depth->height != surface->ph ||
-            depth->image.format != format) {
-            fprintf(stderr, "[GPU-Vulkan] depth surface %08X changed layout during"
-                            " bring-up; safe migration is not implemented\n",
-                    state->zeta_va);
+        static unsigned reports;
+        /* Targets of several sizes share one depth buffer, as in D3D11: a
+         * smaller one uses its corner, and a larger one enlarges it, cleared. */
+        if (depth->width >= width && depth->height >= height)
+            return depth;
+        if (width < depth->width)
+            width = depth->width;
+        if (height < depth->height)
+            height = depth->height;
+        if (reports < VULKAN_CHANGE_REPORTS) {
+            reports++;
+            fprintf(stderr, "[GPU-Vulkan] depth surface %08X grows from %ux%u to"
+                            " %ux%u for color surface %08X and is cleared%s\n",
+                    depth->va, depth->width, depth->height, width, height,
+                    surface->va, reports == VULKAN_CHANGE_REPORTS
+                                     ? " (further reports suppressed)" : "");
+        }
+        *slot_texture(slot) = depth->image;
+    } else {
+        if (s_vk.depth_count == VULKAN_MAX_DEPTHS) {
+            fprintf(stderr, "[GPU-Vulkan] depth surface limit reached\n");
             abort();
         }
-        return depth;
+        depth = &s_vk.depths[s_vk.depth_count++];
     }
-    if (s_vk.depth_count == VULKAN_MAX_DEPTHS) {
-        fprintf(stderr, "[GPU-Vulkan] depth surface limit reached\n");
-        abort();
-    }
-    depth = &s_vk.depths[s_vk.depth_count++];
     memset(depth, 0, sizeof *depth);
     depth->va = state->zeta_va;
-    depth->width = surface->pw;
-    depth->height = surface->ph;
+    depth->width = width;
+    depth->height = height;
     depth->logical_width = surface->layout.width;
     depth->logical_height = surface->layout.height;
     depth->aa_sx = surface->aa_sx;
@@ -2740,19 +2965,22 @@ static VkRect2D clear_rectangle(const Nv2aSurface *input,
     uint32_t bounds[4];
     uint32_t sx = input->aa_sx > 1 ? 2 : 1;
     uint32_t sy = input->aa_sy > 1 ? 2 : 1;
+    /* The image may be taller than this use of its address. */
+    uint32_t lines = input->height < surface->layout.height
+                   ? input->height : surface->layout.height;
 
     result.offset.x = result.offset.y = 0;
     result.extent.width = surface->pw;
-    result.extent.height = surface->ph;
+    result.extent.height = scale_edge(lines, surface->layout.height, surface->ph);
     if (nv2a_backend_clear_rect(bounds)) {
         uint32_t x0 = bounds[0] * sx;
         uint32_t y0 = bounds[1] * sy;
         uint32_t x1 = bounds[2] * sx;
         uint32_t y1 = bounds[3] * sy;
         if (x0 > surface->layout.width) x0 = surface->layout.width;
-        if (y0 > surface->layout.height) y0 = surface->layout.height;
+        if (y0 > lines) y0 = lines;
         if (x1 > surface->layout.width) x1 = surface->layout.width;
-        if (y1 > surface->layout.height) y1 = surface->layout.height;
+        if (y1 > lines) y1 = lines;
         x0 = scale_edge(x0, surface->layout.width, surface->pw);
         y0 = scale_edge(y0, surface->layout.height, surface->ph);
         x1 = scale_edge(x1, surface->layout.width, surface->pw);
@@ -2816,16 +3044,21 @@ static int mirror_full_surface_clear(VulkanSurface *surface, uint32_t argb)
 static void vulkan_clear(const Nv2aSurface *input, const Nv2aRenderState *state,
                          uint32_t flags, uint32_t argb, uint32_t zstencil)
 {
-    VulkanCommandSlot *slot = begin_commands();
-    VulkanSurface *surface = get_surface(input, slot);
-    VulkanDepth *depth = get_depth(state, surface, slot);
-    VkRect2D rectangle = clear_rectangle(input, surface);
+    VulkanCommandSlot *slot;
+    VulkanSurface *surface;
+    VulkanDepth *depth;
+    VkRect2D rectangle;
     VkClearAttachment attachments[2];
     VkClearRect clear_rect;
     uint32_t attachment_count = 0;
     VkColorComponentFlags mask = 0;
     int full_color_clear;
 
+    adapt_surface(input);
+    slot = begin_commands();
+    surface = get_surface(input, slot);
+    depth = get_depth(state, surface, slot);
+    rectangle = clear_rectangle(input, surface);
     if (!rectangle.extent.width || !rectangle.extent.height) {
         finish_commands(slot);
         return;
@@ -2898,7 +3131,7 @@ static void vulkan_clear(const Nv2aSurface *input, const Nv2aRenderState *state,
                 abort();
             }
         } else {
-            surface->gpu_dirty = 1;
+            surface_drawn(surface);
         }
     }
     finish_commands(slot);
@@ -3604,6 +3837,95 @@ static int texture_unchanged(VulkanTexture *entry, const Nv2aTexture *texture,
                              &entry->identity_epoch) == GUEST_MATCH_SAME;
 }
 
+static int surface_part_stored(const VulkanSurface *surface, uint64_t start,
+                               uint64_t end)
+{
+    unsigned i;
+    for (i = 0; i < 4 && i < surface->stored_count; ++i)
+        if (start >= surface->stored[i].start && end <= surface->stored[i].end)
+            return 1;
+    return 0;
+}
+
+/*
+ * The surface a texture can be sampled from, or NULL for guest memory. If the
+ * texture covers a drawn picture that no image view can show in its layout,
+ * and the CPU has not written there since, s_vk.overlapped names it: the draw
+ * must store the bytes the texture covers in guest memory first and start again.
+ */
+static VulkanSurface *texture_source_surface(const Nv2aTexture *texture,
+                                             const GpuTextureLayout *layout)
+{
+    uint64_t start = texture->offset;
+    uint64_t end = start + layout->span;
+    VulkanSurface *overlapped = NULL;
+    uint32_t x;
+    uint32_t y;
+    unsigned i;
+
+    for (i = 0; i < s_vk.surface_count; ++i) {
+        VulkanSurface *surface = &s_vk.surfaces[i];
+        if (start >= (uint64_t)surface->va + surface->layout.span_bytes ||
+            surface->va >= end || !surface_memory_current(surface))
+            continue;
+        if (surface_texture_region(surface, texture, &x, &y))
+            return surface;
+        if (surface->gpu_dirty) {
+            uint64_t last = (uint64_t)surface->va + surface->layout.span_bytes;
+            uint64_t from = start > surface->va ? start : surface->va;
+            uint64_t to = end < last ? end : last;
+            if (!surface_part_stored(surface, from, to) &&
+                surface_guest_untouched(surface, from, to)) {
+                overlapped = surface;
+                s_vk.overlap_start = from;
+                s_vk.overlap_end = to;
+            }
+        }
+    }
+    s_vk.overlapped = overlapped;
+    return NULL;
+}
+
+/* Returns 1 if a texture of this draw needs it to start again. */
+static int store_overlapped_surface(VulkanCommandSlot *slot)
+{
+    static unsigned reports;
+    VulkanSurface *surface = s_vk.overlapped;
+    uint8_t *drawn;
+    size_t first;
+    size_t bytes;
+
+    if (!surface)
+        return 0;
+    s_vk.overlapped = NULL;
+    if (reports < VULKAN_CHANGE_REPORTS) {
+        reports++;
+        fprintf(stderr, "[GPU-Vulkan] a texture covers drawn color surface %08X"
+                        " (%ux%u pitch %u bpp %u) in another layout; it is read"
+                        " from guest memory%s\n", surface->va,
+                surface->layout.width, surface->layout.height,
+                surface->layout.pitch, surface->layout.bytes_per_pixel,
+                reports == VULKAN_CHANGE_REPORTS
+                    ? " (further reports suppressed)" : "");
+    }
+    finish_commands(slot);
+    first = (size_t)(s_vk.overlap_start - surface->va);
+    bytes = (size_t)(s_vk.overlap_end - s_vk.overlap_start);
+    drawn = copy_drawn_bytes(surface);
+    if (!readable_guest_range((uint32_t)s_vk.overlap_start, bytes, 1) ||
+        !guarded_guest_write(GUEST((uint32_t)s_vk.overlap_start), drawn + first,
+                             bytes)) {
+        fprintf(stderr, "[GPU-Vulkan] cannot store color surface %08X for a"
+                        " texture that covers it\n", surface->va);
+        abort();
+    }
+    memcpy(surface->guest_shadow + first, drawn + first, bytes);
+    free(drawn);
+    surface->stored[surface->stored_count % 4].start = s_vk.overlap_start;
+    surface->stored[surface->stored_count++ % 4].end = s_vk.overlap_end;
+    return 1;
+}
+
 static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
                            const Nv2aTexture *texture, int cube, unsigned stage,
                            VkImageView *view, VkSampler *sampler)
@@ -3647,7 +3969,12 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
                         " at %08X\n", texture->color, texture->offset);
         abort();
     }
-    alias = faces == 1 ? find_texture_surface_alias(texture, &layout) : NULL;
+    alias = faces == 1 ? texture_source_surface(texture, &layout) : NULL;
+    if (s_vk.overlapped) {
+        *view = s_vk.white.view;
+        *sampler = s_vk.white_sampler;
+        return 0;
+    }
     if (alias) {
         if (s_vk.texture_mips &&
             (texture->levels > 1 || mip_filter_requested(texture->filter)))
@@ -4292,6 +4619,7 @@ static void vulkan_draw(const Nv2aSurface *input, const Nv2aBatch *batch)
     }
     draw_start = vulkan_perf_begin();
     perf_start = draw_start;
+    adapt_surface(input);
     slot = begin_commands();
     surface = get_surface(input, slot);
     depth = get_depth(batch->state, surface, slot);
@@ -4321,6 +4649,10 @@ static void vulkan_draw(const Nv2aSurface *input, const Nv2aBatch *batch)
     perf_start = vulkan_perf_begin();
     prepare_texture(slot, surface, batch->texture, 0, 0,
                     &texture_view, &sampler);
+    if (store_overlapped_surface(slot)) {
+        vulkan_draw(input, batch);
+        return;
+    }
     vulkan_perf_finish_call(
         perf_start, &s_vk.perf.texture_ticks, &s_vk.perf.texture_calls);
     perf_start = vulkan_perf_begin();
@@ -4367,7 +4699,7 @@ static void vulkan_draw(const Nv2aSurface *input, const Nv2aBatch *batch)
     s_vk.fn.CmdEndRendering(slot->command);
     finish_commands(slot);
     vulkan_perf_finish(perf_start, &s_vk.perf.command_ticks);
-    surface->gpu_dirty = 1;
+    surface_drawn(surface);
     s_vk.draws++;
     vulkan_perf_finish_call(
         draw_start, &s_vk.perf.draw_ticks, &s_vk.perf.draw_calls);
@@ -4524,6 +4856,7 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
     }
     draw_start = vulkan_perf_begin();
     perf_start = draw_start;
+    adapt_surface(input);
     slot = begin_commands();
     surface = get_surface(input, slot);
     depth = get_depth(batch->state, surface, slot);
@@ -4570,8 +4903,13 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
         if (!prepare_texture(
                 slot, surface, &batch->tex[stage], cube, stage,
                 cube ? &cube_views[stage] : &texture_views[stage],
-                &samplers[stage]))
+                &samplers[stage])) {
+            if (store_overlapped_surface(slot)) {
+                vulkan_xdraw(input, batch);
+                return;
+            }
             continue;
+        }
         constants->texture_info[stage][0] =
             1.0f / batch->tex[stage].width;
         constants->texture_info[stage][1] =
@@ -4616,7 +4954,7 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
     s_vk.fn.CmdEndRendering(slot->command);
     finish_commands(slot);
     vulkan_perf_finish(perf_start, &s_vk.perf.command_ticks);
-    surface->gpu_dirty = 1;
+    surface_drawn(surface);
     s_vk.draws++;
     vulkan_perf_finish_call(
         draw_start, &s_vk.perf.draw_ticks, &s_vk.perf.draw_calls);
@@ -4696,6 +5034,7 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
 
     draw_start = vulkan_perf_begin();
     perf_start = draw_start;
+    adapt_surface(input);
     slot = begin_commands();
     surface = get_surface(input, slot);
     depth = get_depth(xb->state, surface, slot);
@@ -4790,8 +5129,11 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
         if (!prepare_texture(
                 slot, surface, &xb->tex[stage], cube, stage,
                 cube ? &cube_views[stage] : &texture_views[stage],
-                &samplers[stage]))
+                &samplers[stage])) {
+            if (store_overlapped_surface(slot))
+                return vulkan_xdraw_vsh(input, batch);
             continue;
+        }
         constants->texture_info[stage][0] =
             1.0f / xb->tex[stage].width;
         constants->texture_info[stage][1] =
@@ -4838,7 +5180,7 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
     s_vk.fn.CmdEndRendering(slot->command);
     finish_commands(slot);
     vulkan_perf_finish(perf_start, &s_vk.perf.command_ticks);
-    surface->gpu_dirty = 1;
+    surface_drawn(surface);
     s_vk.draws++;
     vulkan_perf_finish_call(
         draw_start, &s_vk.perf.draw_ticks, &s_vk.perf.draw_calls);
@@ -5128,7 +5470,10 @@ static uint32_t vulkan_zpass_count(void)
                                          : (uint32_t)s_vk.zpass_total;
 }
 
-static int vulkan_readback_internal(uint32_t color_va, int publish_source)
+/* With `store`, the bytes guest memory would receive go there instead, and the
+ * surface and guest memory stay as they are. */
+static int vulkan_readback_internal(uint32_t color_va, int publish_source,
+                                    uint8_t *store)
 {
     VulkanSurface *surface = find_surface(color_va);
     VulkanCommandSlot *slot;
@@ -5147,7 +5492,7 @@ static int vulkan_readback_internal(uint32_t color_va, int publish_source)
     if (!surface)
         return 0;
     perf_start = vulkan_perf_begin();
-    sync_result = sync_surface_guest(surface, NULL, 1, 0);
+    sync_result = store ? 1 : sync_surface_guest(surface, NULL, 1, 0);
     if (!sync_result)
         return 0;
     if (publish_source && s_vk.present_registered) {
@@ -5158,7 +5503,7 @@ static int vulkan_readback_internal(uint32_t color_va, int publish_source)
                 surface->pw, surface->ph,
                 xbox_FramebufferWindowNextFrameId());
     }
-    if (!surface->gpu_dirty) {
+    if (!surface->gpu_dirty && !store) {
         if (present_source) {
             slot = begin_commands();
             image_barrier(slot->command, &surface->image,
@@ -5260,7 +5605,8 @@ static int vulkan_readback_internal(uint32_t color_va, int publish_source)
     submit_commands(slot, 1);
     if (present_source)
         bruteforce_vulkan_present_finish_source(present_source);
-    if (!readable_guest_range(color_va, surface->layout.span_bytes, 1)) {
+    if (!store &&
+        !readable_guest_range(color_va, surface->layout.span_bytes, 1)) {
         fprintf(stderr, "[GPU-Vulkan] guest color surface %08X is not writable\n", color_va);
         abort();
     }
@@ -5284,7 +5630,10 @@ static int vulkan_readback_internal(uint32_t color_va, int publish_source)
             }
             write_source = converted;
         }
-        if (!guarded_guest_write(
+        if (store) {
+            memcpy(store + (size_t)y * surface->layout.pitch, write_source,
+                   guest_row);
+        } else if (!guarded_guest_write(
                 GUEST(color_va) + (size_t)y * surface->layout.pitch,
                 write_source, guest_row)) {
             free(converted);
@@ -5293,11 +5642,13 @@ static int vulkan_readback_internal(uint32_t color_va, int publish_source)
         }
     }
     free(converted);
-    if (!snapshot_surface_guest(surface, &identity))
-        return 0;
-    remember_surface_guest(surface, &identity);
-    surface->guest_pending_upload = 0;
-    surface->gpu_dirty = 0;
+    if (!store) {
+        if (!snapshot_surface_guest(surface, &identity))
+            return 0;
+        remember_surface_guest(surface, &identity);
+        surface->guest_pending_upload = 0;
+        surface->gpu_dirty = 0;
+    }
     s_vk.readbacks++;
     if (perf_start)
         s_vk.perf.readback_bytes += surface->layout.span_bytes;
@@ -5309,7 +5660,7 @@ static int vulkan_readback_internal(uint32_t color_va, int publish_source)
 
 static int vulkan_readback(uint32_t color_va)
 {
-    return vulkan_readback_internal(color_va, 0);
+    return vulkan_readback_internal(color_va, 0, NULL);
 }
 
 static int physical_size_for(float scale, uint32_t width, uint32_t height,
@@ -5496,7 +5847,7 @@ static int vulkan_flip_readback(uint32_t color_va)
     gpu_scale_step();
     update_native_output();
     tracked = find_surface(color_va) != NULL;
-    result = vulkan_readback_internal(color_va, 1);
+    result = vulkan_readback_internal(color_va, 1, NULL);
     if (tracked && !result) {
         fprintf(stderr, "[GPU-Vulkan] cannot make tracked color surface %08X guest-visible;"
                         " stopping before presentation\n", color_va);
@@ -6806,8 +7157,10 @@ int bruteforce_vulkan_test_depth_size(uint32_t zeta_va, uint32_t *width,
 int bruteforce_vulkan_test_texture_aliases_surface(const Nv2aTexture *texture)
 {
     GpuTextureLayout layout;
-    return gpu_texture_layout(texture, 1, 0, &layout) &&
-           find_texture_surface_alias(texture, &layout) != NULL;
+    int aliases = gpu_texture_layout(texture, 1, 0, &layout) &&
+                  texture_source_surface(texture, &layout) != NULL;
+    s_vk.overlapped = NULL;
+    return aliases;
 }
 
 void bruteforce_vulkan_test_texture_cache_stats(uint64_t *hits, uint64_t *uploads,

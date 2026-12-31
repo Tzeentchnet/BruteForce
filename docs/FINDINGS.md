@@ -348,6 +348,29 @@ so they compare what showing them costs. Nothing else used the GPU.
   so the picture is 960x720. Render sizes below 480 lines are not used, so the
   ratios 1.5 and 2 would have been the same size.
 
+### A fourth Radeon launch: Vulkan ran out of descriptor sets (fixed)
+
+**One launch, no table: the menus worked, and the game quit at the tutorial's
+first frame.** Vulkan, the integrated Radeon and a 960x720 window, from commit
+`2519146`. The corrected menu steps pressed each menu's button once and reached
+loading 8 seconds after the title screen. After the movie, the renderer stopped
+with `allocating batched descriptor sets failed (VkResult -1000069000)`. Local
+results: `analysis\bench\20261230-play-radeon-window-2`.
+
+- **Cause (confirmed by a synthetic test).** The Vulkan renderer submits its work
+  after 128 operations, and had 128 descriptor sets for each such batch. At a
+  render size above 480 lines, a picture that the CPU drew is first enlarged on
+  the GPU. That takes a set of its own, which was not counted. The movies are
+  such pictures, so the first frame after one needed 129 sets for 128 draws.
+- **Not an AMD problem.** The message is the renderer's own limit, not the
+  driver's. The test stopped the same way on the RTX 5070 and on the Radeon.
+- **Why earlier launches did not show it (inferred).** The scaled Vulkan launches
+  of November had 7 CPU pictures each and no movies. This one had 3,831.
+- **Fix.** A batch is now also submitted once it has used 128 sets, and has 64
+  sets in reserve, one for each surface a change of size can enlarge. The test
+  draws 300 times over a CPU-written picture at scale 2 and passes on both GPUs
+  with validation. The fix has not run in the game.
+
 ### The screens before the tutorial, by draw count
 
 **Each menu draws a constant number of batches while it waits (observed in local
@@ -370,7 +393,8 @@ screen instead of at a fixed time.
   presses) starts the longer route through more menus instead.
 - **The rules replayed over recorded launches.** They found the tutorial and the
   same still view in all 114 launches that took this route. A replay cannot test
-  the presses, and no launch has been made with the corrected order.
+  the presses. One launch has: each was needed once
+  ([above](#a-fourth-radeon-launch-vulkan-ran-out-of-descriptor-sets-fixed)).
 - **Other menus.** Down on the main menu opens a menu of 299 draws, and A there
   leads to one of 385. B goes back one screen in both (observed in the launch
   above). At a screen it does not know, the benchmark presses B, and it gives up

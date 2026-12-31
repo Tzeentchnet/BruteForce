@@ -50,6 +50,13 @@
 #define VULKAN_TEXTURE_BUCKETS 4096
 #define VULKAN_MAX_TEXTURE_SNAPSHOT_BYTES (128u << 20)
 #define VULKAN_BATCH_OPERATIONS 128
+/*
+ * A draw uses one descriptor set, and one more when it first seeds a scaled
+ * surface from guest memory. A batch is submitted once it has used one set per
+ * operation; the rest is for its last operation, or for a scale change, which
+ * resamples every surface at once.
+ */
+#define VULKAN_BATCH_DESCRIPTOR_SETS (VULKAN_BATCH_OPERATIONS + VULKAN_MAX_SURFACES)
 #define VULKAN_UPLOAD_CHUNK_MIN (1u << 20)
 #define VULKAN_MAX_SAMPLERS 512
 #define VULKAN_MAX_VISIBILITY_REPORTS 1024
@@ -1306,7 +1313,8 @@ static void submit_commands(VulkanCommandSlot *slot, int wait)
 static void finish_commands(VulkanCommandSlot *slot)
 {
     slot->operation_count++;
-    if (slot->operation_count >= VULKAN_BATCH_OPERATIONS)
+    if (slot->operation_count >= VULKAN_BATCH_OPERATIONS ||
+        slot->descriptor_count >= VULKAN_BATCH_OPERATIONS)
         submit_commands(slot, 0);
 }
 
@@ -3497,20 +3505,20 @@ static VkDescriptorSet allocate_descriptor_set(VulkanCommandSlot *slot)
     };
     VkDescriptorSet set = VK_NULL_HANDLE;
 
-    if (slot->descriptor_count == VULKAN_BATCH_OPERATIONS)
+    if (slot->descriptor_count == VULKAN_BATCH_DESCRIPTOR_SETS)
         runtime_failure("allocating batched descriptor sets",
                         VK_ERROR_OUT_OF_POOL_MEMORY);
     if (!slot->descriptor_pool) {
         memset(sizes, 0, sizeof sizes);
         sizes[0].type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        sizes[0].descriptorCount = 8 * VULKAN_BATCH_OPERATIONS;
+        sizes[0].descriptorCount = 8 * VULKAN_BATCH_DESCRIPTOR_SETS;
         sizes[1].type = VK_DESCRIPTOR_TYPE_SAMPLER;
-        sizes[1].descriptorCount = 4 * VULKAN_BATCH_OPERATIONS;
+        sizes[1].descriptorCount = 4 * VULKAN_BATCH_DESCRIPTOR_SETS;
         sizes[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        sizes[2].descriptorCount = 3 * VULKAN_BATCH_OPERATIONS;
+        sizes[2].descriptorCount = 3 * VULKAN_BATCH_DESCRIPTOR_SETS;
         sizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        sizes[3].descriptorCount = 3 * VULKAN_BATCH_OPERATIONS;
-        pool.maxSets = VULKAN_BATCH_OPERATIONS;
+        sizes[3].descriptorCount = 3 * VULKAN_BATCH_DESCRIPTOR_SETS;
+        pool.maxSets = VULKAN_BATCH_DESCRIPTOR_SETS;
         pool.poolSizeCount = 4;
         pool.pPoolSizes = sizes;
         vk_require(s_vk.fn.CreateDescriptorPool(s_vk.device, &pool, NULL,

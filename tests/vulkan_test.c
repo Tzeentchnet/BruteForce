@@ -1493,6 +1493,7 @@ static int run_scaled_render_test(void)
     uint32_t *target_pixels =
         (uint32_t *)((uintptr_t)target_va + xbox_GetMemoryOffset());
     uint32_t red;
+    uint64_t draws_before, draws_after, max_batch_operations;
     unsigned i;
     unsigned x;
     unsigned y;
@@ -1554,6 +1555,25 @@ static int run_scaled_render_test(void)
     CHECK(pixels[4 * SCALED_SIZE + 6] == SCALED_GREEN &&
           pixels[7 * SCALED_SIZE + 7] == SCALED_GREEN,
           "guest pixels seed the second color region");
+
+    /* Seeding takes a descriptor set besides the draws' own, so this batch
+     * needs more sets than it has operations. The title does this in the first
+     * frame it draws after a movie. */
+    for (i = 0; i < SCALED_SIZE * SCALED_SIZE; ++i)
+        pixels[i] = SCALED_BLUE;
+    CHECK(bruteforce_vulkan_test_readback(color_va),
+          "detect a second CPU-written scaled surface");
+    bruteforce_vulkan_test_submission_stats(&draws_before, NULL, NULL);
+    for (i = 0; i < 300; ++i)
+        bruteforce_vulkan_test_draw(&surface, &batch);
+    CHECK(bruteforce_vulkan_test_readback(color_va),
+          "read back full batches over a seeded scaled surface");
+    bruteforce_vulkan_test_submission_stats(&draws_after, NULL,
+                                            &max_batch_operations);
+    CHECK(draws_after - draws_before == 300 && max_batch_operations <= 128,
+          "full batches over a seeded surface submit every draw");
+    CHECK(pixels[0] == SCALED_RED && pixels[2 * SCALED_SIZE + 2] == SCALED_BLUE,
+          "full batches keep the seeded picture and the draws");
 
     memset(&surface.window_clip, 0, sizeof surface.window_clip);
     nv2a_window_clip_write(&surface.window_clip, 0, 0, 0x00010000);

@@ -126,7 +126,9 @@ North American executable.
   screen for all refreshes instead of 21% of them. In the tutorial at the 4K
   preset it was on screen for all of the 6,000 refreshes checked. The Vulkan
   fix is tested synthetically and on the title screen, and how visible the
-  defect was has not been reviewed
+  defect was has not been reviewed. Vulkan could also quit when a movie ended
+  and the tutorial began, at any resolution above 480p; that is fixed
+  (2026-12-30) but only tested synthetically
   ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)). With
   Windows display scaling above 100%, the game used not to be DPI-aware: its
   picture was sized to the scaled-down desktop, and Windows stretched it to

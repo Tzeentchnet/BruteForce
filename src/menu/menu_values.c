@@ -253,6 +253,21 @@ int menu_option_pending(const MenuValues *started, const MenuValues *values, int
             menu_option_is(values, o->key, o->restart_value));
 }
 
+int menu_preset(const MenuValues *values)
+{
+    const MenuPresets *all = &TABLE->presets;
+    int i, j;
+
+    for (i = 0; i < all->count; ++i) {
+        for (j = 0; j < MENU_PRESET_OPTIONS; ++j)
+            if (values->option[all->option[j]] != all->presets[i].choice[j])
+                break;
+        if (j == MENU_PRESET_OPTIONS)
+            return i;
+    }
+    return all->count;
+}
+
 /* ---- bindings -------------------------------------------------------------- */
 
 int menu_keys_equal(const MenuKeyList *a, const MenuKeyList *b)

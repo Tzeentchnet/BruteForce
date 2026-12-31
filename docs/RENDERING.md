@@ -1679,7 +1679,9 @@ that the launchers set; the part that owns them then reads them again:
 A new scale that can't be used at a flip, for example because the shared frame is
 busy, is tried again at the following flips. After 120 refusals the old scale
 stays, with a line in the log. Synthetic tests cover the changes on WARP, an NVIDIA and an AMD
-GPU. The menu has not been used in the game yet.
+GPU. In the game, one D3D11 run has used the menu; its log shows upscaling
+changing between Catmull-Rom and FSR 1 five times while playing. The other
+changes have not been tried there.
 
 ## Upscaling
 

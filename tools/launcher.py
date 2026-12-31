@@ -78,6 +78,18 @@ OUTPUT_RATIOS = {"native": "1", "quality": "1.5", "balanced": "1.7", "performanc
 DERIVED_SETTINGS = {"hardware_renderer": ("0", "1")}
 
 
+# The graphics presets set several settings together; the settings file holds
+# only those settings, so a preset is whatever they show.
+PRESETS = TABLE["presets"]
+
+
+def preset_label(values):
+    """The preset these settings are, or the name of any other mix."""
+    now = [values[key] for key in PRESETS["options"]]
+    return next((label for label, choices in PRESETS["choices"] if choices == now),
+                PRESETS["custom"])
+
+
 def unused_reason(setting, values):
     """Why the setting has no effect with these settings, or None if it is used."""
     if values["renderer"] not in setting.renderers:
@@ -671,14 +683,20 @@ class Launcher:
             wraplength=760,
         ).pack(anchor="w")
 
+        # The wheel would change a box it is over while its tab scrolls.
+        root.unbind_class("TCombobox", "<MouseWheel>")
         notebook = ttk.Notebook(root)
         notebook.pack(fill="both", expand=True, padx=12, pady=8)
         frames = {}
         rows = {}
+        self.tab_canvases = {}
         for tab in (tab["name"] for tab in TABLE["tabs"]):
-            frame = ttk.Frame(notebook, padding=12)
+            if tab == BINDINGS_TAB:         # its table scrolls by itself
+                frame = ttk.Frame(notebook, padding=12)
+                notebook.add(frame, text=tab)
+            else:
+                frame = self.add_scrolling_tab(notebook, tab)
             frame.columnconfigure(0, weight=1)
-            notebook.add(frame, text=tab)
             frames[tab] = frame
             rows[tab] = 0
             if tab in TAB_NOTES:
@@ -687,25 +705,33 @@ class Launcher:
                 )
                 rows[tab] = 1
 
-        for setting in SETTINGS:
-            frame = frames[setting.tab]
-            row = rows[setting.tab]
-            labels = dict(setting.choices)
-            variable = tk.StringVar(value=labels[settings[setting.key]])
-            self.variables[setting.key] = variable
-            ttk.Label(frame, text=setting.label).grid(row=row, column=0, sticky="w", pady=(5, 0))
+        def add_box(key, tab, label, choices, shown, changed):
+            frame, row = frames[tab], rows[tab]
+            variable = tk.StringVar(value=shown)
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=(5, 0))
             box = ttk.Combobox(
-                frame, textvariable=variable, values=list(labels.values()),
-                state="readonly", width=28,
+                frame, textvariable=variable, values=choices, state="readonly", width=28,
             )
             box.grid(row=row, column=1, sticky="e", padx=(12, 0), pady=(5, 0))
-            # A choice can make others useless, and mouse aim shows in the keys.
-            box.bind("<<ComboboxSelected>>", self.refresh)
-            note = ttk.Label(frame, text=self.describe(setting), wraplength=690)
+            box.bind("<<ComboboxSelected>>", changed)
+            note = ttk.Label(frame, wraplength=690)
             note.grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(0, 5))
-            self.notes[setting.key] = note
-            self.boxes[setting.key] = box
-            rows[setting.tab] += 2
+            self.notes[key] = note
+            self.boxes[key] = box
+            rows[tab] += 2
+            return variable
+
+        self.preset = add_box(
+            PRESETS["key"], PRESETS["tab"], PRESETS["label"],
+            [label for label, _ in PRESETS["choices"]], preset_label(settings), self.choose_preset,
+        )
+        for setting in SETTINGS:
+            labels = dict(setting.choices)
+            # A choice can make others useless, and mouse aim shows in the keys.
+            self.variables[setting.key] = add_box(
+                setting.key, setting.tab, setting.label, list(labels.values()),
+                labels[settings[setting.key]], self.refresh,
+            )
         self.build_controls(frames[BINDINGS_TAB], rows[BINDINGS_TAB], settings)
 
         # Footer and status are packed before the notebook, so a tall tab
@@ -721,6 +747,41 @@ class Launcher:
         self.status.pack(fill="x", side="bottom", before=notebook)
         footer.pack(fill="x", side="bottom", before=notebook)
         self.refresh()
+
+    def add_scrolling_tab(self, notebook, tab):
+        """A tab whose rows scroll when the window is not high enough for them."""
+        outer = ttk.Frame(notebook)
+        outer.rowconfigure(0, weight=1)
+        outer.columnconfigure(0, weight=1)
+        background = ttk.Style(outer).lookup("TFrame", "background")
+        canvas = tk.Canvas(outer, highlightthickness=0, background=background)
+        bar = tk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        frame = ttk.Frame(canvas, padding=12)
+        window = canvas.create_window((0, 0), window=frame, anchor="nw")
+        frame.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
+
+        def scrolled(first, last):
+            bar.set(first, last)
+            if float(first) <= 0 and float(last) >= 1:
+                bar.grid_remove()
+            else:
+                bar.grid()
+        canvas.configure(yscrollcommand=scrolled)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        bar.grid(row=0, column=1, sticky="ns")
+        self.scroll_with_wheel(canvas)
+        notebook.add(outer, text=tab)
+        self.tab_canvases[tab] = canvas
+        return frame
+
+    @staticmethod
+    def scroll_with_wheel(canvas):
+        def wheel(event):
+            if canvas.yview() != (0.0, 1.0):
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", wheel))
+        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
 
     def build_controls(self, frame, row, settings):
         """The bindings table: each control's keys and controller input."""
@@ -753,10 +814,7 @@ class Launcher:
         canvas.grid(row=1, column=0, sticky="nsw")
         bar.grid(row=1, column=1, sticky="ns")
 
-        def wheel(event):
-            canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
-        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", wheel))
-        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+        self.scroll_with_wheel(canvas)
 
         headings = ("Xbox control", "Game action", "Keyboard and mouse", "", "Controller")
         for column, text in enumerate(headings):
@@ -902,7 +960,18 @@ class Launcher:
             reason = unused_reason(setting, values)
             self.boxes[setting.key].configure(state="disabled" if reason else "readonly")
             self.notes[setting.key].configure(text=self.describe(setting, reason))
+        self.preset.set(preset_label(values))
+        reason = unused_reason(BY_KEY[PRESETS["options"][0]], values)
+        self.boxes[PRESETS["key"]].configure(state="disabled" if reason else "readonly")
+        self.notes[PRESETS["key"]].configure(
+            text=f"{PRESETS['help']} Default: {preset_label(DEFAULTS)}." + (f" {reason}" if reason else "")
+        )
         self.show_keys()
+
+    def choose_preset(self, _event=None):
+        for key, value in zip(PRESETS["options"], dict(PRESETS["choices"])[self.preset.get()]):
+            self.variables[key].set(dict(BY_KEY[key].choices)[value])
+        self.refresh()
 
     def show_settings(self, values):
         settings = validate_settings(values)

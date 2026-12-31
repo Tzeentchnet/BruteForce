@@ -221,15 +221,16 @@ you hold it first. It does not see the Start press.
 | Close | B, or Start | Escape |
 
 A mouse or a touch screen works too: click or tap a tab, a value's arrows, or
-the buttons named along the bottom. The bottom of the menu explains the option
-you are on and gives its default.
+the buttons named along the bottom. Turn the mouse wheel or drag the scroll bar
+to move through a list that is longer than the window. The bottom of the menu
+explains the option you are on and gives its default.
 
 **The game does not pause.** It keeps running behind the menu, but gets no
 keyboard, mouse or controller input until the menu is closed and the buttons
 are released. Pause the game first if you are in a fight.
 
-Changes are saved as you make them. Most video and control options apply at
-once. Those that need a restart are marked **after restart**, and closing the
+Changes are saved as you make them. The window, resolution, upscaling, VSync and
+control options apply at once. Those that need a restart are marked **after restart**, and closing the
 menu asks whether to restart now. **Restart game** and **Quit game** are on the
 Game tab. Both lose anything since your last save, as closing the window does.
 
@@ -241,18 +242,41 @@ name the settings file (`BRUTEFORCE_SETTINGS`). `build.py run` and `bench.py`
 have no menu. If the file can't be read or written, the menu says so and your
 changes last until the game closes.
 
-### Video
+### Game
 
 | Option | Default | Applies | What it does |
 | --- | --- | --- | --- |
-| Window mode | Window | At once | A window or borderless fullscreen. F11 and Alt+Enter also switch, without saving. |
-| Window size | 2x | At once | 1x to 3x the console's 640 x 480. It shrinks to fit the desktop. |
+| Graphics preset | High | As its options do | Sets Resolution, Upscaling and Texture filtering together; see below. |
 | Resolution | 4K | At once; to or from 480p after a restart | How finely the game draws. |
 | Upscaling | Smooth | At once | How a picture smaller than the window is enlarged. |
 | FSR 1 sharpness | High | At once | Used only with FSR 1. |
 | Texture filtering | Mipmaps | After a restart | Off, mipmaps, or mipmaps with 8x anisotropic filtering. |
 | VSync | On | At once | Prevents tearing. It does not change the game's frame rate. |
+| Window mode | Window | At once | A window or borderless fullscreen. F11 and Alt+Enter also switch, without saving. |
+| Window size | 2x | At once | 1x to 3x the console's 640 x 480. It shrinks to fit the desktop. |
 | Renderer | Direct3D 11 | After a restart | Direct3D 11, [Vulkan](#vulkan-in-the-launchers) (experimental) or the CPU reference. |
+| Language | English | After a restart | Text, menus and speech: English, Español, Français, Deutsch or Italiano, the five languages on the supported disc. |
+| Sound | On | After a restart | Music, speech, effects and cutscene sound. |
+
+In the game, this tab also has **Restore all defaults**, **Restart game** and
+**Quit game**.
+
+**Graphics preset.** A preset sets three options at once:
+
+| Preset | Resolution | Upscaling | Texture filtering | For |
+| --- | --- | --- | --- | --- |
+| Low | Performance (50%) | FSR 1 | Mipmaps | Slow graphics chips |
+| Medium | Match the window | Smooth | Mipmaps | A picture as fine as the window shows |
+| High (default) | 4K | Smooth | Mipmaps | Smoother edges on a smaller screen |
+| Ultra | 4K | Smooth | Mipmaps + 8x anisotropic | Sharper floors and walls at an angle |
+
+With any other mix the preset shows **Custom**. In the game's menu, your own mix
+stays one step after Ultra while the game runs, so trying a preset doesn't lose
+it. A preset isn't saved by name: the settings file has only the three options.
+On a 4K screen, Medium and High look the same in fullscreen. How much faster the
+lower presets are depends on the graphics chip; on the two that were measured,
+the processor was the limit at every resolution
+([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
 
 The picture is always 4:3. The game reads only the console's 60 Hz video
 setting, so there is no widescreen option (see
@@ -288,6 +312,11 @@ in retail play on one 1440p display at 150%. The variables are described under
 [D3D11, Vulkan, and benchmark diagnostics](#d3d11-vulkan-and-benchmark-diagnostics).
 If the D3D11 presenter falls back to GDI, its filtering and VSync settings
 do not apply.
+
+**Language.** The game keeps a language-specific cache of its voice banks and
+formats it again on the first start after a change. Spanish has been run into
+the tutorial; French, German and Italian use the same path but have not been run
+(see [FINDINGS](FINDINGS.md#2026-12-11-console-language-selection)).
 
 ### Controls
 
@@ -350,22 +379,6 @@ A retail run confirmed the keyboard bindings reach the game; controller
 remapping has been checked only by the synthetic fixture, not with a controller
 attached.
 
-### Game
-
-| Option | Default | Applies | What it does |
-| --- | --- | --- | --- |
-| Language | English | After a restart | Text, menus and speech: English, Español, Français, Deutsch or Italiano, the five languages on the supported disc. |
-| Sound | On | After a restart | Music, speech, effects and cutscene sound. |
-| Sound processor | Simple | After a restart | Accurate runs the Xbox's own sound programs and is experimental. |
-
-The game keeps a language-specific cache of its voice banks and formats it again
-on the first start after a change. Spanish has been run into the tutorial;
-French, German and Italian use the same path but have not been run (see
-[FINDINGS](FINDINGS.md#2026-12-11-console-language-selection)).
-
-In the game, this tab also has **Restore all defaults**, **Restart game** and
-**Quit game**.
-
 ### Advanced
 
 These options are for testing and comparison, and all of them need a restart.
@@ -373,6 +386,7 @@ RecompLauncher shows them with its advanced options.
 
 | Option | Default | What it does |
 | --- | --- | --- |
+| Sound processor | Simple | Simple mixes the sound directly. Accurate runs the Xbox's own sound programs and is experimental. |
 | Shader cache | On | Keeps compiled shaders between sessions. Direct3D 11 only. |
 | Near-plane clipping | HUD-safe | What is drawn at the very front of the view; see below. |
 | Window clipping | Off | Applies the clipping rectangles the game sets ([details](#experimental-window-clipping)). |
@@ -484,7 +498,7 @@ aspect, or title camera. Brute Force reads only the 60 Hz flag, so neither
 opt-in is expected to change its picture (static review,
 [FINDINGS](FINDINGS.md#2026-12-12-the-title-reads-only-the-60-hz-video-flag));
 keep both diagnostic. For that reason there is no widescreen option, and the
-Video tab says that the game is 4:3.
+**Window mode** option says that the picture is 4:3.
 
 The console language works the same way outside the launcher.
 `RECOMP_LANGUAGE` takes `en`, `de`, `fr`, `es` or `it` (or the console's

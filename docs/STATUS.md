@@ -90,7 +90,7 @@ North American executable.
 - Internal-resolution scaling retains a 4:3 picture; true widescreen is not
   implemented. The game reads only the 60 Hz bit of the console's video
   settings, so the console widescreen flag would not change it and the
-  launchers do not offer one; their Video tab says the game is 4:3
+  launchers do not offer one; their Window mode option says the game is 4:3
   ([FINDINGS](FINDINGS.md#2026-12-12-the-title-reads-only-the-60-hz-video-flag)).
   By user decision (2026-12-11) both launchers default to 2160p
   (4.5x); the performance gates and VRAM budget for 4K remain open, so
@@ -202,10 +202,12 @@ North American executable.
   verified to the world with Spanish text and voice bundles, and switching
   language between starts rebuilds the cache once. French, German and Italian
   have not been run.
-- **New, not yet run in the game (2026-12-31): an options menu in the game.**
+- **New (2026-12-31): an options menu in the game.**
   Escape, or RB + Start on a controller, opens it over the picture. It has every
-  option that the launchers have, as five tabs (Video, Controls, Keys & buttons,
-  Game, Advanced), each explained in plain words. Both launchers now use the same
+  option that the launchers have, in four tabs (Game, Controls, Keys & buttons,
+  Advanced), each explained in plain words. **Graphics preset** (Low, Medium,
+  High, Ultra) sets the resolution, upscaling and texture filtering together; the
+  defaults are High. Both launchers now use the same
   tabs, names and texts, because all three come from one table. The window,
   resolution, upscaling, VSync, keys, buttons and mouse aim change at once
   (resolution not to or from 480p); texture filtering, the renderer, the
@@ -213,9 +215,12 @@ North American executable.
   pixels high on a 1280x800 handheld and never below 16. The game does not pause
   behind the menu, and by default RB reaches the game before Start does, so
   opening the menu with RB + Start may use a special ability. All of this has
-  passed synthetic tests with simulated keys and controllers, and pictures of
-  the menu at four sizes were reviewed. It has not been used in the game, on a
-  handheld or with a real controller
+  passed synthetic tests with simulated keys and controllers. The first version
+  was used in one D3D11 run of the game with a keyboard and mouse: it opened over
+  the game, and upscaling changed while playing. The mouse wheel did not scroll
+  its longest list, which is fixed since but not yet confirmed in the game, like
+  the presets. A real controller, a handheld, touch and restarting from the menu
+  have not been tried
   ([USER_GUIDE](USER_GUIDE.md#options-menu-in-the-game)).
 - Controls can be remapped in both launchers and in the new menu. Keyboard keys
   and mouse buttons, up to four per control, go to the game through selected

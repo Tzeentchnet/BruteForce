@@ -61,6 +61,10 @@ python tools\options.py --manifest
 python tools\options.py --check
 ```
 
+The graphics presets are in the same table. They hold values of other options and
+are not saved themselves, so each needs only its row there; one must be the
+options' defaults.
+
 To add an option that changes at once, add its variables to `game_environment()`
 in [launcher.py](../tools/launcher.py) and to `menu_environment()` in
 [menu_values.c](../src/menu/menu_values.c), and let
@@ -77,8 +81,9 @@ python -m pytest -q tests\test_menu.py tests\test_launcher.py
 ```
 
 It stands in for the framework's window and controllers and covers opening and
-closing with the keyboard and each controller combination, every kind of row,
-key and button capture, the mouse, the restart, quit and default questions,
+closing with the keyboard and each controller combination, every kind of row, the
+presets, key and button capture, the mouse with its wheel and the scroll bar, the
+restart and default questions,
 saving, damaged or newer settings files, and which variables a change sets.
 `tests\test_menu.py` also compares the menu with the launcher over random
 settings files: both must send the same live variables and give the same reasons
@@ -90,7 +95,7 @@ size, the tab, the row, and optionally settings, `plain` for a plain background,
 `capture` or `close`:
 
 ```powershell
-build\smoke\Release\bruteforce_menu_test.exe --picture build\menu.bmp 1280 800 0 2 plain
+build\smoke\Release\bruteforce_menu_test.exe --picture build\menu.bmp 1280 800 0 0 plain
 ```
 
 The README's picture is made with this command. The test does not cover the
@@ -433,7 +438,7 @@ grid. `input_keyboard` includes selected PR #405's rebinding checks
 compares the default key map with a frozen copy of the original resolver.
 The launchers' side is in `tests\test_launcher.py`: the controls environment
 for launcher and RecompLauncher key and button names, name round trips, the
-Keys & buttons tab's key moves and saving, its In the game column, its pinned
+Keys & buttons tab's key moves and saving, its Game action column, its pinned
 headings and the line counting rows scrolled out of view, and the
 manifest's Keyboard & Mouse and Controller bindings against the launcher's
 defaults and game actions. They also cover mouse

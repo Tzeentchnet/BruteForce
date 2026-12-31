@@ -17,7 +17,8 @@ typedef enum MenuHitKind {
     MENU_HIT_ROW,               /* value: the row, column: of the bindings */
     MENU_HIT_STEP,              /* a row's arrows; value: the row, column: -1 or 1 */
     MENU_HIT_INPUT,             /* value: a MenuInput */
-    MENU_HIT_SCROLL,            /* value: rows to move by */
+    MENU_HIT_SCROLL,            /* beside the scroll bar's handle; value: rows to move by */
+    MENU_HIT_HANDLE,            /* the scroll bar's handle */
     MENU_HIT_ANSWER             /* value: 0 or 1 */
 } MenuHitKind;
 
@@ -38,7 +39,10 @@ typedef struct MenuView {
     int width, height;
     HFONT fonts[MENU_FONT_COUNT];
     int unit;                   /* the text's height, which every size follows */
-    int scroll[MENU_MAX_TABS];
+    int scroll[MENU_MAX_TABS];  /* the list's first row in view */
+    int first, visible;         /* as drawn: that row, and how many fit */
+    RECT track;                 /* the scroll bar, and its handle's top */
+    int handle_top;
     MenuHit hits[128];
     int hit_count;
     unsigned drawn;             /* the model's revision in the picture */
@@ -49,6 +53,11 @@ typedef struct MenuView {
 int menu_view_draw(MenuView *view, const MenuModel *model, int width, int height, uint64_t now);
 /* What is at a point of the window; MENU_HIT_NONE when nothing is. */
 MenuHit menu_view_hit(const MenuView *view, int x, int y);
+/* Moves the list by rows, for the mouse, and keeps the focus in view: on the
+ * row under the pointer when that is over the list, or the nearest one. */
+void menu_view_scroll(MenuView *view, MenuModel *model, int rows, int pointer_x, int pointer_y);
+/* The rows to move by for the handle's top to be at y. */
+int menu_view_scroll_to(const MenuView *view, const MenuModel *model, int y);
 void menu_view_free(MenuView *view);
 
 #endif

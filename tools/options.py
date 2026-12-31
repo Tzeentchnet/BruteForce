@@ -90,6 +90,34 @@ def _manifest_option(option, defaults):
     return "\n".join(lines)
 
 
+def _manifest_presets(table):
+    """The presets as a setting that writes several others. RecompLauncher shows
+    the first choice whose values are all in the file, so the last one, which
+    writes nothing, stands for any other mix."""
+    text = lambda value: json.dumps(value, ensure_ascii=False)
+    presets = table["presets"]
+    first = next(option for option in table["options"] if option["key"] == presets["options"][0])
+    options = {option["key"]: option["default"] for option in table["options"]}
+    when = _when(first)
+    choices = [f'        {{ "label": {text(label)}, "set": {_values(dict(zip(presets["options"], values)))} }}'
+               for label, values in presets["choices"]]
+    choices.append(f'        {{ "label": {text(presets["custom"])}, "set": {{}} }}')
+    shown = {key: options[key] for key in presets["options"]}
+    shown.update({key: "1" for key in when})
+    return "\n".join([
+        "    {",
+        f'      "id": {text(presets["key"])}, "label": {text(presets["label"])}, '
+        f'"group": {text(presets["tab"])},',
+        f'      "help": {text(presets["help"])},',
+        '      "choices": [',
+        ",\n".join(choices),
+        "      ],",
+        f'      "defaults": {_values(shown)},',
+        f'      "when": {_values(when)}',
+        "    }",
+    ])
+
+
 def _manifest_bindings(table, kind):
     text = lambda value: json.dumps(value, ensure_ascii=False)
     keyboard = kind == "keyboard"
@@ -129,6 +157,8 @@ def manifest_text(table, current):
     for tab in table["tabs"]:
         if tab["name"] == "Keys & buttons":
             entries += [_manifest_bindings(table, kind) for kind in ("keyboard", "controller")]
+        if tab["name"] == table["presets"]["tab"]:
+            entries.append(_manifest_presets(table))
         entries += [_manifest_option(option, defaults) for option in table["options"]
                     if option["tab"] == tab["name"] and not option.get("launcher_only")]
     groups = ", ".join('{ "id": %s, "advanced": true }' % json.dumps(tab["name"])
@@ -183,6 +213,29 @@ def display_key(key):
     return name[0].upper() + name[1:]
 
 
+def _presets_text(table, tabs, options):
+    """The presets' rows, and the MenuPresets of the table."""
+    presets = table["presets"]
+    keys = [option["key"] for option in options]
+    used = [options[keys.index(key)] for key in presets["options"]]
+    # The limits of menu_table.h.
+    assert len(used) == 3 and len(presets["choices"]) <= 8
+    rows = [[[value for value, _ in option["choices"]].index(value)
+             for option, value in zip(used, values, strict=True)]
+            for _, values in presets["choices"]]
+    defaults = [option["default"] for option in used]
+    default = [values for _, values in presets["choices"]].index(defaults)
+    out = ["static const MenuPreset s_presets[] = {"]
+    out += [f"    {{ {_c(label)}, {{ {', '.join(map(str, row))} }} }},"
+            for (label, _), row in zip(presets["choices"], rows)]
+    out.append("};")
+    return out, (
+        f"    {{ {_c(presets['label'])}, {_c(presets['help'])},\n"
+        f"      {_c(presets['custom'])}, {tabs.index(presets['tab'])}, "
+        f"{{ {', '.join(str(keys.index(key)) for key in presets['options'])} }}, "
+        f"s_presets, {len(rows)}, {default} }},")
+
+
 def header_text(table):
     """The menu's table as C, for the types of src/menu/menu_table.h."""
     options = [option for option in table["options"] if not option.get("launcher_only")]
@@ -228,9 +281,10 @@ def header_text(table):
     rows("MenuPad", "s_pads", (
         (_c(pad["name"]), _c(pad["source"]), _c(" ".join(pad.get("also", ()))))
         for pad in table["pads"]))
-    out += ["};", "const MenuTable g_menu_table = {",
+    preset_rows, presets = _presets_text(table, tabs, options)
+    out += ["};", *preset_rows, "const MenuTable g_menu_table = {",
             f"    {table['version']}, s_tabs, {len(tabs)}, {tabs.index('Keys & buttons')}, "
-            f"{tabs.index('Game')},",
+            f"{tabs.index('Game')},", presets,
             f"    s_options, {len(options)}, s_controls, {len(table['controls'])},",
             f"    s_keys, {len(table['keys'])}, s_pads, {len(table['pads'])}", "};", ""]
     return "\n".join(out)

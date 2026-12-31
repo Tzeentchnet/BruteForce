@@ -23,6 +23,7 @@
 #define REPEAT_NEXT_MS 95
 #define STICK_ON 18000          /* of 32767 */
 #define STICK_OFF 12000
+#define ROWS_PER_NOTCH 3        /* of the mouse wheel */
 #define PATH_SIZE 1024
 
 /* The sticks' directions, beside the button masks of xbox_InputPadButtons. */
@@ -37,6 +38,8 @@ typedef struct Menu {
     MenuInput repeat;           /* a direction that is held, and when it repeats */
     uint64_t repeat_at;
     int mouse_x, mouse_y;
+    int wheel;                  /* turned, but less than a row */
+    int dragging, drag_offset;  /* the scroll bar's handle, and where it was taken */
     unsigned char taken[256];   /* keys whose press the menu had */
 } Menu;
 
@@ -106,6 +109,7 @@ static void open_menu(Menu *menu, MenuDevice device)
 {
     suspend(menu, 1);
     menu->repeat = MENU_INPUT_NONE;
+    menu->dragging = menu->wheel = 0;
     menu_model_open(&menu->model, device, xbox_FramebufferWindowIsFullscreen());
 }
 
@@ -171,6 +175,21 @@ static int key_up(Menu *menu, unsigned vk)
     return taken || is_open(menu);
 }
 
+/* The wheel moves the list, not the focus: the pointer would take that back at
+ * its next move. A fine wheel or a touch pad turns less than a notch at a time. */
+static void turn_wheel(Menu *menu, int delta)
+{
+    int row = WHEEL_DELTA / ROWS_PER_NOTCH, rows;
+
+    if ((delta > 0) != (menu->wheel > 0))
+        menu->wheel = 0;
+    menu->wheel += delta;
+    rows = menu->wheel / row;
+    menu->wheel -= rows * row;
+    if (rows != 0)
+        menu_view_scroll(&menu->view, &menu->model, -rows, menu->mouse_x, menu->mouse_y);
+}
+
 static void click(Menu *menu, int x, int y, uint64_t now)
 {
     MenuModel *model = &menu->model;
@@ -187,7 +206,7 @@ static void click(Menu *menu, int x, int y, uint64_t now)
         MenuRow row = menu_row(model->tab, hit.value);
         MenuInput input = MENU_INPUT_ACCEPT;
         menu_model_focus_row(model, hit.value, row.kind == MENU_ROW_CONTROL ? hit.column : 0);
-        if (row.kind == MENU_ROW_OPTION)
+        if (row.kind == MENU_ROW_OPTION || row.kind == MENU_ROW_PRESET)
             input = hit.column < 0 ? MENU_INPUT_LEFT : MENU_INPUT_RIGHT;
         menu_model_input(model, input, MENU_DEVICE_MOUSE, now);
         break;
@@ -195,11 +214,13 @@ static void click(Menu *menu, int x, int y, uint64_t now)
     case MENU_HIT_INPUT:
         menu_model_input(model, (MenuInput)hit.value, MENU_DEVICE_MOUSE, now);
         break;
-    case MENU_HIT_SCROLL: {
-        int row = model->focus[model->tab] + hit.value, rows = menu_row_count(model->tab);
-        menu_model_focus_row(model, row < 0 ? 0 : row >= rows ? rows - 1 : row, model->column);
+    case MENU_HIT_SCROLL:
+        menu_view_scroll(&menu->view, model, hit.value, x, y);
         break;
-    }
+    case MENU_HIT_HANDLE:
+        menu->dragging = 1;
+        menu->drag_offset = y - menu->view.handle_top;
+        break;
     case MENU_HIT_ANSWER:
         menu_model_answer(model, hit.value);
         break;
@@ -223,7 +244,7 @@ static int button_down(Menu *menu, unsigned vk, int x, int y, uint64_t now)
     return 1;
 }
 
-static void mouse_move(Menu *menu, int x, int y)
+static void mouse_move(Menu *menu, int x, int y, int held)
 {
     MenuModel *model = &menu->model;
     MenuHit hit;
@@ -233,6 +254,12 @@ static void mouse_move(Menu *menu, int x, int y)
         return;
     menu->mouse_x = x;
     menu->mouse_y = y;
+    if (menu->dragging && held) {
+        menu_view_scroll(&menu->view, model,
+                         menu_view_scroll_to(&menu->view, model, y - menu->drag_offset), x, y);
+        return;
+    }
+    menu->dragging = 0;
     hit = menu_view_hit(&menu->view, x, y);
     if (model->screen == MENU_LIST && (hit.kind == MENU_HIT_ROW || hit.kind == MENU_HIT_STEP)) {
         MenuRow row = menu_row(model->tab, hit.value);
@@ -252,7 +279,6 @@ static int on_message(void *context, void *window, unsigned message, uintptr_t w
     uint64_t now = GetTickCount64();
     int x = GET_X_LPARAM(l), y = GET_Y_LPARAM(l);
 
-    (void)window;
     switch (message) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN:
@@ -265,26 +291,33 @@ static int on_message(void *context, void *window, unsigned message, uintptr_t w
     case WM_CHAR:
     case WM_SYSCHAR:
         return is_open(menu);           /* no beep for Alt with a letter */
-    case WM_LBUTTONDOWN: return button_down(menu, VK_LBUTTON, x, y, now);
+    case WM_LBUTTONDOWN:
+        if (!button_down(menu, VK_LBUTTON, x, y, now))
+            return 0;
+        if (menu->dragging)
+            SetCapture((HWND)window);   /* the handle follows outside the window too */
+        return 1;
     case WM_RBUTTONDOWN: return button_down(menu, VK_RBUTTON, x, y, now);
     case WM_MBUTTONDOWN: return button_down(menu, VK_MBUTTON, x, y, now);
     case WM_XBUTTONDOWN:
         return button_down(menu, HIWORD(w) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2, x, y, now);
-    case WM_LBUTTONUP: return key_up(menu, VK_LBUTTON);
+    case WM_LBUTTONUP:
+        if (menu->dragging)
+            ReleaseCapture();
+        menu->dragging = 0;
+        return key_up(menu, VK_LBUTTON);
     case WM_RBUTTONUP: return key_up(menu, VK_RBUTTON);
     case WM_MBUTTONUP: return key_up(menu, VK_MBUTTON);
     case WM_XBUTTONUP: return key_up(menu, HIWORD(w) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2);
     case WM_MOUSEMOVE:
         if (!is_open(menu))
             return 0;
-        mouse_move(menu, x, y);
+        mouse_move(menu, x, y, (w & MK_LBUTTON) != 0);
         return 1;
     case WM_MOUSEWHEEL:
         if (!is_open(menu))
             return 0;
-        menu_model_input(&menu->model, GET_WHEEL_DELTA_WPARAM(w) > 0 ? MENU_INPUT_UP
-                                                                     : MENU_INPUT_DOWN,
-                         MENU_DEVICE_MOUSE, now);
+        turn_wheel(menu, GET_WHEEL_DELTA_WPARAM(w));
         return 1;
     case WM_SETCURSOR:
         if (!is_open(menu) || LOWORD(l) != HTCLIENT)

@@ -33,7 +33,10 @@ typedef enum MenuAction {       /* rows that are no options, and questions */
     MENU_ACTION_PENDING         /* on closing: changes that wait for a restart */
 } MenuAction;
 
-typedef enum MenuRowKind { MENU_ROW_OPTION, MENU_ROW_CONTROL, MENU_ROW_ACTION } MenuRowKind;
+typedef enum MenuRowKind {
+    MENU_ROW_OPTION, MENU_ROW_CONTROL, MENU_ROW_ACTION,
+    MENU_ROW_PRESET             /* the graphics presets: several options as one */
+} MenuRowKind;
 
 typedef struct MenuRow {
     MenuRowKind kind;
@@ -69,6 +72,8 @@ typedef struct MenuModel {
     MenuValues applied;         /* as the game has them */
     MenuValues started;         /* as the game started */
     MenuValues asked;           /* the values the closing question was last asked for */
+    int own[MENU_PRESET_OPTIONS];       /* the player's mix before a preset replaced it */
+    int has_own;
     uint64_t changed;           /* when the values last changed, 0 when they are saved */
     unsigned revision;          /* another number whenever the picture changes */
 } MenuModel;
@@ -103,6 +108,14 @@ void menu_ask_text(const MenuModel *model, const char **title, char *text, size_
  * restart, or what the last button did. "" for none; *warn for the first two. */
 void menu_status_text(const MenuModel *model, char *text, size_t size, int *warn);
 int menu_any_pending(const MenuModel *model);
+/* A row with a choice of values: the shown one, whether there is another to
+ * its left and right, and why it has no effect, or NULL. */
+typedef struct MenuChoiceRow {
+    const char *label, *value, *unused;
+    int left, right;
+    int pending;                /* the shown value waits for a restart */
+} MenuChoiceRow;
+MenuChoiceRow menu_choice_row(const MenuModel *model, MenuRow row);
 int menu_row_is_default(const MenuModel *model);
 /* Seconds left to press a key. */
 int menu_capture_seconds(const MenuModel *model, uint64_t now);

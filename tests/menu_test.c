@@ -300,6 +300,74 @@ static int check_keyboard(void)
     return 1;
 }
 
+/* The presets: several options as one choice, on the game's first row. */
+static int check_presets(void)
+{
+    const char *text;
+    char status[260];
+    int warn;
+
+    press_key(VK_ESCAPE);
+    menu_model_select_tab(&s_menu.model, 0);
+    menu_model_focus_row(&s_menu.model, 0, 0);
+    CHECK(menu_focused_row(&s_menu.model).kind == MENU_ROW_PRESET);
+    /* The options as they were left are no preset. A step left takes the last
+     * one, and a step right gives the player's own mix back. */
+    CHECK(strcmp(shown("resolution"), "4.5") == 0 && strcmp(shown("present_filter"), "fsr1") == 0);
+#define PRESET() menu_choice_row(&s_menu.model, menu_row(0, 0))
+    text = PRESET().value;
+    CHECK(strcmp(text, "Custom") == 0 && PRESET().left && !PRESET().right);
+    press_key(VK_RIGHT);
+    CHECK(strcmp(PRESET().value, "Custom") == 0);
+    press_key(VK_LEFT);
+    CHECK(strcmp(PRESET().value, "Ultra") == 0 && strcmp(shown("texture_filtering"), "aniso") == 0 &&
+          strcmp(shown("present_filter"), "linear") == 0 && PRESET().right);
+    menu_status_text(&s_menu.model, status, sizeof status, &warn);
+    CHECK(warn && strcmp(status, "Texture filtering changes when the game restarts.") == 0);
+    press_key(VK_RIGHT);
+    CHECK(strcmp(PRESET().value, "Custom") == 0 && strcmp(shown("present_filter"), "fsr1") == 0 &&
+          strcmp(shown("texture_filtering"), "mips") == 0);
+    /* Enter goes round, through the player's own too. */
+    press_key(VK_RETURN);
+    CHECK(strcmp(PRESET().value, "Low") == 0 && strcmp(shown("resolution"), "performance") == 0 &&
+          !PRESET().left);
+    settle();
+    CHECK(strcmp(s_scale_text, "native") == 0 && strcmp(s_ratio_text, "2") == 0 &&
+          strcmp(env("RECOMP_GPU_UPSCALE"), "fsr1") == 0);
+    CHECK(strcmp(stored("resolution"), "performance") == 0 && stored("graphics_preset") == NULL);
+    menu_status_text(&s_menu.model, status, sizeof status, &warn);
+    CHECK(!status[0]);
+    press_key(VK_LEFT);                     /* the first: nothing before it */
+    CHECK(strcmp(PRESET().value, "Low") == 0);
+    press_key(VK_RIGHT);
+    CHECK(strcmp(PRESET().value, "Medium") == 0 && strcmp(shown("resolution"), "native") == 0);
+    CHECK(!menu_row_is_default(&s_menu.model));
+    press_key(VK_DELETE);
+    CHECK(strcmp(PRESET().value, "High") == 0 && menu_row_is_default(&s_menu.model));
+    /* Its options change it. Without a hardware renderer it has no effect. */
+    focus_option("resolution");
+    press_key(VK_LEFT);
+    CHECK(strcmp(PRESET().value, "Custom") == 0);
+    press_key(VK_RIGHT);
+    CHECK(strcmp(PRESET().value, "High") == 0);
+    focus_option("renderer");
+    press_key(VK_LEFT);
+    press_key(VK_RIGHT);
+    press_key(VK_RIGHT);
+    menu_model_focus_row(&s_menu.model, 0, 0);
+    CHECK(PRESET().unused != NULL);
+    press_key(VK_LEFT);
+    CHECK(strcmp(PRESET().value, "High") == 0);
+    focus_option("renderer");
+    press_key(VK_DELETE);
+    focus_option("present_filter");
+    press_key(VK_RIGHT);
+    press_key(VK_ESCAPE);
+    CHECK(s_menu.model.screen == MENU_CLOSED && strcmp(stored("resolution"), "4.5") == 0);
+    refresh();
+    return 1;
+}
+
 static int check_restart_question(void)
 {
     const char *title, *answers[2];
@@ -472,26 +540,141 @@ static int point_at(MenuHitKind kind, int value, int column)
     return -1;
 }
 
+static void wheel(int delta)
+{
+    message(WM_MOUSEWHEEL, (WPARAM)(uint32_t)MAKELONG(0, delta), 0);
+}
+
+/* A list longer than the window: the wheel moves it under the pointer, and the
+ * scroll bar can be dragged. */
+static int check_scrolling(void)
+{
+    int tab = g_menu_table.bindings_tab, rows = menu_row_count(tab), at, y, i;
+    int *focus = &s_menu.model.focus[tab], *scroll = &s_menu.view.scroll[tab], most;
+
+    menu_model_select_tab(&s_menu.model, tab);
+    menu_model_focus_row(&s_menu.model, 0, 0);
+    refresh();
+    most = rows - s_menu.view.visible;
+    CHECK(*scroll == 0 && most > 10);
+    /* The pointer rests on the third row, in the controller column. */
+    at = point_at(MENU_HIT_STEP, 2, 1);
+    message(WM_MOUSEMOVE, 0, at);
+    CHECK(*focus == 2 && s_menu.model.column == 1);
+    refresh();
+    wheel(-120);
+    CHECK(*scroll == 3 && *focus == 5 && s_menu.model.column == 1);
+    wheel(-120);                            /* before the next picture */
+    CHECK(*scroll == 6 && *focus == 8);
+    CHECK(refresh() && s_menu.view.first == 6);
+    /* A move of the pointer by a pixel does not take the list back. */
+    message(WM_MOUSEMOVE, 0, at + 1);
+    refresh();
+    CHECK(*scroll == 6 && *focus == 8);
+    /* A touch pad's small steps add up; a turn back starts again. */
+    wheel(-30);
+    CHECK(*scroll == 6);
+    wheel(-30);
+    CHECK(*scroll == 7);
+    wheel(30);
+    CHECK(*scroll == 7);
+    wheel(10);
+    CHECK(*scroll == 6);
+    for (i = 0; i < 20; ++i) {
+        wheel(-120);
+        refresh();
+    }
+    CHECK(*scroll == most && *focus == most + 2);
+    for (i = 0; i < 20; ++i)
+        wheel(120);
+    refresh();
+    CHECK(*scroll == 0 && *focus == 2);
+    /* Off the list, the focus stays until it would leave the picture. */
+    message(WM_MOUSEMOVE, 0, MAKELPARAM(1, 1));
+    wheel(-120);
+    refresh();
+    CHECK(*scroll == 3 && *focus == 3);
+    /* The arrow keys go on from there, and scroll as they did. */
+    press_key(VK_UP);
+    refresh();
+    CHECK(*scroll == 2 && *focus == 2);
+
+    /* The handle, dragged to the end, past it and back. */
+    at = point_at(MENU_HIT_HANDLE, 0, 0);
+    CHECK(at != -1 && message(WM_LBUTTONDOWN, MK_LBUTTON, at));
+    y = GET_Y_LPARAM(at);
+    message(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(GET_X_LPARAM(at), y + 5000));
+    refresh();
+    CHECK(*scroll == most && *focus == most);
+    message(WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(GET_X_LPARAM(at) - 400, y));
+    refresh();
+    CHECK(*scroll == 2);
+    CHECK(message(WM_LBUTTONUP, 0, at));
+    message(WM_MOUSEMOVE, 0, MAKELPARAM(GET_X_LPARAM(at), y + 5000));
+    refresh();
+    CHECK(*scroll == 2 && !s_menu.dragging);
+    /* Beside the handle: a page. */
+    at = point_at(MENU_HIT_SCROLL, s_menu.view.visible, 0);
+    CHECK(at != -1);
+    message(WM_LBUTTONDOWN, MK_LBUTTON, at);
+    message(WM_LBUTTONUP, 0, at);
+    refresh();
+    CHECK(*scroll == 2 + s_menu.view.visible);
+    /* A list that fits stays, and so does one behind a question. */
+    for (tab = 0; tab < g_menu_table.tab_count; ++tab) {
+        menu_model_select_tab(&s_menu.model, tab);
+        refresh();
+        if (menu_row_count(tab) <= s_menu.view.visible)
+            break;
+    }
+    CHECK(tab < g_menu_table.tab_count);
+    wheel(-120);
+    refresh();
+    CHECK(s_menu.view.scroll[tab] == 0);
+    menu_model_select_tab(&s_menu.model, g_menu_table.game_tab);
+    menu_model_focus_row(&s_menu.model, menu_row_count(g_menu_table.game_tab) - 1, 0);
+    refresh();
+    i = s_menu.view.scroll[g_menu_table.game_tab];
+    press_key(VK_RETURN);
+    CHECK(s_menu.model.screen == MENU_ASK);
+    refresh();
+    wheel(120);
+    CHECK(s_menu.view.scroll[g_menu_table.game_tab] == i);
+    press_key(VK_ESCAPE);
+    return 1;
+}
+
 static int check_mouse(void)
 {
-    int option = menu_option_index("window_scale"), before, at;
+    int option = menu_option_index("vsync"), before, at, row, i;
 
     CHECK(!message(WM_LBUTTONDOWN, 0, 0) && !message(WM_LBUTTONUP, 0, 0) &&
           !message(WM_MOUSEMOVE, 0, 0) && !message(WM_MOUSEWHEEL, 0, 0));
     press_key(VK_ESCAPE);
-    menu_model_select_tab(&s_menu.model, 0);
+    focus_option("vsync");
+    row = s_menu.model.focus[0];
+    menu_model_focus_row(&s_menu.model, 0, 0);
     refresh();
     CHECK(message(WM_MOUSEMOVE, 0, point_at(MENU_HIT_ROW, 3, 0)) && s_menu.model.focus[0] == 3);
     refresh();
     before = s_menu.model.values.option[option];
-    at = point_at(MENU_HIT_STEP, 1, -1);
+    at = point_at(MENU_HIT_STEP, row, 1);
     CHECK(at != -1 && message(WM_LBUTTONDOWN, 0, at) && message(WM_LBUTTONUP, 0, at));
-    CHECK(s_menu.model.values.option[option] == before - 1 && s_menu.model.focus[0] == 1);
+    CHECK(s_menu.model.values.option[option] == before + 1 && s_menu.model.focus[0] == row);
     refresh();
-    message(WM_LBUTTONDOWN, 0, point_at(MENU_HIT_STEP, 1, 1));
+    message(WM_LBUTTONDOWN, 0, point_at(MENU_HIT_STEP, row, -1));
     CHECK(s_menu.model.values.option[option] == before);
-    message(WM_MOUSEWHEEL, (WPARAM)(uint32_t)MAKELONG(0, -120), 0);
-    CHECK(s_menu.model.focus[0] == 2);
+    /* The presets' arrows. */
+    refresh();
+    i = menu_preset(&s_menu.model.values);
+    message(WM_LBUTTONDOWN, 0, point_at(MENU_HIT_STEP, 0, -1));
+    CHECK(menu_preset(&s_menu.model.values) == i - 1 && s_menu.model.focus[0] == 0);
+    refresh();
+    message(WM_LBUTTONDOWN, 0, point_at(MENU_HIT_STEP, 0, 1));
+    CHECK(menu_preset(&s_menu.model.values) == i);
+    refresh();
+    if (!check_scrolling())
+        return 0;
     refresh();
     message(WM_LBUTTONDOWN, 0, point_at(MENU_HIT_TAB, g_menu_table.bindings_tab, 0));
     CHECK(s_menu.model.tab == g_menu_table.bindings_tab);
@@ -501,9 +684,6 @@ static int check_mouse(void)
     CHECK(s_menu.model.screen == MENU_CAPTURE && s_menu.model.column == 1);
     message(WM_LBUTTONDOWN, 0, 0);          /* gives up */
     CHECK(s_menu.model.screen == MENU_LIST);
-    refresh();
-    message(WM_LBUTTONDOWN, 0, point_at(MENU_HIT_SCROLL, 6, 0) != -1 ? point_at(MENU_HIT_SCROLL, 6, 0)
-                                                                    : MAKELPARAM(0, 0));
     refresh();
     message(WM_LBUTTONDOWN, 0, point_at(MENU_HIT_INPUT, MENU_INPUT_BACK, 0));
     CHECK(s_menu.model.screen == MENU_CLOSED && message(WM_LBUTTONUP, 0, 0));
@@ -727,7 +907,7 @@ int wmain(int argc, wchar_t **argv)
         press_key(VK_RETURN);
         return 1;                           /* the menu ended the process */
     }
-    if (!check_bindings() || !check_keyboard() || !check_restart_question() || !check_pad() ||
+    if (!check_bindings() || !check_keyboard() || !check_presets() || !check_restart_question() || !check_pad() ||
         !check_mouse() || !check_files() || !check_sizes())
         return 1;
     puts("options menu: ok");

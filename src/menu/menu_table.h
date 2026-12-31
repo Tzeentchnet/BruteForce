@@ -11,6 +11,8 @@ enum { MENU_RENDERER_CPU, MENU_RENDERER_D3D11, MENU_RENDERER_VULKAN, MENU_RENDER
 #define MENU_MAX_OPTIONS 48
 #define MENU_MAX_CONTROLS 32
 #define MENU_MAX_TABS 8
+#define MENU_MAX_PRESETS 8
+#define MENU_PRESET_OPTIONS 3
 #define MENU_KEYS_PER_CONTROL 4     /* the framework's INPUT_BINDINGS_PER_CONTROL */
 
 typedef struct MenuChoice {
@@ -32,6 +34,20 @@ typedef struct MenuOption {
     const MenuNeed *needs;
     int need_count;
 } MenuOption;
+
+typedef struct MenuPreset {         /* one choice for several options */
+    const char *label;
+    int choice[MENU_PRESET_OPTIONS];    /* the row of each option's choices */
+} MenuPreset;
+
+typedef struct MenuPresets {
+    const char *label, *help;
+    const char *custom;             /* the name of any other mix */
+    int tab;                        /* it is the tab's first row */
+    int option[MENU_PRESET_OPTIONS];
+    const MenuPreset *presets;
+    int count, default_preset;
+} MenuPresets;
 
 typedef struct MenuTab {
     const char *name, *note;
@@ -60,6 +76,7 @@ typedef struct MenuTable {
     int settings_version;
     const MenuTab *tabs;
     int tab_count, bindings_tab, game_tab;
+    MenuPresets presets;
     const MenuOption *options;
     int option_count;
     const MenuControl *controls;

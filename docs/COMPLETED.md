@@ -1124,8 +1124,13 @@ long-session acceptance remain open.
   - The launcher window and RecompLauncher had separate lists and texts, spread
     over six tabs. Now one table,
     [`options.json`](../src/menu/options.json), feeds both and the game's menu:
-    27 options and 24 remappable controls in five tabs (Video, Controls, Keys &
-    buttons, Game, Advanced), with one name, explanation and default each.
+    27 options and 24 remappable controls in four tabs (Game, Controls, Keys &
+    buttons, Advanced), with one name, explanation and default each. It had five
+    at first; after trying it in the game, the user asked for Video and Game to
+    be one tab, Sound processor under Advanced, and presets.
+  - Four graphics presets (Low to Ultra) set the resolution, upscaling and
+    texture filtering together. High is the old defaults, unchanged. A preset is
+    not saved by name, so older settings and RecompLauncher need nothing new.
   - Comparison options for developers stood among the player's options. They are
     under Advanced, which says that the defaults are recommended.
   - The sharpness choices of FSR 1 were numbers where 0 was the sharpest. They
@@ -1141,8 +1146,11 @@ long-session acceptance remain open.
     [UPSTREAM](UPSTREAM.md) item 71;
     [RENDERING](RENDERING.md#options-menu-and-live-changes)).
 
-  The tests are in [DEVELOPMENT](DEVELOPMENT.md#tests). The menu has not been
-  used in the game; the open steps are in
+  In the first run of the game with it, the mouse wheel did not scroll the list
+  of keys. The wheel moved the selection by a row, and the next small movement of
+  the pointer put it back. The wheel now scrolls the list under the pointer, and
+  the scroll bar can be dragged. The tests are in
+  [DEVELOPMENT](DEVELOPMENT.md#tests); the open steps are in
   [NEXTSTEPS](NEXTSTEPS.md#d-remaining-pipeline-and-compatibility-work).
 
 ## F. Vulkan-default renderer migration

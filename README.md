@@ -74,21 +74,20 @@ The game keeps running behind the menu, so pause it first. The same options are
 on the game's page in RecompLauncher, and the
 [user guide](docs/USER_GUIDE.md#launcher) explains every one.
 
-![The options menu's Video tab: window mode, window size, resolution, upscaling, FSR 1 sharpness, texture filtering, VSync and renderer, with an explanation of the selected option below](docs/images/settings.png)
+![The options menu's Game tab: graphics preset, resolution, upscaling, FSR 1 sharpness, texture filtering, VSync, window mode, window size and renderer, with an explanation of the selected option below](docs/images/settings.png)
 
 *The options menu with the default settings, at the size of a 1280x800 handheld
 screen.*
 
-- **Video:** window or fullscreen (Alt+Enter or F11 also switches), resolution
-  from 480p to 4K (the default) or relative to your window, upscaling, texture
-  filtering and VSync. If the game runs slowly, choose a lower resolution.
-  Direct3D 11 is the renderer to use; Vulkan is experimental.
+- **Game:** graphics presets from Low to Ultra, or each graphics option by
+  itself; window or fullscreen (Alt+Enter or F11 also switches); sound; and
+  English, Spanish, French, German or Italian for text, menus and speech. High
+  draws at 4K and is the default. If the game runs slowly, choose a lower
+  preset. Direct3D 11 is the renderer to use; Vulkan is experimental.
 - **Controls:** keyboard and mouse play, optional mouse aim (off by default)
   and the sticks. The keyboard, mouse and a controller all play as player 1.
 - **Keys & buttons:** the key and controller button for each action. Remapping
   hasn't been tried with a real controller yet.
-- **Game:** English, Spanish, French, German or Italian, for text, menus and
-  speech, and the sound setting.
 - **Advanced:** options for finding out what causes a problem. Leave these as
   they are otherwise.
 

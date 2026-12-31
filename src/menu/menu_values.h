@@ -38,6 +38,10 @@ const char *menu_option_unused(const MenuValues *values, int option);
 /* Whether the option waits for a restart of a game that started with other values. */
 int menu_option_pending(const MenuValues *started, const MenuValues *values, int option);
 
+/* The preset whose options all have these values, or the count for a mix of
+ * the player's own. */
+int menu_preset(const MenuValues *values);
+
 int menu_key_from_vk(int vk);       /* a row of the table's keys, or -1 */
 int menu_key_from_name(const char *name);
 int menu_pad_from_name(const char *name);

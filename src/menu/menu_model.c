@@ -33,7 +33,8 @@ int menu_row_count(int tab)
 {
     if (tab == TABLE->bindings_tab)
         return TABLE->control_count + 1;
-    return options_in_tab(tab, -1, NULL) + (tab == TABLE->game_tab ? 3 : 0);
+    return (tab == TABLE->presets.tab) + options_in_tab(tab, -1, NULL) +
+           (tab == TABLE->game_tab ? 3 : 0);
 }
 
 MenuRow menu_row(int tab, int row)
@@ -44,6 +45,10 @@ MenuRow menu_row(int tab, int row)
     if (tab == TABLE->bindings_tab) {
         result.kind = row < TABLE->control_count ? MENU_ROW_CONTROL : MENU_ROW_ACTION;
         result.index = row < TABLE->control_count ? row : MENU_ACTION_RESET_KEYS;
+        return result;
+    }
+    if (tab == TABLE->presets.tab && row-- == 0) {
+        result.kind = MENU_ROW_PRESET;
         return result;
     }
     options = options_in_tab(tab, row, &result.index);
@@ -258,10 +263,68 @@ static void step_option(MenuModel *model, int option, int by, int wrap, uint64_t
     values_changed(model, now);
 }
 
+static const char *preset_unused(const MenuValues *values)
+{
+    return menu_option_unused(values, TABLE->presets.option[0]);
+}
+
+/* The presets are the first choices. After them comes the player's own mix,
+ * which stays there to go back to once a preset has replaced it. */
+static void step_preset(MenuModel *model, int by, int wrap, uint64_t now)
+{
+    const MenuPresets *all = &TABLE->presets;
+    int current = menu_preset(&model->values), choice = current + by, count, i;
+
+    if (preset_unused(&model->values) != NULL)
+        return;
+    if (current == all->count) {
+        for (i = 0; i < MENU_PRESET_OPTIONS; ++i)
+            model->own[i] = model->values.option[all->option[i]];
+        model->has_own = 1;
+    }
+    count = all->count + model->has_own;
+    if (wrap)
+        choice = (choice + count) % count;
+    if (choice < 0 || choice >= count || choice == current)
+        return;
+    for (i = 0; i < MENU_PRESET_OPTIONS; ++i)
+        model->values.option[all->option[i]] =
+            choice == all->count ? model->own[i] : all->presets[choice].choice[i];
+    values_changed(model, now);
+}
+
+MenuChoiceRow menu_choice_row(const MenuModel *model, MenuRow row)
+{
+    MenuChoiceRow result = { 0 };
+
+    if (row.kind == MENU_ROW_PRESET) {
+        const MenuPresets *all = &TABLE->presets;
+        int current = menu_preset(&model->values);
+        result.label = all->label;
+        result.value = current == all->count ? all->custom : all->presets[current].label;
+        result.unused = preset_unused(&model->values);
+        result.left = current > 0;
+        result.right = current + 1 < all->count + model->has_own;
+    } else {
+        const MenuOption *o = &TABLE->options[row.index];
+        int choice = model->values.option[row.index];
+        result.label = o->label;
+        result.value = o->choices[choice].label;
+        result.unused = menu_option_unused(&model->values, row.index);
+        result.left = choice > 0;
+        result.right = choice + 1 < o->choice_count;
+        result.pending = menu_option_pending(&model->started, &model->values, row.index);
+    }
+    return result;
+}
+
 int menu_row_is_default(const MenuModel *model)
 {
     MenuRow row = menu_focused_row(model);
     MenuKeyList own;
+
+    if (row.kind == MENU_ROW_PRESET)
+        return menu_preset(&model->values) == TABLE->presets.default_preset;
 
     if (row.kind == MENU_ROW_OPTION)
         return model->values.option[row.index] == TABLE->options[row.index].default_choice;
@@ -314,6 +377,10 @@ static void reset_row(MenuModel *model, uint64_t now)
     MenuValues before = model->values;
     int clear = menu_row_is_default(model);
 
+    if (row.kind == MENU_ROW_PRESET) {
+        step_preset(model, TABLE->presets.default_preset - menu_preset(&model->values), 0, now);
+        return;
+    }
     if (row.kind == MENU_ROW_OPTION) {
         if (!clear && menu_option_unused(&model->values, row.index) == NULL) {
             model->values.option[row.index] = TABLE->options[row.index].default_choice;
@@ -483,7 +550,12 @@ static void list_input(MenuModel *model, MenuInput input, uint64_t now)
     default:
         break;
     }
-    if (row.kind == MENU_ROW_OPTION) {
+    if (row.kind == MENU_ROW_PRESET) {
+        if (input == MENU_INPUT_LEFT || input == MENU_INPUT_RIGHT)
+            step_preset(model, input == MENU_INPUT_LEFT ? -1 : 1, 0, now);
+        else if (input == MENU_INPUT_ACCEPT)
+            step_preset(model, 1, 1, now);
+    } else if (row.kind == MENU_ROW_OPTION) {
         if (input == MENU_INPUT_LEFT || input == MENU_INPUT_RIGHT)
             step_option(model, row.index, input == MENU_INPUT_LEFT ? -1 : 1, 0, now);
         else if (input == MENU_INPUT_ACCEPT)
@@ -538,11 +610,42 @@ void menu_model_tick(MenuModel *model, uint64_t now)
 
 /* ---- text ------------------------------------------------------------------ */
 
+static int in_presets(int option)
+{
+    int i;
+
+    for (i = 0; i < MENU_PRESET_OPTIONS; ++i)
+        if (TABLE->presets.option[i] == option)
+            return 1;
+    return 0;
+}
+
+/* The options that wait for a restart, as "A, B and C". Returns how many. */
+static int name_pending(const MenuModel *model, int presets_only, char *text, size_t size)
+{
+    size_t used = 0;
+    int i, count = 0, left;
+
+    text[0] = '\0';
+    for (i = 0; i < TABLE->option_count; ++i)
+        count += (!presets_only || in_presets(i)) &&
+                 menu_option_pending(&model->started, &model->values, i);
+    left = count;
+    for (i = 0; i < TABLE->option_count && used < size; ++i) {
+        if ((presets_only && !in_presets(i)) ||
+            !menu_option_pending(&model->started, &model->values, i))
+            continue;
+        --left;
+        used += (size_t)snprintf(text + used, size - used, "%s%s", TABLE->options[i].label,
+                                 left > 1 ? ", " : left == 1 ? " and " : "");
+    }
+    return count;
+}
+
 void menu_ask_text(const MenuModel *model, const char **title, char *text, size_t size,
                    const char *answers[2])
 {
-    size_t used = 0;
-    int i, left = 0;
+    size_t used;
 
     answers[0] = "Cancel";
     switch (model->ask) {
@@ -572,15 +675,8 @@ void menu_ask_text(const MenuModel *model, const char **title, char *text, size_
     *title = "Restart to apply?";
     answers[0] = "Keep playing";
     answers[1] = "Restart now";
-    for (i = 0; i < TABLE->option_count; ++i)
-        left += menu_option_pending(&model->started, &model->values, i);
-    for (i = 0; i < TABLE->option_count && used < size; ++i) {
-        if (!menu_option_pending(&model->started, &model->values, i))
-            continue;
-        --left;
-        used += (size_t)snprintf(text + used, size - used, "%s%s", TABLE->options[i].label,
-                                 left > 1 ? ", " : left == 1 ? " and " : "");
-    }
+    name_pending(model, 0, text, size);
+    used = strlen(text);
     if (used < size)
         snprintf(text + used, size - used, " will change when the game next starts. If you restart "
                  "now, anything since your last save is lost.");
@@ -597,9 +693,19 @@ void menu_status_text(const MenuModel *model, char *text, size_t size, int *warn
         snprintf(text, size, "%s", model->note);
         return;
     }
+    *warn = 1;
+    if (row.kind == MENU_ROW_PRESET) {
+        char names[120];
+        int count = name_pending(model, 1, names, sizeof names);
+        reason = preset_unused(&model->values);
+        if (reason != NULL)
+            snprintf(text, size, "%s", reason);
+        else if (count)
+            snprintf(text, size, "%s change%s when the game restarts.", names, count == 1 ? "s" : "");
+        return;
+    }
     if (row.kind != MENU_ROW_OPTION)
         return;
-    *warn = 1;
     reason = menu_option_unused(&model->values, row.index);
     if (reason != NULL)
         snprintf(text, size, "%s", reason);

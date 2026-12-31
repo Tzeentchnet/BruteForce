@@ -148,6 +148,24 @@ def test_every_text_is_complete_and_short_enough_for_a_handheld():
             assert need["value"] in dict(other["choices"]), option["key"]
 
 
+def test_the_presets_are_distinct_and_one_is_the_default():
+    table = options.load()
+    presets = table["presets"]
+    tab = [option["key"] for option in table["options"] if option["tab"] == presets["tab"]]
+    assert set(presets["options"]) < set(tab)
+    values = [tuple(values) for _, values in presets["choices"]]
+    assert len(values) == len(set(values)) == len({label for label, _ in presets["choices"]})
+    by_key = {option["key"]: option for option in table["options"]}
+    for row in values:
+        for key, value in zip(presets["options"], row, strict=True):
+            assert value in dict(by_key[key]["choices"])
+    assert launcher.preset_label(launcher.DEFAULTS) == "High"
+    text = f"{presets['help']} Default: High."
+    assert len(text) <= 260 and all(f" {label}: " in text for label, _ in presets["choices"])
+    # A preset is not a setting of its own.
+    assert presets["key"] not in by_key and presets["key"] not in launcher.DEFAULTS
+
+
 def test_the_header_holds_the_table(tmp_path):
     header = tmp_path / "menu_options.h"
     assert options.main(["--header", str(header)]) == 0

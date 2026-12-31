@@ -1,27 +1,22 @@
 {
   "version": 8,
   "tabs": [
-    {"name": "Video", "note": "The game is 4:3, with black bars in a wider window. It has no widescreen setting of its own."},
+    {"name": "Game"},
     {"name": "Controls", "note": "The keyboard, the mouse and a controller all play as player 1."},
     {"name": "Keys & buttons", "note": "What each Xbox control does, and the key and controller button for it."},
-    {"name": "Game"},
     {"name": "Advanced", "advanced": true, "note": "For testing and comparison. The defaults are recommended."}
   ],
+  "presets": {
+    "key": "graphics_preset", "tab": "Game", "label": "Graphics preset",
+    "help": "Sets Resolution, Upscaling and Texture filtering together. Low: half the window's height with FSR 1, for slow graphics chips. Medium: the window's size. High: 4K. Ultra: 4K with 8x anisotropic filtering.",
+    "options": ["resolution", "present_filter", "texture_filtering"],
+    "choices": [["Low", ["performance", "fsr1", "mips"]], ["Medium", ["native", "linear", "mips"]],
+                ["High", ["4.5", "linear", "mips"]], ["Ultra", ["4.5", "linear", "aniso"]]],
+    "custom": "Custom"
+  },
   "options": [
     {
-      "key": "window", "tab": "Video", "label": "Window mode",
-      "help": "Borderless fullscreen fills the screen. F11 or Alt+Enter also switches while you play.",
-      "choices": [["windowed", "Window"], ["fullscreen", "Borderless fullscreen"]],
-      "default": "windowed", "applies": "now"
-    },
-    {
-      "key": "window_scale", "tab": "Video", "label": "Window size",
-      "help": "The size of the window, in multiples of the console's 640 x 480 picture. It shrinks to fit your desktop, and isn't used in fullscreen.",
-      "choices": [["1", "1x"], ["2", "2x"], ["3", "3x"]],
-      "default": "2", "applies": "now"
-    },
-    {
-      "key": "resolution", "tab": "Video", "label": "Resolution",
+      "key": "resolution", "tab": "Game", "label": "Resolution",
       "help": "How finely the game draws. Choose a lower one if the game runs slowly. Above your screen's height, the extra detail smooths jagged edges. Quality, Balanced and Performance follow the window and are made for FSR 1.",
       "choices": [["1", "480p (original)"], ["1.5", "720p"], ["2.25", "1080p"], ["3", "1440p"],
                   ["4.5", "4K"], ["native", "Match the window"], ["quality", "Quality (67%)"],
@@ -30,13 +25,13 @@
       "unused": {"cpu": "Used only by the Direct3D 11 and Vulkan renderers."}
     },
     {
-      "key": "present_filter", "tab": "Video", "label": "Upscaling",
+      "key": "present_filter", "tab": "Game", "label": "Upscaling",
       "help": "How a picture smaller than the window is enlarged. FSR 1 (AMD) keeps edges sharper than Smooth. Sharp pixels works at 480p or with the CPU renderer. No effect when Resolution is at or above the window's.",
       "choices": [["linear", "Smooth"], ["fsr1", "FSR 1"], ["point", "Sharp pixels"]],
       "default": "linear", "applies": "now"
     },
     {
-      "key": "fsr_sharpness", "tab": "Video", "label": "FSR 1 sharpness",
+      "key": "fsr_sharpness", "tab": "Game", "label": "FSR 1 sharpness",
       "help": "How much FSR 1 sharpens the picture it enlarges.",
       "choices": [["2", "Lowest"], ["1", "Low"], ["0.5", "Medium"], ["0.2", "High"],
                   ["0", "Highest"]],
@@ -44,24 +39,49 @@
       "needs": [{"key": "present_filter", "value": "fsr1", "reason": "Used only when Upscaling is FSR 1."}]
     },
     {
-      "key": "texture_filtering", "tab": "Video", "label": "Texture filtering",
+      "key": "texture_filtering", "tab": "Game", "label": "Texture filtering",
       "help": "Mipmaps keep distant surfaces from shimmering. Anisotropic filtering also keeps floors and walls sharp at an angle, for a little more work on your graphics card.",
       "choices": [["0", "Off"], ["mips", "Mipmaps"], ["aniso", "Mipmaps + 8x anisotropic"]],
       "default": "mips", "applies": "restart", "renderers": ["d3d11", "vulkan"],
       "unused": {"cpu": "Used only by the Direct3D 11 and Vulkan renderers."}
     },
     {
-      "key": "vsync", "tab": "Video", "label": "VSync",
+      "key": "vsync", "tab": "Game", "label": "VSync",
       "help": "Waits for your screen before showing each frame, which prevents tearing. It doesn't raise or unlock the game's frame rate.",
       "choices": [["1", "On"], ["0", "Off"]],
       "default": "1", "applies": "now"
     },
     {
-      "key": "renderer", "tab": "Video", "label": "Renderer",
+      "key": "window", "tab": "Game", "label": "Window mode",
+      "help": "Borderless fullscreen fills the screen. F11 or Alt+Enter also switches while you play. The picture is always 4:3, so a wider screen has black bars.",
+      "choices": [["windowed", "Window"], ["fullscreen", "Borderless fullscreen"]],
+      "default": "windowed", "applies": "now"
+    },
+    {
+      "key": "window_scale", "tab": "Game", "label": "Window size",
+      "help": "The size of the window, in multiples of the console's 640 x 480 picture. It shrinks to fit your desktop, and isn't used in fullscreen.",
+      "choices": [["1", "1x"], ["2", "2x"], ["3", "3x"]],
+      "default": "2", "applies": "now"
+    },
+    {
+      "key": "renderer", "tab": "Game", "label": "Renderer",
       "help": "What draws the game. Direct3D 11 is the safe choice. Vulkan is experimental and needs a Vulkan 1.3 driver; if it can't start, the game says why, and you can choose Direct3D 11 in the launcher.",
       "choices": [["d3d11", "Direct3D 11"], ["vulkan", "Vulkan (experimental)"],
                   ["cpu", "CPU (slow, for reference)"]],
       "default": "d3d11", "applies": "restart"
+    },
+    {
+      "key": "language", "tab": "Game", "label": "Language",
+      "help": "The language of the game's text, menus and speech. The first start after a change takes a moment longer.",
+      "choices": [["en", "English"], ["es", "Español"], ["fr", "Français"], ["de", "Deutsch"],
+                  ["it", "Italiano"]],
+      "default": "en", "applies": "restart"
+    },
+    {
+      "key": "audio", "tab": "Game", "label": "Sound",
+      "help": "Music, speech, effects and cutscene sound.",
+      "choices": [["1", "On"], ["0", "Off"]],
+      "default": "1", "applies": "restart"
     },
     {
       "key": "menu_buttons", "tab": "Controls", "label": "Options menu buttons",
@@ -104,24 +124,11 @@
       "needs": [{"key": "mouse_aim", "value": "1", "reason": "Turn on Mouse aim to use this."}]
     },
     {
-      "key": "language", "tab": "Game", "label": "Language",
-      "help": "The language of the game's text, menus and speech. The first start after a change takes a moment longer.",
-      "choices": [["en", "English"], ["es", "Español"], ["fr", "Français"], ["de", "Deutsch"],
-                  ["it", "Italiano"]],
-      "default": "en", "applies": "restart"
-    },
-    {
-      "key": "audio", "tab": "Game", "label": "Sound",
-      "help": "Music, speech, effects and cutscene sound.",
-      "choices": [["1", "On"], ["0", "Off"]],
-      "default": "1", "applies": "restart"
-    },
-    {
-      "key": "audio_dsp", "tab": "Game", "label": "Sound processor",
+      "key": "audio_dsp", "tab": "Advanced", "label": "Sound processor",
       "help": "Simple mixes the sound directly. Accurate runs the Xbox's own sound programs and is experimental.",
       "choices": [["fold", "Simple"], ["xemu", "Accurate (experimental)"]],
       "default": "fold", "applies": "restart",
-      "needs": [{"key": "audio", "value": "1", "reason": "Turn on Sound to use this."}]
+      "needs": [{"key": "audio", "value": "1", "reason": "Turn on Sound, on the Game tab, to use this."}]
     },
     {
       "key": "shader_cache", "tab": "Advanced", "label": "Shader cache",

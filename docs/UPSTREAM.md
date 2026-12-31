@@ -3951,8 +3951,8 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     last depends on 0055 and #405/#406, the first on 0048. Add the SDL side and
     build on Linux. Request explicit user approval before any issue, pull
     request or comment.
-    *Status:* local framework patch; synthetic validation passes. Not yet run in
-    the game. Not filed.
+    *Status:* local framework patch; synthetic validation passes, and one D3D11
+    run of the game used the overlay with a keyboard and mouse. Not filed.
 
 ### Open upstream work to select or coordinate with
 

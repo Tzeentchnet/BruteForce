@@ -519,15 +519,19 @@ def test_window_controls_and_game_lifecycle(tmp_path, monkeypatch):
         assert app.variables["renderer"].get() == "Direct3D 11"
         assert app.variables["resolution"].get() == "4K"
         assert app.variables["language"].get() == "English"
-        video_tab = app.boxes["window"].master
-        assert [w["text"] for w in video_tab.grid_slaves(row=0)] == [launcher.TAB_NOTES["Video"]]
-        assert app.boxes["window"].grid_info()["row"] == 1
         # Every option is on its tab, with its default in the text.
-        notebook = root.nametowidget(video_tab.master)
+        notebook = root.nametowidget(app.tab_canvases["Game"].master.master)
         assert [notebook.tab(i, "text") for i in notebook.tabs()] == [
-            tab["name"] for tab in launcher.TABLE["tabs"]]
+            tab["name"] for tab in launcher.TABLE["tabs"]] == [
+            "Game", "Controls", "Keys & buttons", "Advanced"]
+        first = app.boxes["menu_buttons"].master
+        assert [w["text"] for w in first.grid_slaves(row=0)] == [launcher.TAB_NOTES["Controls"]]
+        assert app.boxes["menu_buttons"].grid_info()["row"] == 1
+        assert app.boxes["graphics_preset"].grid_info()["row"] == 0
+        assert app.boxes["resolution"].grid_info()["row"] == 2
         for setting in launcher.SETTINGS:
-            assert notebook.tab(app.boxes[setting.key].master, "text") == setting.tab
+            assert app.boxes[setting.key].master.master is app.tab_canvases[setting.tab]
+            assert notebook.tab(app.tab_canvases[setting.tab].master, "text") == setting.tab
             assert f"Default: {dict(setting.choices)[setting.default]}." in app.notes[setting.key]["text"]
         assert str(app.boxes["shader_cache"]["state"]) == "readonly"
         assert str(app.boxes["resolution"]["state"]) == "readonly"
@@ -553,6 +557,22 @@ def test_window_controls_and_game_lifecycle(tmp_path, monkeypatch):
         app.defaults()
         assert app.variables["renderer"].get() == "Direct3D 11"
         assert app.variables["resolution"].get() == "4K"
+        # A preset sets its options, and any other mix has its own name.
+        preset, note = app.boxes["graphics_preset"], app.notes["graphics_preset"]
+        assert preset.get() == "High" and note["text"].endswith("Default: High.")
+        app.preset.set("Low")
+        app.choose_preset()
+        assert [app.variables[key].get() for key in launcher.PRESETS["options"]] == [
+            "Performance (50%)", "FSR 1", "Mipmaps"]
+        assert str(app.boxes["fsr_sharpness"]["state"]) == "readonly"
+        app.variables["resolution"].set("1080p")
+        app.refresh()
+        assert preset.get() == "Custom" and app.current_settings()["resolution"] == "2.25"
+        app.variables["renderer"].set("CPU (slow, for reference)")
+        app.refresh()
+        assert str(preset["state"]) == "disabled"
+        app.defaults()
+        assert preset.get() == "High" and str(preset["state"]) == "readonly"
         app.variables["shader_cache"].set("On")
         app.variables["program_near_zero"].set("Screen-zero")
         app.variables["language"].set("Español")
@@ -970,6 +990,15 @@ def test_recomplauncher_settings_match_the_launcher():
                 assert json.loads(value) in launcher.DERIVED_SETTINGS[name], key
                 continue
             assert json.loads(value) in dict(launcher.BY_KEY[name].choices), key
+    # A preset writes the options it stands for; the last choice, which writes
+    # nothing, is shown for any other mix.
+    preset = manifest["settings"][0]
+    assert preset["id"] == launcher.PRESETS["key"]
+    assert preset["choices"].pop() == {"label": "Custom", "set": {}}
+    for choice in preset["choices"]:
+        chosen = {k.removeprefix("settings/"): json.loads(v) for k, v in choice["set"].items()}
+        assert list(chosen) == launcher.PRESETS["options"]
+        assert launcher.preset_label({**launcher.DEFAULTS, **chosen}) == choice["label"]
     for setting in manifest["settings"]:
         for key, value in setting.get("defaults", {}).items():
             if any(key in choice["set"] for choice in setting.get("choices", ())):

@@ -169,9 +169,11 @@ with an unchanging picture, until the benchmark's 240 s limit.
 ## 2026-12-30 GPU time per frame, and two retail runs at different sizes
 
 **Partly done, for [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)
-step U1: there is no table yet of what a lower render size saves.** The timer
-works. Two of the three planned launches were made, and another program on the
-PC was using the GPU during most of both.
+step U1: the table exists for one GPU, an RTX 5070, where a lower render size
+saves nothing measurable.** The timer works. In two launches at separate sizes,
+another program on the PC was using the GPU most of the time. A third launch
+compared four sizes in the same scene, undisturbed; its results are
+[below](#four-render-sizes-in-one-launch-rtx-5070).
 
 **The timer (`RECOMP_GPU_FRAME_TIME`).**
 
@@ -217,13 +219,11 @@ and `analysis\bench\20261230-gpu-time-4k`.
   also read lower than native. A synthetic scene had shown almost no change under the same load
   (0.72 against 0.75 ms), so that does not carry over to the game. The cause is not
   known.
-- **Not measured.** The Performance size, any matched pair of sizes, Vulkan,
-  and any slower GPU. A slower GPU may well be the limit, and that is where a
-  lower render size would matter.
+- **Not measured in these two runs.** The Performance size, any matched pair of
+  sizes, Vulkan, and any slower GPU.
 
-**Several sizes in one launch (built the same day; not yet run in the game).**
-Separate launches gave no matched pair of sizes, because another program's
-load changed between and within them. `RECOMP_GPU_SCALE_STEPS` changes the
+**Several sizes in one launch.** Separate launches gave no matched pair of
+sizes, because another program's load changed between and within them. `RECOMP_GPU_SCALE_STEPS` changes the
 render size every few flips in one launch, and `bench.py --scale-steps` uses
 it in the tutorial's static hold, going round all sizes several times.
 
@@ -244,6 +244,46 @@ it in the tutorial's static hold, going round all sizes several times.
 - **Limits.** Resized depth buffers start empty, as after a window resize. A
   depth buffer that the game draws once and keeps would be wrong after a step,
   so do not judge the picture from such a run.
+
+### Four render sizes in one launch, RTX 5070
+
+**One retail run, one still scene, D3D11.** Release build of `5e250bf`
+(executable `e8cdc524…`), generation `20261230-033017-f6343b67`, toolkit tree
+`01be0658`, 12 raster threads, fullscreen at 3440x1440, so the picture is
+1920x1440. The settings are the launcher's defaults at Native plus FSR 1, and
+the ratios were 0.6667, 1, 1.5 and 2. No other game or job was running, and
+other programs used 4% of the GPU. Results are local, in
+`analysis\bench\20261230-scale-steps-rtx5070`.
+
+| Render size | Pixels, Native = 1 | GPU time per flip | Four rounds | Flip interval | Wait for the GPU |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2880x2160 (the 4K preset) | 2.25 | 5.14 ms | 5.13-5.16 | 30.1 ms | 1.75 ms |
+| 1920x1440 (Native) | 1 | 5.00 ms | 4.93-5.05 | 29.7 ms | 1.69 ms |
+| 1280x960 (Quality) | 0.44 | 5.04 ms | 5.03-5.06 | 29.9 ms | 1.75 ms |
+| 960x720 (Performance) | 0.25 | 5.03 ms | 4.98-5.11 | 30.2 ms | 1.73 ms |
+
+- **A lower size saves nothing measurable here (observed).** The three smaller
+  sizes are within 1% of each other and their rounds overlap. The 4K preset
+  costs about 0.14 ms (3%) more than Native, and every one of its rounds is
+  above every round of the others. The two smallest include FSR 1, which took
+  about 0.11 ms in earlier runs, so they may save about that much before it.
+- **The sizes were really drawn (observed).** The 640x480 readback has a
+  different hash at each size, the same one in all rounds, for all 20 flips of
+  each step. The scene did not move for the 362 flips recorded.
+- **The game is limited by the CPU here (observed).** The GPU works on the game
+  for 17% of the time at every size, and the flip interval does not follow the
+  size.
+- **The time follows the draws, not the pixels (observed).** Earlier in the
+  run, at one size, flips with 200-400 draws took a median of 1.3 ms, and flips
+  with 800-1,000 draws 3.4 ms. The still scene has about 1,600 draws, 24
+  submissions and 400 visibility reports per flip. *Hypothesis:* the time goes
+  into starting draws, submissions and visibility queries, which do not depend
+  on the size. That was not separated further.
+- **Limits.** One run, one scene and one fast GPU. A GPU with much less pixel
+  throughput could behave differently, and the integrated Radeon was limited by
+  the GPU in the menus in its
+  [only run](#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run).
+  Heavier scenes, Vulkan and slower GPUs are not measured.
 
 ## 2026-12-30 Upscaling mip bias on and off, retail captures
 

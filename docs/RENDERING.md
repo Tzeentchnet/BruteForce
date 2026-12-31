@@ -1761,10 +1761,12 @@ it.** Supporting FSR 4.1.2 is what supports the lightweight model:
   paragraph still names only RX 7000 and RX 9000. The DLL's own version query
   is the authority at run time.
 - AMD gives about 2.4 ms for the lightweight model at 1920x1080 on a Radeon
-  890M, and 5.6 ms on the Z2 A. No GPU frame time has been recorded for this
-  title, so whether that is less than the rendering it saves is unknown. If it
-  is not, FSR 4 on those devices would be an image-quality option, not a
-  speed one.
+  890M, and 5.6 ms on the Z2 A. How long this title's frames take on such a
+  GPU has not been measured, so whether that is less than the rendering it
+  saves is unknown. If it is not, FSR 4 on those devices would be an
+  image-quality option, not a speed one. On an RTX 5070 a lower render size
+  saves nothing measurable
+  ([FINDINGS](./FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
 - No development machine here runs the lightweight model. One of the
   project's users has agreed to test it; support cannot be claimed before
   that test.

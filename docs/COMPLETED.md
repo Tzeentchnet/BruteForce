@@ -710,12 +710,15 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     records it, averages each scene, and warns when other programs used the
     GPU. Results are in
     [FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes).
-    The table of what a lower size saves stays in
+    The same table for a slower GPU stays in
     [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
     `bench.py --scale-steps` compares several render sizes in one launch
-    (2026-12-30; synthetic only). `RECOMP_GPU_SCALE_STEPS` changes the size
-    every few flips on both renderers while a gate file exists, and the timer's
-    `scale` column says which size each frame was drawn at.
+    (2026-12-30; run in the game on D3D11, synthetic only on Vulkan).
+    `RECOMP_GPU_SCALE_STEPS` changes the size every few flips on both renderers
+    while a gate file exists, and the timer's `scale` column says which size
+    each frame was drawn at. On an RTX 5070 a lower size saves nothing
+    measurable
+    ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
 17. **Repeated refreshes keep the scaled frame (2026-12-30; synthetic, and in
     play on D3D11).** At
     any internal resolution above 480p, both hardware renderers showed each

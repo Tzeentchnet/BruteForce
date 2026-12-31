@@ -114,13 +114,11 @@ North American executable.
   and captured that option on and off: textures are visibly sharper with it,
   and shimmer has not been judged
   ([captures](FINDINGS.md#2026-12-30-upscaling-mip-bias-on-and-off-retail-captures)).
-  What a lower resolution saves has not been measured. A new diagnostic
-  records the GPU's time per frame. In the undisturbed parts of two runs, an
-  RTX 5070 spent about 15% of its time on the game, even at 4K, so a lower
-  resolution should gain little speed on a card like that; slower GPUs have
-  not been timed in play. The benchmark can now compare several resolutions in
-  one launch, but that has not been run in the game yet
-  ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)).
+  On a fast GPU a lower resolution does not make the game faster. In one still
+  tutorial scene, an RTX 5070 needed 5.0 ms per frame at 720, 960 and 1440
+  lines and 5.1 ms at 2160, while each frame took 30 ms because of the CPU.
+  Slower GPUs, where a lower resolution might help, have not been timed in play
+  ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
   **Fixed 2026-12-30, confirmed in the game on D3D11:** at any resolution above
   480p, both hardware renderers showed each frame at that resolution for one
   screen refresh, then its 640x480 copy until the next frame. In a synthetic

@@ -637,9 +637,9 @@ artifacts that the fixtures do not cover, and G5 is recorded.
 ### B-U. Better FSR 1, then FSR 3.1 and FSR 4.1.2 (planned 2026-12-30)
 
 **Status (2026-12-30):** U2 is done. U3 is implemented and captured in one
-retail run, but unreviewed. U1's GPU timer and its comparison of several
-sizes in one launch are built, but its table is not measured. Nothing else here
-is implemented. This section
+retail run, but unreviewed. U1 has its table for one fast GPU, where a lower
+render size saves nothing measurable; a slower GPU is still to be measured.
+Nothing else here is implemented. This section
 improves the FSR 1 path that item 11 built, then adds temporal upscaling: FSR
 3.1 for any capable GPU, and FSR 4.1.2 for supported AMD GPUs, including the
 handhelds and laptops that run its lightweight ("Lite") model. The design,
@@ -668,24 +668,20 @@ changes slightly. Every new option is off by default.
    of several render sizes in one launch are done
    ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 16). Remaining:
    - The user reviews the 18 matched 2x pairs (item 11 step 6).
-   - Record GPU time per frame at different render sizes, with nothing else
-     using the GPU. One launch now covers all sizes on the same still scene
+   - Record GPU time per frame at different render sizes on a slower GPU, with
+     nothing else using it. One launch covers all sizes on the same still scene
      (`bench.py --scale-steps`,
-     [USER_GUIDE](USER_GUIDE.md#d3d11-vulkan-and-benchmark-diagnostics)). It
-     has not been run in the game, and the approved launches are spent, so it
-     needs approval. Run it on the RTX 5070 first, to prove the method. The
-     two earlier launches at separate sizes were both disturbed by another
-     program. Their undisturbed frames show the RTX 5070 busy with the game about
-     15% of the time, even at the 4K preset
-     ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)).
-     On that GPU a lower size can save little, so a slower one would tell
-     more. This PC's integrated Radeon is one, through Vulkan
+     [USER_GUIDE](USER_GUIDE.md#d3d11-vulkan-and-benchmark-diagnostics)). The
+     RTX 5070 is done: 5.0 ms per flip at 720, 960 and 1440 lines, 5.1 ms at
+     2160, and a 30 ms flip interval at each, because the CPU is the limit
+     ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
+     This PC's integrated Radeon is a slower one, through Vulkan
      (`RECOMP_VULKAN_DEVICE`). Its first launch, at the Performance size,
      was limited by the GPU in the menus and never reached the tutorial
      ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)).
      The timed menu script needs a slower or state-driven version there, or
      a person at the menus (`--readiness manual`). The tester's ROG Ally is
-     another slower GPU.
+     another slower GPU. Each launch needs approval.
    - Have the user review the picture with the repeated-refresh fix
      ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17). The D3D11
      counters confirm the fix in play; Vulkan has not been run in the game with
@@ -697,6 +693,10 @@ changes slightly. Every new option is off by default.
    If the game is limited by the CPU at every size, upscaling is an
    image-quality feature only, and the user decides whether U6 onward is
    still worth it. One launch per GPU is enough if nothing else uses the GPU.
+   *Met on the RTX 5070 only: the CPU is the limit at every size.* AMD's own
+   times for the lightweight model are 2.5 ms on a Ryzen Z2 Extreme and 5.6 ms
+   on a Z2 A at 1920x1080, so on a handheld a lower render size must save more
+   than that before FSR 4 can raise the frame rate.
 2. **U2: Modes relative to the output.** *Done 2026-12-30*
    ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 14).
    `RECOMP_GPU_SCALE_RATIO` renders at 1/1.5, 1/1.7 or 1/2 of the output per

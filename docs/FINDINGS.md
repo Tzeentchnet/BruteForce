@@ -14,8 +14,8 @@ in [UPSTREAM.md](./UPSTREAM.md).
 
 **With the shadow map in use, the soldier in the opening cutscene of the tutorial was dark from head to foot. The
 framework never passed the clear of the shadow map on to the GPU renderers, so the map kept the nearest surface that
-it had ever seen. Fixed in patch 0069 and reproduced in a test; not yet seen in the game.** Retail executable,
-commits `5420c14` and `3492be2`, generation `20261230-230818-9602b677`, RTX 5070, Direct3D 11 at 480p with
+it had ever seen. Fixed in patch 0069 and reproduced in a test. The user confirmed it in the game: "Character looks
+fixed".** Retail executable, commits `5420c14`, `3492be2` and, with the fix, `f4a642d`, generation `20261230-230818-9602b677`, RTX 5070, Direct3D 11 at 480p with
 Depth/stencil aliases on.
 
 *Observed.* The user's picture shows the soldier evenly dark from head to foot, in a scene that is otherwise lit
@@ -64,6 +64,11 @@ alone. Upstream `main` still has the fault.
 | A map without colour that is drawn, cleared and drawn again, Direct3D 11: WARP and RTX 5070, both vertex paths | 3,600 of 3,600 pixels dark, 4 of 4 fail | pass, as on the CPU |
 | The framework's own fixture, `nv2a_depth_only_clear` | 3 checks fail | pass |
 | A clear of depth alone on Vulkan, RTX 5070 and Radeon, normal and scaled | not covered | pass, no validation errors |
+
+*In the game with the fix* (`f4a642d`, one session of 50 seconds, same settings): the user saw the soldier lit in the
+opening cutscene. The cutscene's interval in the log has 8,816 clears in 2,731 frames, which is 3 a frame and 623 more, where
+the session before had exactly 3 a frame. No draw was rejected. The picture was not compared with the saved captures, and
+the user did not report on shadows on the ground.
 
 *Not covered:* Vulkan does not read the shadow map at all, so nothing changes there that a player would see. Direct3D 11
 filters the depths and then compares, while the CPU renderer compares four texels and then filters. The edges of shadows

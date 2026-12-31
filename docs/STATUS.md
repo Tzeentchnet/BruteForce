@@ -333,11 +333,11 @@ North American executable.
   waist-deep in a hillside (#10).
 - Heavy depth-of-field blur (#9) has a likely cause: the Direct3D 11 and Vulkan renderers give the
   effect old memory instead of depth. Not fixed yet.
-- Two faults with **Depth/stencil aliases** on, which is off by default, have fixes. The upper-left quarter of the zoomed
+- Two faults with **Depth/stencil aliases** on, which is off by default, are fixed. The upper-left quarter of the zoomed
   picture was blurred ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)); the user
   confirmed that fix in the game. The soldier in the tutorial's opening was dark, because his shadow map was never cleared
-  ([FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)); that fix passes its tests
-  and has not been seen in the game yet. An earlier fix, for polygon offset, did not cure him.
+  ([FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)); the user confirmed that fix
+  in the game too. The options stay experimental: other scenes have not been checked again.
 - Direct3D 11 and Vulkan ignored the game's polygon offset, which marks on walls also use. Fixed and tested; whether
   such marks were missing before, with the default settings, has not been compared in the game
   ([FINDINGS](FINDINGS.md#2026-12-31-the-gpu-renderers-ignored-polygon-offset)).

@@ -1020,11 +1020,10 @@ is their observation until checked here:
   appear and the heat-vision effect shows nothing; with the aliases on, the
   vision-mode demonstration also had missing square blocks. The aliases
   stay default-off. On 2026-12-31 a dark soldier in the tutorial was traced to a shadow map that was never
-  cleared, and fixed ([FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)). Missing polygon offset, found on the way, is fixed
+  cleared, and fixed; the user confirmed it in the game ([FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)). Missing polygon offset, found on the way, is fixed
   too ([FINDINGS](FINDINGS.md#2026-12-31-the-gpu-renderers-ignored-polygon-offset)), but did not cure him.
-  *Next:* look at the opening cutscene of the tutorial again with the aliases on, and at bullet marks on walls with
-  the default settings on Direct3D 11 and Vulkan. Then repeat the M01_b run: its shadow map has the same address, so
-  its missing characters may have the same cause.
+  *Next:* look at bullet marks on walls with the default settings on Direct3D 11 and Vulkan. Then repeat the M01_b
+  run with the aliases on: its shadow map has the same address, so its missing characters may have the same cause.
 - **Rescue Brutus depth of field.** Check whether the "and Brutus" cutscene
   shot goes dark on D3D11: it reads the depth buffer as colour format `0x12`,
   which the stencil alias does not cover. Static check done 2026-12-15: the

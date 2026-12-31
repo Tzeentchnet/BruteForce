@@ -4062,9 +4062,9 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     *Overlap:* checked 2026-12-31 in the titles of the newest 500 pull requests and 300 issues. None covers it, and upstream
     `main` (`e71693bb38`) has the same line. Merged [#212](https://github.com/sp00nznet/xboxrecomp/pull/212) brought the
     clear rectangle, and open [#411](https://github.com/sp00nznet/xboxrecomp/pull/411) adds fields to the surface that a back end gets.
-    *Before filing:* confirm it in the game, search upstream again, and request explicit user approval before any
-    issue, pull request or comment.
-    *Status:* local framework patch; tested outside the game only. Not filed.
+    *Before filing:* search upstream again, and request explicit user approval before any issue, pull request or
+    comment.
+    *Status:* local framework patch. Not filed. The user confirmed the picture in the game on 2026-12-31.
 
 ### Open upstream work to select or coordinate with
 

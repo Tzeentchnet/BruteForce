@@ -383,7 +383,8 @@ rendering is transitioned back to color-attachment ownership. Incompatible
 formats, pitches, bounds or overlaps still fail explicitly rather than
 sampling stale guest memory. A non-aliased `LIN_D24S8` stage samples white,
 matching the CPU reference's unsupported-format rule; that is not a
-GPU-owned depth-alias implementation. These paths have synthetic full-alias,
+GPU-owned depth-alias implementation. Depth read as `0x12` or `0x1E` is handled
+separately ([Depth read as color](#depth-read-as-color)). These paths have synthetic full-alias,
 self-alias, subregion, cube-face and packed-depth-fallback coverage. Mipmaps
 remain level-zero-only for aliases; ordinary swizzled, P8 and BC textures can
 expose supplied levels under `RECOMP_GPU_MIPS=1`.
@@ -1399,6 +1400,24 @@ surface that address 0 stands for (`0x80000000`), and its clear with the depth a
 [FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)). Nothing is written to that surface. The
 depth surface is tracked by its own address, as always.
 
+### Depth read as color
+
+The game's depth of field, used by the zoom and by cutscenes, reads the depth buffer as a color texture of format
+`0x12`. The depth on the graphics card is never written to guest memory, so Direct3D 11 and Vulkan make a color copy for it
+(`get_depth_as_color`, `prepare_depth_texture`). This needs no option, and works at every render scale, for `0x12` and `0x1E`
+(whose alpha is always 255). A is the high byte of the depth, R the middle one and G the low one. B is the stencil on Direct3D 11,
+and 0 on Vulkan and the CPU renderer. The conditions:
+
+- The texture starts at the address of a 24-bit depth buffer, with the same pitch, and is not larger than it. The
+  memory has not been given out again since. Otherwise the texture is read from guest memory. A texture
+  at such an address with another layout is reported, 32 times at most.
+- The depth is newer than any color picture drawn at that address. Every draw that can write, and every clear, gives
+  its surface a serial number, and the higher one wins. The CPU renderer always answers with the depth.
+- The copy is kept until depth is drawn or cleared again. It holds colors, so filtering works on bytes, as on the CPU.
+
+With `RECOMP_GPU_DEPTH_TEXTURE` or `RECOMP_GPU_STENCIL_ALIAS` on, Direct3D 11 uses the rules below instead
+([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
+
 ### Optional depth and stencil aliases
 
 - `RECOMP_GPU_DEPTH_TEXTURE=1` enables experimental `0x2E` linear D24S8
@@ -1443,7 +1462,7 @@ buffer and does not model stencil. Audit binding rows do not prove that a
 texture was sampled or affected visible pixels. With depth aliasing enabled
 but packed-stencil aliasing disabled, a `0x41` texture over tracked depth is
 rejected instead of reading possibly stale guest bytes; with both switches
-off the legacy CPU/GPU reference behavior is unchanged. These implementations
+off a `0x41` or `0x2E` texture behaves as before. These implementations
 have synthetic coverage but have not established complete gameplay equivalence.
 One native 640x480 xemu Basic Controls match now gives
 the packed-stencil option direct title evidence: with every other diagnostic
@@ -2002,7 +2021,7 @@ D3D11 path reads falls into one of four classes:
 | `RECOMP_GPU_UPSCALE_MIP_BIAS` | Works with `RECOMP_GPU_MIPS=1`; otherwise, and with `RECOMP_VULKAN_PRESENT=0`, inactive | Added to the guest's bias while the picture is enlarged, by the D3D11 rules (2026-12-30). The menus' **Sharper textures** changes it while the game runs. Without either switch, or without a render scale, it logs that it is inactive. Ratio child fixture, including a live window; invalid values fail closed. |
 | `RECOMP_GPU_ANISO` | Works with `RECOMP_GPU_MIPS=1`; otherwise inactive | 8x on eligible mipped samplers, with linear mip filtering as on D3D11 (F-V3, 2026-12-14). Startup then requires `samplerAnisotropy`, and a device without it is rejected with that reason. Alone, it logs that it is inactive. Oblique mip-probe fixture; invalid values fail closed. |
 | `RECOMP_GPU_TEX_DECODE` | Fails closed | Vulkan decodes textures on the CPU, which unset or `0` describes. |
-| `RECOMP_GPU_DEPTH_TEXTURE`, `RECOMP_GPU_STENCIL_ALIAS` | Fails closed | Experimental and D3D11-only. |
+| `RECOMP_GPU_DEPTH_TEXTURE`, `RECOMP_GPU_STENCIL_ALIAS` | Fails closed | Experimental and D3D11-only. The zoom's blur does not need them ([Depth read as color](#depth-read-as-color)). |
 | `RECOMP_VULKAN_PRESENT` | Vulkan only, on by default | `0` hands every frame to the framework's CPU presenter, as a diagnostic. Invalid values fail closed. The fixture presents with the variable unset, and checks that `0` leaves the provider out. |
 | `RECOMP_GPU_DRAW_CENSUS` | Vulkan only, off by default | Names a CSV file that records which draws can be found again in the previous frame ([USER_GUIDE](USER_GUIDE.md#counting-draws-that-can-be-matched)). A file that can't be created stops startup. Census child fixture. |
 | `RECOMP_VULKAN_FIXED_SHADERS` | Vulkan only, on by default | `0` uses the interpreting shaders, for comparison: pixels then cost 100 times as much or more. Invalid values fail closed. |

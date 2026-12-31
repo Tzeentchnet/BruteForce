@@ -954,11 +954,11 @@ From the 2026-12-26 review of the open issues:
   `DMA_GET` late and can lose the same wake-up. Fix it before using it again.
 - **Black screen with asynchronous visibility (#8).** Synchronous fixed it
   for the player. Next: ask for a log and the GPU model.
-- **Depth-of-field blur (#9).** Likely cause found 2026-12-31: by default the GPU renderers read old
-  memory instead of depth. Zooming in the tutorial uses the same effect, so it can be
-  tested there (F-V3 step 6). A second fault, which blurred the upper-left quarter when the
-  depth was read correctly, is fixed
-  ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)). The player also asks for a way to
+- **Depth-of-field blur (#9).** Likely cause found and fixed 2026-12-31: by default the GPU renderers read old
+  memory instead of depth ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)). A second fault, which
+  blurred the upper-left quarter when the depth was read correctly, is fixed too
+  ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)). *Next:* zooming in the tutorial uses
+  the same effect, so look at it there with Vulkan and Direct3D 11 (F-V3 step 6). The player also asks for a way to
   turn the effect off.
 - **Character waist-deep in a hillside (#10).** Needs the level and place, to
   tell a port defect from the original game's behaviour.
@@ -1032,6 +1032,8 @@ is their observation until checked here:
   The packed alias (`RECOMP_GPU_STENCIL_ALIAS=1`, still default-off) now
   covers `0x12` and `0x1E`. Its synthetic fixture matches the CPU path
   ([FINDINGS](FINDINGS.md#2026-12-15-depth-read-as-linear-colour-synthetic)).
+  Since 2026-12-31 D3D11 and Vulkan read the drawn depth without any option
+  ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
   Remaining: run the shot on CPU and on D3D11 with the alias off and on, and
   compare. This needs the campaign level route below, into m01.
 - **Campaign level route.** Every
@@ -1577,7 +1579,8 @@ Steps, in order:
       disable the option for Vulkan.
    5. Depth-texture and packed-stencil aliases stay unsupported on Vulkan
       while they are experimental on D3D11. The launchers disable them for
-      Vulkan, and explicit variables fail closed. Step 6 may need one exception.
+      Vulkan, and explicit variables fail closed. Step 6 is not one of these
+      options: it is always on, and covers only depth read as plain color.
    6. **Depth read as color for depth of field (2026-12-31).** The zoom looked a
       little blurry. The game blurs it on purpose, but Vulkan feeds the blur old
       memory instead of depth, and so does D3D11 by default
@@ -1585,10 +1588,11 @@ Steps, in order:
       A session with D3D11's aliases on confirmed that the zoom reads depth this way, and showed
       a second fault, now fixed: the blur's own passes overwrote a quarter of that depth
       ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)).
-      The user confirmed that fix in the game. *Next:* let
-      Vulkan sample its tracked depth for format `0x12` at any resolution, as the CPU
-      renderer does, and test the whole sequence of the zoom there. Then do the same for D3D11
-      without the experimental option. That may settle #9.
+      The user confirmed that fix in the game. *Code and tests done:* Vulkan and D3D11 now
+      read the depth they drew, by default and at any resolution
+      ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
+      *Gate, still open:* the user zooms in the tutorial with default options, once with Vulkan and
+      once with D3D11, and finds near things and far things blurred as they should be. That may settle #9.
 4. **F-V4: Launcher integration (exposed as experimental first; code and
    tests done 2026-12-14, manual launches open).** Both launchers offer
    **Vulkan (experimental)**, labelled so until F-V7. Each setting now lists

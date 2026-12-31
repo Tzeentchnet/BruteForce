@@ -829,14 +829,28 @@ typedef struct {
     int gpu_dirty;
     int guest_exact;
     int alias_uncertain;
+    uint64_t drawn_serial;
 } Surf;
+
+/* The depth buffer's words as a texture of one color format. */
+enum { PACKED_0x41, PACKED_0x12, PACKED_0x1E, PACKED_KINDS };
+typedef struct {
+    ID3D11Texture2D *tex;
+    ID3D11ShaderResourceView *srv;
+    ID3D11UnorderedAccessView *uav;
+    uint32_t w, h;
+    uint64_t revision;
+    int valid;
+} PackedDepth;
 
 typedef struct {
     uint32_t va, w, h, pitch, format, surface_type, initialized, recreated;
     uint32_t logical_w[2], logical_h[2];
     unsigned scale_epoch;
-    uint64_t revision, packed_revision;
-    int packed_valid, packed_kind, gpu_dirty, guest_conflict;
+    uint64_t revision;
+    uint64_t drawn_serial;   /* when last written on the GPU; 0 for never */
+    uint32_t aa_sx, aa_sy;   /* of the color surface it was written with */
+    int gpu_dirty, guest_conflict;
     unsigned probed_epoch;   /* s_depth_probe_epoch of the last clean probe */
     uint8_t *guest_shadow;
     size_t guest_shadow_bytes;
@@ -844,9 +858,9 @@ typedef struct {
     ID3D11Texture2D *tex, *snapshot;
     ID3D11DepthStencilView *dsv;
     ID3D11ShaderResourceView *srv, *snapshot_srv;
-    ID3D11ShaderResourceView *stencil_srv, *snapshot_stencil_srv, *packed_srv;
-    ID3D11Texture2D *packed;
-    ID3D11UnorderedAccessView *packed_uav;
+    ID3D11ShaderResourceView *stencil_srv, *snapshot_stencil_srv;
+    PackedDepth packed[PACKED_KINDS];
+    int packed_kind;         /* the last converted */
 } Depth;
 
 static Surf s_surf[MAX_SURF];
@@ -856,6 +870,7 @@ static int s_ndepth;
 static Surf *s_cur;
 static Surf *s_last_presented; /* Last readback surface for flip-only resize preflight. */
 static Depth *s_cur_depth;
+static uint64_t s_drawn_serial;  /* orders draws into color and into depth */
 static uint32_t s_gen = 1;          /* frame number */
 static int s_tex_strict_bounds;
 
@@ -905,11 +920,20 @@ static int depth_views_enabled(void)
     return s_depth_texture || s_stencil_alias;
 }
 
+static void release_packed_depth(PackedDepth *p)
+{
+    if (p->uav) ID3D11UnorderedAccessView_Release(p->uav);
+    if (p->srv) ID3D11ShaderResourceView_Release(p->srv);
+    if (p->tex) ID3D11Texture2D_Release(p->tex);
+    memset(p, 0, sizeof *p);
+}
+
 static void release_depth(Depth *d)
 {
-    if (d->packed_uav) ID3D11UnorderedAccessView_Release(d->packed_uav);
-    if (d->packed_srv) ID3D11ShaderResourceView_Release(d->packed_srv);
-    if (d->packed) ID3D11Texture2D_Release(d->packed);
+    int kind;
+
+    for (kind = 0; kind < PACKED_KINDS; ++kind)
+        release_packed_depth(&d->packed[kind]);
     if (d->snapshot_stencil_srv) ID3D11ShaderResourceView_Release(d->snapshot_stencil_srv);
     if (d->stencil_srv) ID3D11ShaderResourceView_Release(d->stencil_srv);
     if (d->snapshot_srv) ID3D11ShaderResourceView_Release(d->snapshot_srv);
@@ -2113,6 +2137,13 @@ static Depth *check_depth_texture(const Nv2aTexture *t, int cube, unsigned level
     return d;
 }
 
+/* Whether shaders read a copy: the buffer is bound, or was made without the
+ * alias options and so cannot be sampled itself. */
+static int depth_needs_snapshot(const Depth *d)
+{
+    return d == s_cur_depth || !d->srv;
+}
+
 static ID3D11ShaderResourceView *depth_view(Depth *d)
 {
     D3D11_TEXTURE2D_DESC td;
@@ -2120,10 +2151,11 @@ static ID3D11ShaderResourceView *depth_view(Depth *d)
     HRESULT hr;
 
     s_st.depth_samples++;
-    if (d != s_cur_depth)
+    if (!depth_needs_snapshot(d))
         return d->srv;
     if (!d->snapshot) {
         ID3D11Texture2D_GetDesc(d->tex, &td);
+        td.Format = DXGI_FORMAT_R24G8_TYPELESS;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         hr = ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &d->snapshot);
         if (FAILED(hr))
@@ -2137,10 +2169,12 @@ static ID3D11ShaderResourceView *depth_view(Depth *d)
         if (FAILED(hr))
             goto failed;
     }
-    ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 1, &s_cur->rtv, NULL);
+    if (d == s_cur_depth)
+        ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 1, &s_cur->rtv, NULL);
     ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)d->snapshot,
                                      (ID3D11Resource *)d->tex);
-    ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 1, &s_cur->rtv, d->dsv);
+    if (d == s_cur_depth)
+        ID3D11DeviceContext_OMSetRenderTargets(s_ctx, 1, &s_cur->rtv, d->dsv);
     s_st.depth_snapshots++;
     return d->snapshot_srv;
 
@@ -2172,7 +2206,6 @@ static int required_depth_alias(const Nv2aTexture *t, int cube)
  * what the texture decoder would produce from that word in guest memory:
  * 0x41 gives R = depth high, G = mid, B = low, A = stencil; 0x12 (ARGB)
  * gives A = high, R = mid, G = low, B = stencil; 0x1E is 0x12 with A = 255. */
-enum { PACKED_0x41, PACKED_0x12, PACKED_0x1E, PACKED_KINDS };
 
 #define DEPTH_PACKED_HLSL(order)                                                   \
     "Texture2D<float> depth_tex : register(t0);\n"                                 \
@@ -2203,8 +2236,13 @@ static int packed_depth_kind(uint32_t color)
            color == 0x1E ? PACKED_0x1E : -1;
 }
 
-static int prepare_packed_depth(Depth *d, int kind)
+static int prepare_packed_depth(Depth *d, int kind, uint32_t w, uint32_t h)
 {
+    /* A draw's earlier stages may have been given the view that a new size
+     * replaces, so the last four stay alive: a draw has four stages. */
+    static ID3D11ShaderResourceView *replaced[4];
+    static unsigned next_replaced;
+    PackedDepth *p = &d->packed[kind];
     D3D11_TEXTURE2D_DESC td;
     ID3DBlob *code = NULL;
     HRESULT hr;
@@ -2229,38 +2267,44 @@ static int prepare_packed_depth(Depth *d, int kind)
     }
     if (!s_depth_packed_cs[kind])
         return 0;
-    if (d->packed)
-        return d->packed_srv && d->packed_uav;
+    if (p->tex && p->w == w && p->h == h)
+        return 1;
+    if (p->tex) {
+        ID3D11ShaderResourceView **slot = &replaced[next_replaced++ % 4];
+        if (*slot) ID3D11ShaderResourceView_Release(*slot);
+        *slot = p->srv;
+        p->srv = NULL;
+        release_packed_depth(p);
+    }
     memset(&td, 0, sizeof td);
-    td.Width = d->w; td.Height = d->h; td.MipLevels = 1; td.ArraySize = 1;
+    td.Width = w; td.Height = h; td.MipLevels = 1; td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
     td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-    hr = ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &d->packed);
+    hr = ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &p->tex);
     if (SUCCEEDED(hr))
-        hr = ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)d->packed,
-                                                   NULL, &d->packed_srv);
+        hr = ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)p->tex,
+                                                   NULL, &p->srv);
     if (SUCCEEDED(hr))
-        hr = ID3D11Device_CreateUnorderedAccessView(s_dev, (ID3D11Resource *)d->packed,
-                                                    NULL, &d->packed_uav);
+        hr = ID3D11Device_CreateUnorderedAccessView(s_dev, (ID3D11Resource *)p->tex,
+                                                    NULL, &p->uav);
     if (FAILED(hr)) {
         gpu_d3d11_check_device(s_dev, hr, "creating packed-depth texture");
         fprintf(stderr, "[GPU-D3D11] packed depth texture creation failed 0x%08lX\n",
                 (unsigned long)hr);
-        if (d->packed_uav) ID3D11UnorderedAccessView_Release(d->packed_uav);
-        if (d->packed_srv) ID3D11ShaderResourceView_Release(d->packed_srv);
-        if (d->packed) ID3D11Texture2D_Release(d->packed);
-        d->packed_uav = NULL; d->packed_srv = NULL; d->packed = NULL;
+        release_packed_depth(p);
         return 0;
     }
+    p->w = w;
+    p->h = h;
     return 1;
 }
 
-static ID3D11ShaderResourceView *get_packed_depth_texture(const Nv2aTexture *t, int cube,
-                                                           unsigned levels, int kind)
+/* The upper left w x h pixels of the depth buffer, converted for one format. */
+static ID3D11ShaderResourceView *packed_depth_view(Depth *d, int kind, uint32_t w, uint32_t h)
 {
-    Depth *d = check_depth_texture(t, cube, levels, 3);
+    PackedDepth *p = &d->packed[kind];
     ID3D11ShaderResourceView *views[2], *none[4] = { NULL, NULL, NULL, NULL };
     ID3D11ShaderResourceView **stencil;
     ID3D11UnorderedAccessView *no_uav = NULL;
@@ -2268,16 +2312,16 @@ static ID3D11ShaderResourceView *get_packed_depth_texture(const Nv2aTexture *t, 
     ID3D11Texture2D *source;
     HRESULT hr;
 
-    if (!d || !prepare_packed_depth(d, kind))
+    if (!prepare_packed_depth(d, kind, w, h))
         return NULL;
     s_st.stencil_samples++;
-    if (d->packed_valid && d->packed_revision == d->revision && d->packed_kind == kind)
-        return d->packed_srv;
+    if (p->valid && p->revision == d->revision)
+        return p->srv;
     views[0] = depth_view(d);
     if (!views[0])
         return NULL;
-    source = d == s_cur_depth ? d->snapshot : d->tex;
-    stencil = d == s_cur_depth ? &d->snapshot_stencil_srv : &d->stencil_srv;
+    source = depth_needs_snapshot(d) ? d->snapshot : d->tex;
+    stencil = depth_needs_snapshot(d) ? &d->snapshot_stencil_srv : &d->stencil_srv;
     if (!*stencil) {
         memset(&sv, 0, sizeof sv);
         sv.Format = DXGI_FORMAT_X24_TYPELESS_G8_UINT;
@@ -2296,16 +2340,75 @@ static ID3D11ShaderResourceView *get_packed_depth_texture(const Nv2aTexture *t, 
     ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 4, none);
     ID3D11DeviceContext_CSSetShader(s_ctx, s_depth_packed_cs[kind], NULL, 0);
     ID3D11DeviceContext_CSSetShaderResources(s_ctx, 0, 2, views);
-    ID3D11DeviceContext_CSSetUnorderedAccessViews(s_ctx, 0, 1, &d->packed_uav, NULL);
-    ID3D11DeviceContext_Dispatch(s_ctx, (d->w + 7) / 8, (d->h + 7) / 8, 1);
+    ID3D11DeviceContext_CSSetUnorderedAccessViews(s_ctx, 0, 1, &p->uav, NULL);
+    ID3D11DeviceContext_Dispatch(s_ctx, (w + 7) / 8, (h + 7) / 8, 1);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(s_ctx, 0, 1, &no_uav, NULL);
     ID3D11DeviceContext_CSSetShaderResources(s_ctx, 0, 2, none);
     ID3D11DeviceContext_CSSetShader(s_ctx, NULL, NULL, 0);
-    d->packed_revision = d->revision;
+    p->revision = d->revision;
+    p->valid = 1;
     d->packed_kind = kind;
-    d->packed_valid = 1;
     s_st.stencil_conversions++;
-    return d->packed_srv;
+    return p->srv;
+}
+
+static ID3D11ShaderResourceView *get_packed_depth_texture(const Nv2aTexture *t, int cube,
+                                                           unsigned levels, int kind)
+{
+    Depth *d = check_depth_texture(t, cube, levels, 3);
+    return d ? packed_depth_view(d, kind, d->w, d->h) : NULL;
+}
+
+/*
+ * Without the alias options, one reading of the depth buffer is still answered:
+ * a linear 32-bit color texture that starts where 24-bit depth is what was last
+ * drawn. The game's depth of field reads it so, and guest memory never holds
+ * this depth. The CPU renderer answers it too (zbuf_word), and so does Vulkan,
+ * at any render scale. NULL leaves the texture to guest memory.
+ */
+static ID3D11ShaderResourceView *get_depth_as_color(const Nv2aTexture *t)
+{
+    static unsigned reports;
+    const int kind = packed_depth_kind(t->color);
+    const Surf *color;
+    Depth *d = NULL;
+    uint32_t w, h;
+    int i, created;
+
+    if (kind != PACKED_0x12 && kind != PACKED_0x1E)
+        return NULL;
+    for (i = 0; i < s_ndepth; ++i)
+        if (s_depth[i].tex && s_depth[i].va == t->offset && s_depth[i].drawn_serial) {
+            d = &s_depth[i];
+            break;
+        }
+    if (!d || !guest_identity_still_valid(d->va, sizeof(uint32_t),
+                                          GUEST_BOUNDS_IGNORE, &d->identity))
+        return NULL;
+    color = find_surf(t->offset);
+    if (color && color->drawn_serial > d->drawn_serial)
+        return NULL;
+    if (d->format != 2 || t->pitch != d->pitch || d->scale_epoch != gpu_scale_epoch() ||
+        !gpu_scale_surface_size(t->width, t->height, d->aa_sx, d->aa_sy, &w, &h) ||
+        w > d->w || h > d->h) {
+        if (reports < 32) {
+            ++reports;
+            fprintf(stderr, "[GPU-D3D11] a %ux%u color texture (pitch %u format 0x%02X)"
+                            " starts at depth surface %08X, which has another layout"
+                            " (pitch %u format %u, %ux%u); it is read from guest memory%s\n",
+                    t->width, t->height, t->pitch, t->color, d->va, d->pitch, d->format,
+                    d->w, d->h, reports == 32 ? " (further reports suppressed)" : "");
+        }
+        return NULL;
+    }
+    created = d->packed[kind].w != w || d->packed[kind].h != h;
+    if (created && reports < 32) {
+        ++reports;
+        fprintf(stderr, "[GPU-D3D11] depth surface %08X is read as a %ux%u color texture"
+                        " (format 0x%02X) at %ux%u%s\n", d->va, t->width, t->height,
+                t->color, w, h, reports == 32 ? " (further reports suppressed)" : "");
+    }
+    return packed_depth_view(d, kind, w, h);
 }
 
 static void reject_depth_mode(uint32_t mode, int cube, int base)
@@ -3446,6 +3549,11 @@ static ID3D11ShaderResourceView *get_texture(const Nv2aTexture *t, int cube, uns
             return NULL;
         }
     }
+    if (!depth_views_enabled() && !cube) {
+        ID3D11ShaderResourceView *depth = get_depth_as_color(t);
+        if (depth)
+            return depth;
+    }
     if (!gpu_texture_layout(t, faces, s_tex_mips, &layout)) {
         fprintf(stderr, "[GPU-D3D11] invalid texture span or layout for format 0x%02X, %ux%u"
                         " faces=%d levels=%u\n", t->color, t->width, t->height, faces, t->levels);
@@ -3832,11 +3940,35 @@ static int depth_state_can_write(const Nv2aRenderState *rs)
            map_sop(rs->stencil_zpass) != D3D11_STENCIL_OP_KEEP;
 }
 
-static void depth_written(Depth *depth)
+/* The bound depth buffer was written, with the surface registers as they are.
+ * A clear starts a new picture, so it also tells which memory this is now; the
+ * alias options track that by themselves. */
+static void depth_written(Depth *depth, int cleared)
 {
+    if (!depth_views_enabled()) {
+        uint32_t word;
+        if ((cleared || !depth->drawn_serial) &&
+            checked_guest_copy(depth->va, sizeof word, &word, GUEST_BOUNDS_IGNORE,
+                               &depth->identity) != GUEST_COPY_OK)
+            memset(&depth->identity, 0, sizeof depth->identity);
+        depth->pitch = nv2a_backend_reg(0x020C) >> 16;
+        depth->format = (nv2a_backend_reg(0x0208) >> 4) & 0xF;
+    }
+    depth->aa_sx = s_cur->aa_sx;
+    depth->aa_sy = s_cur->aa_sy;
+    depth->drawn_serial = ++s_drawn_serial;
     depth->gpu_dirty = 1;
-    if (++depth->revision == 0)
-        depth->packed_valid = 0;
+    if (++depth->revision == 0) {
+        int kind;
+        for (kind = 0; kind < PACKED_KINDS; ++kind)
+            depth->packed[kind].valid = 0;
+    }
+}
+
+static void color_written(Surf *surf)
+{
+    surf->gpu_dirty = 1;
+    surf->drawn_serial = ++s_drawn_serial;
 }
 
 #define MAX_STATE 256
@@ -4324,8 +4456,9 @@ static void d3d_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t 
     if (flags & 0xF3)
         clear_draw(&rect, flags, argb, zstencil, z);
     if (s_cur_depth && depth_flags)
-        depth_written(s_cur_depth);
+        depth_written(s_cur_depth, 1);
     if (color_flags) {
+        s_cur->drawn_serial = ++s_drawn_serial;
         if (color_flags == 0xF0 && full_color) {
             s_cur->alias_uncertain = 0;
             if (!mirror_full_color_clear(s_cur, argb)) {
@@ -4462,10 +4595,10 @@ static void d3d_draw(const Nv2aSurface *s, const Nv2aBatch *b)
     ID3D11DeviceContext_OMSetBlendState(s_ctx, get_required_blend(rs), bf, 0xFFFFFFFFu);
     ID3D11DeviceContext_OMSetDepthStencilState(s_ctx, ds, rs->stencil_ref & 0xFF);
     ID3D11DeviceContext_Draw(s_ctx, b->count, 0);
-    s_cur->gpu_dirty = 1;
+    color_written(s_cur);
     s_cur->guest_exact = 0;
     if (s_cur_depth && depth_state_can_write(rs))
-        depth_written(s_cur_depth);
+        depth_written(s_cur_depth, 0);
     s_st.draws++;
     s_st.tris += b->count / 3;
 }
@@ -4646,10 +4779,10 @@ static void d3d_xdraw(const Nv2aSurface *s, const Nv2aXBatch *b)
     ID3D11DeviceContext_VSSetConstantBuffers(s_ctx, 0, 1, &s_xcb);
     ID3D11DeviceContext_GSSetShader(s_ctx, NULL, NULL, 0);
     ID3D11DeviceContext_Draw(s_ctx, b->count, 0);
-    s_cur->gpu_dirty = 1;
+    color_written(s_cur);
     s_cur->guest_exact = 0;
     if (s_cur_depth && depth_state_can_write(b->state))
-        depth_written(s_cur_depth);
+        depth_written(s_cur_depth, 0);
     s_st.draws++;
     s_st.xdraws++;
     s_st.tris += b->count / 3;
@@ -5289,10 +5422,10 @@ static int d3d_xdraw_vsh(const Nv2aSurface *s, const Nv2aXVsBatch *b)
     ID3D11DeviceContext_VSSetConstantBuffers(s_ctx, 0, 2, cbs);
     ID3D11DeviceContext_GSSetShader(s_ctx, vsh_filter_gs(), NULL, 0);
     ID3D11DeviceContext_DrawIndexed(s_ctx, b->nindices, ioff / 4u, 0);
-    s_cur->gpu_dirty = 1;
+    color_written(s_cur);
     s_cur->guest_exact = 0;
     if (s_cur_depth && depth_state_can_write(b->xb.state))
-        depth_written(s_cur_depth);
+        depth_written(s_cur_depth, 0);
     ID3D11DeviceContext_GSSetShader(s_ctx, NULL, NULL, 0);
     s_vlast = v;
     s_vlast_voff = voff;
@@ -6638,8 +6771,8 @@ int bruteforce_d3d11_test_pipeline(uint32_t color_va, uint32_t depth_va,
     }
     if (depth) {
         stats->depth_revision = depth->revision;
-        stats->packed_revision = depth->packed_revision;
-        stats->packed_valid = depth->packed_valid;
+        stats->packed_revision = depth->packed[depth->packed_kind].revision;
+        stats->packed_valid = depth->packed[depth->packed_kind].valid;
         stats->depth_gpu_dirty = depth->gpu_dirty;
         stats->depth_conflict = depth->guest_conflict;
         stats->depth_initialized = depth->initialized;

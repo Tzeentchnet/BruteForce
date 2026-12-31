@@ -60,10 +60,11 @@
 #define VULKAN_MAX_TEXTURE_SNAPSHOT_BYTES (128u << 20)
 #define VULKAN_BATCH_OPERATIONS 128
 /*
- * A draw uses one descriptor set, and one more when it first seeds a scaled
- * surface from guest memory. A batch is submitted once it has used one set per
- * operation; the rest is for its last operation, or for a scale change, which
- * resamples every surface at once.
+ * A draw uses one descriptor set, one more when it first seeds a scaled surface
+ * from guest memory, and one for each depth buffer that it reads as color. A
+ * batch is submitted once it has used one set per operation; the rest is for
+ * its last operation, or for a scale change, which resamples every surface at
+ * once.
  */
 #define VULKAN_BATCH_DESCRIPTOR_SETS (VULKAN_BATCH_OPERATIONS + VULKAN_MAX_SURFACES)
 #define VULKAN_UPLOAD_CHUNK_MIN (1u << 20)
@@ -176,6 +177,7 @@ typedef struct VulkanImage {
     VkImage image;
     VkDeviceMemory memory;
     VkImageView view;
+    VkImageView depth_view;         /* the depth alone, if it can be sampled */
     VkFormat format;
     VkImageLayout layout;
     uint32_t width;
@@ -286,6 +288,7 @@ typedef struct VulkanSurface {
     uint64_t guest_epoch;           /* when guest_identity was last looked up */
     uint64_t guest_check_flip;
     int gpu_dirty;
+    uint64_t drawn_serial;
     int guest_pending_upload;
     /* The parts of the drawn picture that store_overlapped_surface put in guest
      * memory since the last draw. A draw samples four textures, so with four
@@ -303,7 +306,14 @@ typedef struct VulkanDepth {
     uint32_t logical_height;
     uint32_t aa_sx;
     uint32_t aa_sy;
+    uint32_t pitch;                 /* of the guest buffer, when last written */
+    uint64_t drawn_serial;          /* when depth was last written; 0 for never */
+    GuestSpanIdentity guest_identity;
     VulkanImage image;
+    /* The depth as the color texture prepare_depth_texture makes of it. */
+    VulkanImage packed;
+    uint64_t packed_serial;
+    int packed_opaque;
 } VulkanDepth;
 
 typedef struct VulkanTexture {
@@ -495,6 +505,7 @@ typedef struct VulkanState {
     VkShaderModule resolve_vs;
     VkShaderModule resolve_bilinear_ps;
     VkShaderModule resolve_box_ps;
+    VkShaderModule depth_color_ps;
     VkPipeline vsh_verify_pipeline;
     VulkanVshVerification vsh_verify;
     VulkanImage white;
@@ -502,6 +513,7 @@ typedef struct VulkanState {
     VkSampler white_sampler;
     VkSampler resolve_sampler;
     uint64_t scale_resolves;
+    uint64_t depth_conversions;
     uint64_t scale_migrations;
     VulkanSurface surfaces[VULKAN_MAX_SURFACES];
     unsigned surface_count;
@@ -528,6 +540,7 @@ typedef struct VulkanState {
     uint32_t *texture_decode;
     size_t texture_decode_capacity;
     uint64_t texture_serial;
+    uint64_t drawn_serial;          /* orders draws into color and into depth */
     uint64_t texture_hits;
     uint64_t texture_uploads;
     uint64_t texture_mip_uploads;
@@ -1045,6 +1058,12 @@ static int create_mip_image(uint32_t width, uint32_t height, uint32_t levels,
     result = s_vk.fn.CreateImageView(s_vk.device, &view, NULL, &image->view);
     if (result != VK_SUCCESS)
         return 0;
+    if ((aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && (usage & VK_IMAGE_USAGE_SAMPLED_BIT)) {
+        view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+        if (s_vk.fn.CreateImageView(s_vk.device, &view, NULL,
+                                    &image->depth_view) != VK_SUCCESS)
+            return 0;
+    }
     image->format = format;
     image->layout = VK_IMAGE_LAYOUT_UNDEFINED;
     image->width = width;
@@ -1072,8 +1091,21 @@ static int create_image(uint32_t width, uint32_t height, VkFormat format,
                                 aspect, image);
 }
 
+/* 24-bit depth can be read as color (prepare_depth_texture), 16-bit cannot. */
+static int create_depth_image(uint32_t width, uint32_t height, VkFormat format,
+                              VkImageAspectFlags aspect, VulkanImage *image)
+{
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                              VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (aspect & VK_IMAGE_ASPECT_STENCIL_BIT)
+        usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+    return create_image(width, height, format, usage, aspect, image);
+}
+
 static void destroy_image(VulkanImage *image)
 {
+    if (image->depth_view)
+        s_vk.fn.DestroyImageView(s_vk.device, image->depth_view, NULL);
     if (image->view)
         s_vk.fn.DestroyImageView(s_vk.device, image->view, NULL);
     if (image->image)
@@ -1139,6 +1171,7 @@ static int surface_scaled(const VulkanSurface *surface)
 static void surface_drawn(VulkanSurface *surface)
 {
     surface->gpu_dirty = 1;
+    surface->drawn_serial = ++s_vk.drawn_serial;
     surface->stored_count = 0;
 }
 
@@ -1146,6 +1179,10 @@ static void record_scale_blit(VulkanCommandSlot *slot, VulkanImage *source,
                               uint32_t source_width, uint32_t source_height,
                               VulkanImage *target,
                               uint32_t target_width, uint32_t target_height);
+static void record_fullscreen_pass(VulkanCommandSlot *slot, uint8_t shader,
+                                   VkImageView source, VulkanImage *target,
+                                   uint32_t width, uint32_t height,
+                                   const VulkanPushConstants *constants);
 
 static void resolve_zpass_query(VulkanCommandSlot *slot)
 {
@@ -2270,6 +2307,7 @@ static VulkanDepth *get_depth(const Nv2aRenderState *state,
                                      ? " (further reports suppressed)" : "");
         }
         *slot_texture(slot) = depth->image;
+        *slot_texture(slot) = depth->packed;
     } else {
         if (s_vk.depth_count == VULKAN_MAX_DEPTHS) {
             fprintf(stderr, "[GPU-Vulkan] depth surface limit reached\n");
@@ -2285,10 +2323,8 @@ static VulkanDepth *get_depth(const Nv2aRenderState *state,
     depth->logical_height = surface->layout.height;
     depth->aa_sx = surface->aa_sx;
     depth->aa_sy = surface->aa_sy;
-    if (!create_image(depth->width, depth->height, format,
-                      VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                      aspect, &depth->image))
+    if (!create_depth_image(depth->width, depth->height, format, aspect,
+                            &depth->image))
         runtime_failure("creating a depth surface", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     image_barrier(slot->command, &depth->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                   VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -2309,6 +2345,20 @@ static VulkanDepth *get_depth(const Nv2aRenderState *state,
                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
     return depth;
+}
+
+/* A clear starts a new picture, so it also tells which memory this is now. */
+static void depth_drawn(VulkanDepth *depth, int cleared)
+{
+    uint32_t word;
+
+    if ((cleared || !depth->drawn_serial) &&
+        gpu_guest_copy(depth->va, sizeof word, &word,
+                       GUEST_BOUNDS_TRACK_IF_REGISTERED,
+                       &depth->guest_identity) != GUEST_COPY_OK)
+        memset(&depth->guest_identity, 0, sizeof depth->guest_identity);
+    depth->pitch = nv2a_backend_reg(0x020C) >> 16;
+    depth->drawn_serial = ++s_vk.drawn_serial;
 }
 
 static int map_compare(uint32_t value, VkCompareOp *operation)
@@ -2524,12 +2574,14 @@ static VkPipeline create_pipeline(const VulkanPipelineKey *key, VkResult *creati
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[fragment_stage].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[fragment_stage].module =
+        key->resolve_shader == 3 ? s_vk.depth_color_ps :
         key->resolve_shader == 2 ? s_vk.resolve_box_ps :
         key->resolve_shader ? s_vk.resolve_bilinear_ps :
         key->clear_shader ? s_vk.clear_ps :
         key->extended_shader == VULKAN_EXTENDED_FIXED ? s_vk.extended_fixed_ps :
         key->extended_shader ? s_vk.extended_ps : s_vk.base_ps;
     stages[fragment_stage].pName =
+        key->resolve_shader == 3 ? "depth_color_ps" :
         key->resolve_shader == 2 ? "resolve_box_ps" :
         key->resolve_shader ? "resolve_bilinear_ps" :
         key->clear_shader ? "clear_ps" :
@@ -3129,7 +3181,10 @@ static void vulkan_clear(const Nv2aSurface *input, const Nv2aRenderState *state,
         s_vk.fn.CmdClearAttachments(slot->command, attachment_count,
                                     attachments, 1, &clear_rect);
     s_vk.fn.CmdEndRendering(slot->command);
+    if ((flags & 1u) && depth)
+        depth_drawn(depth, 1);
     if (flags & 0xF0u) {
+        surface->drawn_serial = ++s_vk.drawn_serial;
         if (full_color_clear) {
             if (!mirror_full_surface_clear(surface, argb)) {
                 fprintf(stderr, "[GPU-Vulkan] cannot mirror full color clear"
@@ -3932,12 +3987,131 @@ static int store_overlapped_surface(VulkanCommandSlot *slot)
     return 1;
 }
 
+/*
+ * The depth buffer that a linear 32-bit color texture starts at, if 24-bit
+ * depth is what was last drawn there, or NULL: its words are on the GPU and
+ * not in guest memory. The CPU renderer answers such a texture from its own
+ * depth too (zbuf_word). The size is the texture's at the render scale.
+ */
+static VulkanDepth *texture_source_depth(const Nv2aTexture *texture,
+                                         uint32_t *width, uint32_t *height)
+{
+    static unsigned reports;
+    const VulkanSurface *surface;
+    VulkanDepth *depth = NULL;
+    unsigned i;
+
+    if (texture->color != 0x12 && texture->color != 0x1E)
+        return NULL;
+    /* Z16 and Z24S8 use of one address have an image each. */
+    for (i = 0; i < s_vk.depth_count; ++i)
+        if (s_vk.depths[i].va == texture->offset &&
+            s_vk.depths[i].drawn_serial > (depth ? depth->drawn_serial : 0))
+            depth = &s_vk.depths[i];
+    if (!depth || !gpu_guest_identity_still_valid(
+                      depth->va, sizeof(uint32_t), GUEST_BOUNDS_TRACK_IF_REGISTERED,
+                      &depth->guest_identity))
+        return NULL;
+    surface = find_surface(texture->offset);
+    if (surface && surface->drawn_serial > depth->drawn_serial &&
+        surface_memory_current(surface))
+        return NULL;
+    if (depth->image.depth_view && texture->pitch == depth->pitch &&
+        gpu_scale_surface_size(texture->width, texture->height, depth->aa_sx,
+                               depth->aa_sy, width, height) &&
+        *width <= depth->width && *height <= depth->height)
+        return depth;
+    if (reports < VULKAN_CHANGE_REPORTS) {
+        reports++;
+        fprintf(stderr, "[GPU-Vulkan] a %ux%u color texture (pitch %u format 0x%02X)"
+                        " starts at depth surface %08X, which has another layout"
+                        " (pitch %u, %u bits); it is read from guest memory%s\n",
+                texture->width, texture->height, texture->pitch, texture->color,
+                depth->va, depth->pitch, depth->image.depth_view ? 24u : 16u,
+                reports == VULKAN_CHANGE_REPORTS
+                    ? " (further reports suppressed)" : "");
+    }
+    return NULL;
+}
+
+/*
+ * The depth buffer as the color texture that the guest's words would make, at
+ * the render scale. It is converted before it is sampled because the console
+ * filters the four bytes of the word, not the depth. The copy also lets a draw
+ * read the buffer that is bound for its own depth test.
+ */
+static VkImageView prepare_depth_texture(VulkanCommandSlot *slot, VulkanDepth *depth,
+                                         const Nv2aTexture *texture,
+                                         uint32_t width, uint32_t height)
+{
+    static unsigned reports;
+    const int opaque = texture->color == 0x1E;
+    VulkanImage *packed = &depth->packed;
+    VulkanPushConstants constants;
+
+    /* A draw may read the buffer in two ways, so another way gets another image. */
+    if (packed->image && (packed->width != width || packed->height != height ||
+                          depth->packed_opaque != opaque)) {
+        *slot_texture(slot) = *packed;
+        memset(packed, 0, sizeof *packed);
+    }
+    if (packed->image && depth->packed_serial == depth->drawn_serial)
+        return packed->view;
+    if (!packed->image) {
+        if (!create_image(width, height, VK_FORMAT_B8G8R8A8_UNORM,
+                          VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                          VK_IMAGE_USAGE_SAMPLED_BIT,
+                          VK_IMAGE_ASPECT_COLOR_BIT, packed))
+            runtime_failure("creating a color copy of a depth surface",
+                            VK_ERROR_OUT_OF_DEVICE_MEMORY);
+        if (reports < VULKAN_CHANGE_REPORTS) {
+            reports++;
+            fprintf(stderr, "[GPU-Vulkan] depth surface %08X is read as a %ux%u color"
+                            " texture (format 0x%02X) at %ux%u%s\n",
+                    depth->va, texture->width, texture->height, texture->color,
+                    width, height, reports == VULKAN_CHANGE_REPORTS
+                                       ? " (further reports suppressed)" : "");
+        }
+    }
+    image_barrier(slot->command, &depth->image,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                  VK_ACCESS_SHADER_READ_BIT);
+    memset(&constants, 0, sizeof constants);
+    constants.geometry[0] = opaque ? 1.0f : 0.0f;
+    record_fullscreen_pass(slot, 3, depth->image.depth_view, packed, width, height,
+                           &constants);
+    image_barrier(slot->command, &depth->image,
+                  VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                  VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                  VK_ACCESS_SHADER_READ_BIT,
+                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+    image_barrier(slot->command, packed,
+                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                  VK_ACCESS_SHADER_READ_BIT);
+    depth->packed_serial = depth->drawn_serial;
+    depth->packed_opaque = opaque;
+    s_vk.depth_conversions++;
+    return packed->view;
+}
+
 static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
                            const Nv2aTexture *texture, int cube, unsigned stage,
                            VkImageView *view, VkSampler *sampler)
 {
     VkBufferImageCopy regions[GPU_TEXTURE_MAX_FACES * GPU_TEXTURE_MAX_LEVELS];
     VulkanSurface *alias;
+    VulkanDepth *depth;
+    uint32_t depth_width, depth_height;
     VulkanTexture *entry;
     GpuTextureLayout layout;
     GuestSpanIdentity source_identity;
@@ -3974,6 +4148,13 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
         fprintf(stderr, "[GPU-Vulkan] unsupported or invalid texture layout 0x%02X"
                         " at %08X\n", texture->color, texture->offset);
         abort();
+    }
+    depth = faces == 1 ? texture_source_depth(texture, &depth_width, &depth_height)
+                       : NULL;
+    if (depth) {
+        *view = prepare_depth_texture(slot, depth, texture, depth_width, depth_height);
+        *sampler = get_sampler(texture, control0, 1);
+        return 1;
     }
     alias = faces == 1 ? texture_source_surface(texture, &layout) : NULL;
     if (s_vk.overlapped) {
@@ -4276,18 +4457,16 @@ static VkDescriptorSet create_descriptor_set(VulkanCommandSlot *slot,
 }
 
 /*
- * Resample one complete color image into another with the Blood Wake-derived
- * bilinear seed (upscale) or box downsample (downscale). The source must be
- * in SHADER_READ_ONLY layout; the target is left as a color attachment with
- * its writes visible to later attachment and transfer work.
+ * Cover a color image with one of the resolve shaders (create_pipeline). The
+ * source must be in SHADER_READ_ONLY layout; the target is left as a color
+ * attachment, without a barrier.
  */
-static void record_scale_blit(VulkanCommandSlot *slot, VulkanImage *source,
-                              uint32_t source_width, uint32_t source_height,
-                              VulkanImage *target,
-                              uint32_t target_width, uint32_t target_height)
+static void record_fullscreen_pass(VulkanCommandSlot *slot, uint8_t shader,
+                                   VkImageView source, VulkanImage *target,
+                                   uint32_t width, uint32_t height,
+                                   const VulkanPushConstants *constants)
 {
     VulkanPipelineKey key;
-    VulkanPushConstants constants;
     VulkanUpload window;
     VkDescriptorSet descriptors;
     VkPipeline pipeline;
@@ -4297,33 +4476,22 @@ static void record_scale_blit(VulkanCommandSlot *slot, VulkanImage *source,
     if (!pipeline_key(NULL, target->format, VK_FORMAT_UNDEFINED, 0, 0, &key))
         runtime_failure("mapping render-scale resolve state",
                         VK_ERROR_FORMAT_NOT_SUPPORTED);
-    key.resolve_shader = source_width > target_width ||
-                         source_height > target_height ? 2 : 1;
+    key.resolve_shader = shader;
     pipeline = get_pipeline(&key);
     window = slot_upload(
         slot, sizeof(VulkanWindowClipConstants),
         s_vk.properties.limits.minUniformBufferOffsetAlignment);
     memset(window.mapped, 0, sizeof(VulkanWindowClipConstants));
     descriptors = create_descriptor_set(
-        slot, source->view, s_vk.resolve_sampler, window.buffer, window.offset);
-    memset(&constants, 0, sizeof constants);
-    constants.geometry[0] = (float)source_width;
-    constants.geometry[1] = (float)source_height;
-    constants.geometry[2] = 1.0f / source_width;
-    constants.geometry[3] = 1.0f / source_height;
-    constants.texture_info[0] = (float)target_width;
-    constants.texture_info[1] = (float)target_height;
-    constants.texture_info[2] = 1.0f / target_width;
-    constants.texture_info[3] = 1.0f / target_height;
+        slot, source, s_vk.resolve_sampler, window.buffer, window.offset);
     memset(&viewport, 0, sizeof viewport);
-    viewport.width = (float)target_width;
-    viewport.height = (float)target_height;
+    viewport.width = (float)width;
+    viewport.height = (float)height;
     viewport.maxDepth = 1.0f;
     scissor.offset.x = scissor.offset.y = 0;
-    scissor.extent.width = target_width;
-    scissor.extent.height = target_height;
-    begin_rendering_image(slot->command, target, target_width, target_height,
-                          NULL);
+    scissor.extent.width = width;
+    scissor.extent.height = height;
+    begin_rendering_image(slot->command, target, width, height, NULL);
     s_vk.fn.CmdSetViewport(slot->command, 0, 1, &viewport);
     s_vk.fn.CmdSetScissor(slot->command, 0, 1, &scissor);
     s_vk.fn.CmdBindPipeline(slot->command, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -4334,9 +4502,37 @@ static void record_scale_blit(VulkanCommandSlot *slot, VulkanImage *source,
     s_vk.fn.CmdPushConstants(slot->command, s_vk.pipeline_layout,
                              VK_SHADER_STAGE_VERTEX_BIT |
                              VK_SHADER_STAGE_FRAGMENT_BIT,
-                             0, sizeof constants, &constants);
+                             0, sizeof *constants, constants);
     s_vk.fn.CmdDraw(slot->command, 3, 1, 0, 0);
     s_vk.fn.CmdEndRendering(slot->command);
+}
+
+/*
+ * Resample one complete color image into another with the Blood Wake-derived
+ * bilinear seed (upscale) or box downsample (downscale). The source must be
+ * in SHADER_READ_ONLY layout; the target is left as a color attachment with
+ * its writes visible to later attachment and transfer work.
+ */
+static void record_scale_blit(VulkanCommandSlot *slot, VulkanImage *source,
+                              uint32_t source_width, uint32_t source_height,
+                              VulkanImage *target,
+                              uint32_t target_width, uint32_t target_height)
+{
+    VulkanPushConstants constants;
+
+    memset(&constants, 0, sizeof constants);
+    constants.geometry[0] = (float)source_width;
+    constants.geometry[1] = (float)source_height;
+    constants.geometry[2] = 1.0f / source_width;
+    constants.geometry[3] = 1.0f / source_height;
+    constants.texture_info[0] = (float)target_width;
+    constants.texture_info[1] = (float)target_height;
+    constants.texture_info[2] = 1.0f / target_width;
+    constants.texture_info[3] = 1.0f / target_height;
+    record_fullscreen_pass(slot, source_width > target_width ||
+                                 source_height > target_height ? 2 : 1,
+                           source->view, target, target_width, target_height,
+                           &constants);
     image_barrier(slot->command, target,
                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
@@ -4706,6 +4902,8 @@ static void vulkan_draw(const Nv2aSurface *input, const Nv2aBatch *batch)
     finish_commands(slot);
     vulkan_perf_finish(perf_start, &s_vk.perf.command_ticks);
     surface_drawn(surface);
+    if (depth && key.depth_test && key.depth_write)
+        depth_drawn(depth, 0);
     s_vk.draws++;
     vulkan_perf_finish_call(
         draw_start, &s_vk.perf.draw_ticks, &s_vk.perf.draw_calls);
@@ -4978,6 +5176,8 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
     finish_commands(slot);
     vulkan_perf_finish(perf_start, &s_vk.perf.command_ticks);
     surface_drawn(surface);
+    if (depth && key.depth_test && key.depth_write)
+        depth_drawn(depth, 0);
     s_vk.draws++;
     vulkan_perf_finish_call(
         draw_start, &s_vk.perf.draw_ticks, &s_vk.perf.draw_calls);
@@ -5205,6 +5405,8 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
     finish_commands(slot);
     vulkan_perf_finish(perf_start, &s_vk.perf.command_ticks);
     surface_drawn(surface);
+    if (depth && key.depth_test && key.depth_write)
+        depth_drawn(depth, 0);
     s_vk.draws++;
     vulkan_perf_finish_call(
         draw_start, &s_vk.perf.draw_ticks, &s_vk.perf.draw_calls);
@@ -5754,10 +5956,8 @@ static int apply_native_output(uint32_t width, uint32_t height)
             if (depth_w[i] == depth->width && depth_h[i] == depth->height)
                 continue;
             if (test_failure("native-depth") ||
-                !create_image(depth_w[i], depth_h[i], depth->image.format,
-                              VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                              depth->image.aspect, &depths[i]))
+                !create_depth_image(depth_w[i], depth_h[i], depth->image.format,
+                                    depth->image.aspect, &depths[i]))
                 goto failed;
             recreated_depths++;
         }
@@ -5824,6 +6024,8 @@ static int apply_native_output(uint32_t width, uint32_t height)
         if (!depths[i].image)
             continue;
         destroy_image(&depth->image);
+        destroy_image(&depth->packed);
+        depth->drawn_serial = 0;
         depth->image = depths[i];
         depth->width = depth_w[i];
         depth->height = depth_h[i];
@@ -5964,7 +6166,8 @@ static void vulkan_flip(void)
                         " %llu deferred report polls,"
                         " %llu submissions, %llu fence waits, max batch %llu,"
                         " %llu upload buffers, %llu descriptor pools,"
-                        " %u samplers, %llu scale resolves,"
+                        " %u samplers, %llu depth conversions,"
+                        " %llu scale resolves,"
                         " %llu scale migrations, epoch %u,"
                         " interval %llu flips in %.3f ms"
                         " (%.3f flips/s)\n",
@@ -5993,6 +6196,7 @@ static void vulkan_flip(void)
                 (unsigned long long)s_vk.upload_buffer_creates,
                 (unsigned long long)s_vk.descriptor_pool_creates,
                 s_vk.sampler_count,
+                (unsigned long long)s_vk.depth_conversions,
                 (unsigned long long)s_vk.scale_resolves,
                 (unsigned long long)s_vk.scale_migrations,
                 gpu_scale_epoch(),
@@ -6119,8 +6323,10 @@ static void destroy_state(void)
             destroy_image(&s_vk.surfaces[i].image);
             free(s_vk.surfaces[i].guest_shadow);
         }
-        for (i = 0; i < s_vk.depth_count; ++i)
+        for (i = 0; i < s_vk.depth_count; ++i) {
             destroy_image(&s_vk.depths[i].image);
+            destroy_image(&s_vk.depths[i].packed);
+        }
         if (s_vk.white_sampler)
             s_vk.fn.DestroySampler(s_vk.device, s_vk.white_sampler, NULL);
         if (s_vk.resolve_sampler)
@@ -6149,6 +6355,9 @@ static void destroy_state(void)
         if (s_vk.resolve_box_ps)
             s_vk.fn.DestroyShaderModule(
                 s_vk.device, s_vk.resolve_box_ps, NULL);
+        if (s_vk.depth_color_ps)
+            s_vk.fn.DestroyShaderModule(
+                s_vk.device, s_vk.depth_color_ps, NULL);
         if (s_vk.pipeline_layout)
             s_vk.fn.DestroyPipelineLayout(s_vk.device, s_vk.pipeline_layout, NULL);
         if (s_vk.descriptor_layout)
@@ -6290,10 +6499,12 @@ static int choose_depth_formats(VkPhysicalDevice device,
     else
         return 0;
     if (format_supported(device, VK_FORMAT_D24_UNORM_S8_UINT,
-                         VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
+                         VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                         VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
         *depth_stencil = VK_FORMAT_D24_UNORM_S8_UINT;
     else if (format_supported(device, VK_FORMAT_D32_SFLOAT_S8_UINT,
-                              VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
+                              VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT |
+                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))
         *depth_stencil = VK_FORMAT_D32_SFLOAT_S8_UINT;
     else
         return 0;
@@ -6557,6 +6768,10 @@ static BruteforceRendererStartupResult create_device_objects(void)
     result = create_shader(bruteforce_vk_resolve_box_ps,
                            BRUTEFORCE_VK_RESOLVE_BOX_PS_SIZE,
                            &s_vk.resolve_box_ps);
+    if (result.status != BRUTEFORCE_RENDERER_STARTUP_SUCCESS) return result;
+    result = create_shader(bruteforce_vk_depth_color_ps,
+                           BRUTEFORCE_VK_DEPTH_COLOR_PS_SIZE,
+                           &s_vk.depth_color_ps);
     if (result.status != BRUTEFORCE_RENDERER_STARTUP_SUCCESS) return result;
     compute.stage.sType =
         VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -7185,6 +7400,11 @@ int bruteforce_vulkan_test_texture_aliases_surface(const Nv2aTexture *texture)
                   texture_source_surface(texture, &layout) != NULL;
     s_vk.overlapped = NULL;
     return aliases;
+}
+
+void bruteforce_vulkan_test_depth_color_stats(uint64_t *conversions)
+{
+    *conversions = s_vk.depth_conversions;
 }
 
 void bruteforce_vulkan_test_texture_cache_stats(uint64_t *hits, uint64_t *uploads,

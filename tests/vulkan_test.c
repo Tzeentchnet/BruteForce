@@ -1712,6 +1712,283 @@ static int run_depth_only_clear_test(void)
     return 1;
 }
 
+/* A vertex program that passes on the position (v0) and the color (v3). */
+static const uint32_t position_and_color[2][4] = {
+    { 0, (1u << 21) | 0x1Bu, 2u << 26, (0xFu << 12) | (1u << 11) },
+    { 0, (1u << 21) | 0x1Bu | (3u << 9), 2u << 26,
+      (0xFu << 12) | (1u << 11) | (3u << 3) | 1u },
+};
+
+/* The words in the left and in the right half of a square picture. The upper 24
+ * bits may be one more or less: the renderer rounds depth to a fraction. */
+static int halves_are(const uint32_t *pixels, unsigned size, uint32_t left, uint32_t right,
+                      const char *what)
+{
+    unsigned i;
+    for (i = 0; i < size * size; ++i) {
+        const uint32_t expected = i % size < size / 2 ? left : right;
+        const uint32_t steps = (pixels[i] >> 8) - (expected >> 8) + 1;
+
+        if (steps > 2 || (pixels[i] & 0xFF) != (expected & 0xFF)) {
+            fprintf(stderr, "%s: pixel (%u, %u) is %08X, not %08X\n", what, i % size,
+                    i / size, pixels[i], expected);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/*
+ * The depth buffer read as a color texture, as Brute Force's depth of field
+ * reads it: format 0x12 at the buffer's address, with the buffer still bound
+ * and guest memory holding something else. The CPU renderer answers with the
+ * word the console keeps there, depth in the top 24 bits, and leaves the
+ * stencil byte 0; it filters that word byte by byte. The size, the clears and
+ * the depths are whole physical pixels at any render scale.
+ */
+static int run_depth_as_color_test(int scaled)
+{
+    enum { SIZE = 16 };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x3B0000;
+    const uint32_t copy_va = XBOX_CONTIG_BASE + 0x3B1000;
+    const uint32_t depth_va = xbox_ContiguousAlloc(SIZE * SIZE * 4, 4096);
+    const uint32_t stale = 0x5A6B7C8Du;
+    uint32_t *pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
+    uint32_t *memory = (uint32_t *)((uintptr_t)depth_va + xbox_GetMemoryOffset());
+    Nv2aRenderState scene = default_state(), pass = default_state();
+    Nv2aRenderState flat = default_state();
+    Nv2aSurface surface, copy, reused;
+    Nv2aTexture texture;
+    Nv2aVertex quad[6];
+    Nv2aBatch batch;
+    Nv2aXVertex corners[6];
+    Nv2aXBatch extended;
+    static float constants[192][4];
+    static const uint32_t order[6] = { 0, 1, 2, 3, 4, 5 };
+    float inputs[6 * 8];
+    Nv2aXVsBatch vsh;
+    uint64_t made, before;
+    unsigned i, x, y, path;
+
+    CHECK(depth_va, "allocate a depth buffer");
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIZE;
+    surface.pitch = SIZE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    copy = reused = surface;
+    copy.color_va = copy_va;
+    copy.width = copy.height = SIZE / 2;
+    copy.pitch = SIZE * 2;
+    reused.color_va = depth_va;
+    memset(&texture, 0, sizeof texture);
+    texture.offset = depth_va;
+    texture.width = texture.height = SIZE;
+    texture.pitch = SIZE * 4;
+    texture.color = 0x12;
+    texture.addr_u = texture.addr_v = 3;
+    texture.levels = 1;
+    texture.filter = (1u << 16) | (1u << 24);
+    for (i = 0; i < SIZE * SIZE; ++i)
+        memory[i] = stale;
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    set_clear_rect(0, 0, 0x1000, 0x1000);
+    nv2a_pb_exec_method(0, 0x0208, 0x128);
+    nv2a_pb_exec_method(0, 0x020C, (SIZE * 4) << 16 | SIZE * 4);
+    scene.zeta_va = pass.zeta_va = depth_va;
+    scene.depth_test_enable = 1;
+    scene.depth_write = pass.depth_write = 1;   /* the game leaves the mask on */
+    scene.depth_func = 0x207;
+
+    /* A wall in the left half, the copy into a smaller surface, the read. */
+    bruteforce_vulkan_test_clear(&surface, &scene, 0xF3, SCALED_BLACK, 0xC040807Bu);
+    batch.state = &scene;
+    make_quad(quad, 0, 0, SIZE / 2, SIZE, (float)0x123456, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    batch.state = &pass;
+    make_quad(quad, 0, 0, SIZE / 2, SIZE / 2, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&copy, &batch);
+    bruteforce_vulkan_test_depth_color_stats(&before);
+    batch.texture = &texture;
+    make_quad(quad, 0, 0, SIZE, SIZE, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    CHECK(bruteforce_vulkan_test_readback(color_va) &&
+          halves_are(pixels, SIZE, 0x12345600u, 0xC0408000u, "depth as color"),
+          "a color texture at the depth buffer reads the drawn depth");
+
+    /* Again, transformed by the CPU: nothing was drawn, so nothing is converted. */
+    memset(corners, 0, sizeof corners);
+    for (i = 0; i < 6; ++i) {
+        corners[i].x = quad[i].x;
+        corners[i].y = quad[i].y;
+        corners[i].rhw = 1.0f;
+        corners[i].d0[0] = corners[i].d0[1] = corners[i].d0[2] = corners[i].d0[3] = 1.0f;
+        corners[i].tc[0][0] = quad[i].x;
+        corners[i].tc[0][1] = quad[i].y;
+        corners[i].tc[0][3] = 1.0f;
+    }
+    memset(&extended, 0, sizeof extended);
+    extended.vertices = corners;
+    extended.count = 6;
+    extended.state = &pass;
+    extended.tex[0] = texture;
+    extended.tex_valid[0] = 1;
+    bruteforce_vulkan_test_clear(&surface, &pass, 0xF0, SCALED_BLACK, 0);
+    bruteforce_vulkan_test_xdraw(&surface, &extended);
+    CHECK(bruteforce_vulkan_test_readback(color_va) &&
+          halves_are(pixels, SIZE, 0x12345600u, 0xC0408000u, "extended draw"),
+          "an extended draw reads the drawn depth");
+    bruteforce_vulkan_test_depth_color_stats(&made);
+    CHECK(made - before == 1, "unchanged depth is converted once");
+
+    /* Depth written by each kind of draw is seen by the next read. */
+    memset(&vsh, 0, sizeof vsh);
+    vsh.xb.state = &scene;
+    vsh.program = position_and_color;
+    vsh.ninstr = 2;
+    vsh.consts = constants;
+    vsh.inputs = inputs;
+    vsh.input_mask = (1u << 0) | (1u << 3);
+    vsh.ninputs = 2;
+    vsh.nverts = vsh.nindices = 6;
+    vsh.indices = order;
+    vsh.aa[0] = vsh.aa[1] = 1.0f;
+    for (path = 0; path < 3; ++path) {
+        static const uint32_t written[3] = { 0x5566AA, 0x778899, 0xFFFFFF };
+
+        make_quad(quad, SIZE / 2, 0, SIZE, SIZE, (float)written[path], 0xFFFFFFFFu);
+        for (i = 0; i < 6; ++i) {
+            corners[i].x = inputs[i * 8] = quad[i].x;
+            corners[i].y = inputs[i * 8 + 1] = quad[i].y;
+            corners[i].z = inputs[i * 8 + 2] = quad[i].z;
+            inputs[i * 8 + 3] = 1.0f;
+            inputs[i * 8 + 4] = inputs[i * 8 + 5] = 1.0f;
+            inputs[i * 8 + 6] = inputs[i * 8 + 7] = 1.0f;
+        }
+        batch.state = extended.state = &scene;
+        batch.texture = NULL;
+        extended.tex_valid[0] = 0;
+        if (path == 0)
+            bruteforce_vulkan_test_draw(&surface, &batch);
+        else if (path == 1)
+            bruteforce_vulkan_test_xdraw(&surface, &extended);
+        else
+            CHECK(bruteforce_vulkan_test_draw_vsh(&surface, &vsh),
+                  "write depth from a vertex program");
+        batch.state = &pass;
+        batch.texture = &texture;
+        make_quad(quad, 0, 0, SIZE, SIZE, 0, 0xFFFFFFFFu);
+        bruteforce_vulkan_test_draw(&surface, &batch);
+        CHECK(bruteforce_vulkan_test_readback(color_va) &&
+              halves_are(pixels, SIZE, 0x12345600u, written[path] << 8, "new depth"),
+              "a new depth is read, however it was drawn");
+    }
+
+    /* X8R8G8B8 forces the alpha. */
+    texture.color = 0x1E;
+    make_quad(quad, 0, 0, SIZE, SIZE, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    CHECK(bruteforce_vulkan_test_readback(color_va) &&
+          halves_are(pixels, SIZE, 0xFF345600u, 0xFFFFFF00u, "X8R8G8B8"),
+          "format 0x1E reads the depth with full alpha");
+    texture.color = 0x12;
+
+    /* The upper left quarter, by a texture smaller than the buffer. */
+    bruteforce_vulkan_test_clear(&surface, &scene, 0x03, 0, 0xABCDEF00u);
+    batch.state = &scene;
+    batch.texture = NULL;
+    make_quad(quad, 0, 0, SIZE / 4, SIZE, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    batch.state = &pass;
+    batch.texture = &texture;
+    texture.width = texture.height = SIZE / 2;
+    make_quad(quad, 0, 0, SIZE / 2, SIZE / 2, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    CHECK(bruteforce_vulkan_test_readback(color_va), "read back a partial depth texture");
+    for (y = 0; y < SIZE / 2; ++y)
+        for (x = 0; x < SIZE / 2; ++x)
+            CHECK(pixels[y * SIZE + x] == (x < SIZE / 4 ? 0u : 0xABCDEF00u),
+                  "a smaller texture reads the corner of the depth buffer");
+    texture.width = texture.height = SIZE;
+
+    /* Between two texels each byte is averaged by itself, not the depth. */
+    if (!scaled) {
+        bruteforce_vulkan_test_clear(&surface, &scene, 0x03, 0, 0x13FE0000u);
+        batch.state = &scene;
+        batch.texture = NULL;
+        make_quad(quad, 0, 0, SIZE / 2, SIZE, (float)0x12FE00, 0xFFFFFFFFu);
+        bruteforce_vulkan_test_draw(&surface, &batch);
+        batch.state = &pass;
+        batch.texture = &texture;
+        texture.filter = (2u << 16) | (2u << 24);
+        make_quad(quad, 0, 0, SIZE, SIZE, 0, 0xFFFFFFFFu);
+        for (i = 0; i < 6; ++i)
+            quad[i].u -= 0.5f;
+        bruteforce_vulkan_test_draw(&surface, &batch);
+        CHECK(bruteforce_vulkan_test_readback(color_va), "read back filtered depth");
+        /* Halfway between the depths themselves would be 0x137E00. */
+        CHECK(pixels[SIZE / 2 - 1] == 0x12FE0000u && pixels[SIZE / 2 + 1] == 0x13FE0000u &&
+              (pixels[SIZE / 2] == 0x12FE0000u || pixels[SIZE / 2] == 0x13FE0000u),
+              "depth read as color is filtered by byte");
+        texture.filter = (1u << 16) | (1u << 24);
+        make_quad(quad, 0, 0, SIZE, SIZE, 0, 0xFFFFFFFFu);
+    }
+
+    /* Another pitch makes other words, so guest memory is read as before. */
+    texture.pitch = SIZE * 2;
+    texture.width = texture.height = SIZE / 2;
+    bruteforce_vulkan_test_clear(&surface, &scene, 0x03, 0, 0xABCDEF00u);
+    make_quad(quad, 0, 0, SIZE, SIZE, 0, 0xFFFFFFFFu);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    CHECK(bruteforce_vulkan_test_readback(color_va) &&
+          halves_are(pixels, SIZE, stale, stale, "another pitch"),
+          "a texture with another pitch reads guest memory");
+    texture.pitch = SIZE * 4;
+    texture.width = texture.height = SIZE;
+
+    /* The same memory as a color surface, and as depth again: the last drawn. */
+    bruteforce_vulkan_test_clear(&reused, &flat, 0xF0, 0xFF102030u, 0);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    CHECK(bruteforce_vulkan_test_readback(color_va) &&
+          halves_are(pixels, SIZE, 0xFF102030u, 0xFF102030u, "a newer color surface"),
+          "a color surface drawn after the depth is read instead");
+    bruteforce_vulkan_test_clear(&surface, &scene, 0x03, 0, 0x01020300u);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    CHECK(bruteforce_vulkan_test_readback(color_va) &&
+          halves_are(pixels, SIZE, 0x01020300u, 0x01020300u, "a newer depth"),
+          "depth drawn after the color surface is read again");
+
+    /* Z16 has no such words: what guest memory holds, the color of that clear. */
+    nv2a_pb_exec_method(0, 0x0208, 0x118);
+    bruteforce_vulkan_test_clear(&surface, &scene, 0x01, 0, 0x4000u);
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    CHECK(bruteforce_vulkan_test_readback(color_va) &&
+          halves_are(pixels, SIZE, 0xFF102030u, 0xFF102030u, "Z16"),
+          "a 16-bit depth buffer has no 32-bit words to read");
+    nv2a_pb_exec_method(0, 0x0208, 0x128);
+    bruteforce_vulkan_test_clear(&surface, &scene, 0x03, 0, 0x01020300u);
+
+    CHECK(xbox_ContiguousFree(depth_va), "free the depth buffer");
+    CHECK(xbox_ContiguousAlloc(SIZE * SIZE * 4, 4096) == depth_va,
+          "its address is given out again");
+    /* Neither the depth nor the color surface is in this memory any more. */
+    for (i = 0; i < SIZE * SIZE; ++i)
+        memory[i] = stale;
+    batch.state = &flat;
+    bruteforce_vulkan_test_draw(&surface, &batch);
+    CHECK(bruteforce_vulkan_test_readback(color_va) &&
+          halves_are(pixels, SIZE, stale, stale, "reused memory"),
+          "memory given out again is read as it is");
+
+    CHECK(xbox_ContiguousFree(depth_va), "free the reused depth buffer");
+    nv2a_pb_exec_method(0, 0x0208, 0);
+    nv2a_pb_exec_method(0, 0x020C, 0);
+    return 1;
+}
+
 /*
  * Polygon offset on a wall that slopes 1000 depth steps per pixel in x and 300
  * in y (10 and 3 in Z16). Either the mark drawn on it is moved nearer, or the
@@ -1734,11 +2011,6 @@ static int run_polygon_offset_test(void)
     };
     static const float corners[4][2] = { { 0, 0 }, { SIZE, 0 }, { SIZE, SIZE }, { 0, SIZE } };
     static const uint32_t order[6] = { 0, 1, 2, 0, 2, 3 };
-    static const uint32_t program[2][4] = {
-        { 0, (1u << 21) | 0x1Bu, 2u << 26, (0xFu << 12) | (1u << 11) },
-        { 0, (1u << 21) | 0x1Bu | (3u << 9), 2u << 26,
-          (0xFu << 12) | (1u << 11) | (3u << 3) | 1u },
-    };
     const uint32_t color_va = XBOX_CONTIG_BASE + 0x3A0000;
     const uint32_t depth_va = XBOX_CONTIG_BASE + 0x3A1000;
     uint32_t *pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
@@ -1764,7 +2036,7 @@ static int run_polygon_offset_test(void)
     batch.state = &state;
     memset(&vsh, 0, sizeof vsh);
     vsh.xb.state = &state;
-    vsh.program = program;
+    vsh.program = position_and_color;
     vsh.ninstr = 2;
     vsh.consts = constants;
     vsh.inputs = inputs;
@@ -2363,6 +2635,7 @@ static int run_scaled_tests(const char *xbe_path)
     CHECK(run_scaled_render_test(), "run scaled Vulkan rendering fixture");
     CHECK(run_polygon_offset_test(), "offset scaled polygons");
     CHECK(run_depth_only_clear_test(), "clear depth alone");
+    CHECK(run_depth_as_color_test(1), "read scaled depth as color");
     CHECK(run_layout_change_test(1), "run scaled surface layout changes");
     CHECK(run_presentation_test(),
           "run Vulkan presentation fixture with physical sources");
@@ -4436,6 +4709,7 @@ static int run_tests(const char *xbe_path)
     CHECK(run_layout_change_test(0), "run surface layout changes");
     CHECK(run_polygon_offset_test(), "offset polygons");
     CHECK(run_depth_only_clear_test(), "clear depth alone");
+    CHECK(run_depth_as_color_test(0), "read depth as color");
     CHECK(!bruteforce_vulkan_test_texture_aniso(),
           "RECOMP_GPU_ANISO=0 leaves anisotropy off");
     CHECK(run_aniso_probe_test(0), "run the isotropic mip probe");

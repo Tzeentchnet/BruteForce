@@ -214,6 +214,7 @@ output, a two-stage register combiner, the default
 texture-zero-times-diffuse combiner, cube-face selection, the explicit
 non-aliased packed-depth fallback, exact texture reuse and source/palette
 rewrites, depth/RGB565 readback, compatible full/self/subregion color aliases,
+the drawn depth read as a color texture (`run_depth_as_color_test`, 1x and 2x),
 clean CPU-written tracked-surface preservation, upload before a later partial
 clear, reported GPU-wins handling for a dirty guest/GPU conflict, and the
 submission wait retained by a guest-coherent full clear,
@@ -749,6 +750,11 @@ paths. A surface that draws its own shadow map with the offset must be lit, and 
 show in 24-bit and 16-bit depth, at 480p and at twice that. The amount is checked to within 8 depth
 steps. `-k without_a_color_surface` draws a shadow map as the game does, with colour address 0: whatever has moved away
 since the last clear must not leave its shadow behind.
+
+The focus-blur tests (`-k focus_blur`) run the zoom's sequence with default options, while guest memory under the depth
+buffer holds something else. Each of the twelve frames reads the depth buffer as a color texture in another situation.
+The `base` variant sets no transform matrix: once one has been set, the renderers' base draw is no longer used. The expected
+values list where the CPU renderer differs.
 
 The depth-ownership fixture (`test_packed_depth_guest_writes_and_ownership`)
 runs once per depth-probe mode: `pass`, the default, where a pass of the

@@ -4066,6 +4066,26 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     comment.
     *Status:* local framework patch. Not filed. The user confirmed the picture in the game on 2026-12-31.
 
+76. **Check more than the address when a texture reads a depth buffer.**
+    *Problem:* since merged [#374](https://github.com/sp00nznet/xboxrecomp/pull/374) the CPU rasterizer answers a linear
+    32-bit texture from its own depth buffer if the address matches (`zbuf_word` in `nv2a_pb_exec.c`). It checks neither
+    the pitch nor what was drawn there last. So the texture still shows the old depth after a color
+    picture was drawn at that address, or after the memory was freed and given out again. A 24-bit buffer that is cleared again as
+    `Z16` is still read as 24-bit.
+    *Evidence:* synthetic only, found while giving this project's back ends the same rule. The `cpu-focus-blur` case
+    pins what the CPU rasterizer does now ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)). No title is
+    known to depend on it.
+    *Change:* none. A serial number for each depth buffer and color surface, the allocation's identity and a
+    comparison of the pitch are enough in this project's Direct3D 11 and Vulkan back ends.
+    *Tests:* `test_focus_blur_reads_the_drawn_depth_by_default` lists the expected values of both.
+    *Overlap:* checked 2026-12-31 in the titles of the newest 500 pull requests and 300 issues. Only #374 and merged
+    [#373](https://github.com/sp00nznet/xboxrecomp/pull/373) (shadow comparison) touch it.
+    [#380](https://github.com/sp00nznet/xboxrecomp/issues/380) asks how often a back end must write surfaces back, which
+    decides what guest memory holds here.
+    *Before filing:* find a title that shows it, search upstream again, and request explicit user approval before any issue, pull request
+    or comment.
+    *Status:* recorded gap. Not filed.
+
 ### Open upstream work to select or coordinate with
 
 These existing PRs may help Brute Force directly or own an interface touched

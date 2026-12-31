@@ -77,8 +77,8 @@ North American executable.
   fourth session had none while playing
   ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)).
   **Vulkan is still marked experimental.** What is left before that
-  can go is a check of the zoomed picture, which looked a little blurry
-  ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)),
+  can go is another look at the zoomed picture (a little blurry in the fourth session; a likely cause is now fixed,
+  [FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)),
   a start from each launcher's window, a comparison of matched frames
   with Direct3D 11 and the CPU renderer, and a speed comparison, where Vulkan must come
   within 10% of Direct3D 11 (user decision, 2026-12-31). Direct3D 11 remains the default.
@@ -331,8 +331,9 @@ North American executable.
 - Reported and still open, with no known cause: a black screen that Synchronous
   visibility avoids (#8), and a character standing
   waist-deep in a hillside (#10).
-- Heavy depth-of-field blur (#9) has a likely cause: the Direct3D 11 and Vulkan renderers give the
-  effect old memory instead of depth. Not fixed yet.
+- Heavy depth-of-field blur (#9) has a likely cause, which is fixed: the Direct3D 11 and Vulkan renderers gave the
+  effect old memory instead of depth. The fix passes its tests, but nobody has looked at it in the game yet
+  ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
 - Two faults with **Depth/stencil aliases** on, which is off by default, are fixed. The upper-left quarter of the zoomed
   picture was blurred ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)); the user
   confirmed that fix in the game. The soldier in the tutorial's opening was dark, because his shadow map was never cleared

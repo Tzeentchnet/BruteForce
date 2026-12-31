@@ -1651,6 +1651,59 @@ def test_no_depth_is_written_while_the_depth_test_is_off(mode, tmp_path):
 
 
 @pytest.mark.parametrize("mode", [
+    "cpu-focus-blur",
+    "gpu-focus-blur-warp",
+    "gpu-focus-blur-vsh-warp",
+    "gpu-focus-blur-base-warp",
+    "gpu-focus-blur-scale2-warp",
+    pytest.param("gpu-focus-blur-hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+    pytest.param("gpu-focus-blur-scale2-hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+def test_focus_blur_reads_the_drawn_depth_by_default(mode, tmp_path):
+    # The zoom's depth of field reads the depth buffer as a color texture. No
+    # option is on: guest memory holds something else, which must not be read.
+    frames, result = render_frames(mode, tmp_path / "blur.raw", 12,
+                                   {"RECOMP_HEAP_RECLAIM": "1"})
+    assert "focus-blur frames 12" in result.stdout
+    cpu = mode.startswith("cpu")
+    stale, newer = 0x5A6B7C8D, 0xFF102030
+
+    def argb(word):
+        return (word >> 16) & 255, (word >> 8) & 255, word & 255, word >> 24
+
+    for y in range(2, SIZE - 2):
+        for x in range(2, SIZE - 2):
+            left = x < SIZE // 2
+            # The CPU renderer keeps no stencil; Direct3D 11 reads the real one.
+            stencil = 0 if cpu else 0x7B
+            depth = (0x5566AA00 if left else 0xC0408000) | stencil
+            expected = [
+                (0x12345600 if left else 0xC0408000) | stencil,
+                (0xFF345600 if left else 0xFF408000) | stencil,
+                depth,
+                (0x12FE0000 if left else 0x13FE0000) | stencil,
+                0x5566AA00 | stencil,
+                # The CPU renderer answers with the depth it once drew there.
+                depth if cpu else newer,
+                depth if cpu else stale,
+                # It also ignores the texture's pitch.
+                0x5566AA00 if cpu else stale,
+                # And it keeps the 24-bit format the address had first.
+                0x00400000 if cpu else stale,
+                0x00000100 | stencil,
+                (0x5566AA00 if left else 0x00000100) if cpu else newer,
+                (0x5566AA00 if left else 0x00000100) if cpu else newer,
+            ]
+            for frame, word in enumerate(expected):
+                actual = rgba_at(frames[frame], x, y)
+                assert max(abs(a - b) for a, b in zip(actual, argb(word))) <= 1, (
+                    mode, frame, x, y, actual, argb(word)
+                )
+
+
+@pytest.mark.parametrize("mode", [
     "cpu-stencil-color",
     "gpu-stencil-color-warp",
     "gpu-stencil-color-vsh-warp",

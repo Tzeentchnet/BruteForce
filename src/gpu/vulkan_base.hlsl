@@ -1021,3 +1021,16 @@ float4 resolve_box_ps(ResolveInput input) : SV_Target
                 sampler0, origin + (float2(x, y) + 0.5) * step, 0);
     return color / (nx * ny);
 }
+
+/*
+ * The word that a 24-bit depth buffer holds in guest memory, read as
+ * A8R8G8B8: the depth in the top 24 bits. The stencil byte (blue) is 0, as in
+ * the CPU renderer. geometry.x is 1 for X8R8G8B8, whose alpha reads 1.
+ */
+float4 depth_color_ps(ResolveInput input) : SV_Target
+{
+    float value = texture0.Load(int3(input.position.xy, 0)).r;
+    uint depth = (uint)round(saturate(value) * 16777215.0);
+    uint4 bytes = uint4(depth >> 8, depth, 0, depth >> 16) & 0xFF;
+    return float4(bytes.rgb / 255.0, max(bytes.a / 255.0, constants.geometry.x));
+}

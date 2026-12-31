@@ -10,6 +10,50 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 The zoom's blur now goes by the real distance
+
+**The game blurs the zoomed picture by distance. Direct3D 11 and Vulkan gave that effect old memory instead of the
+depth they had drawn. Both now give it the depth, with the default settings and at every resolution. Tested, not yet
+seen in the game.** This follows from the
+[blurred quarter](#2026-12-31-the-blurred-quarter-of-the-zoomed-picture), which has the steps of the effect. The tests
+are synthetic.
+
+*What the game needs from it.* The blur reads the depth buffer as a color texture (format `0x12`). Its shader, taken
+from the shader cache of a zoomed session, uses only the alpha of that texture: the top 8 of the 24 depth bits. It does
+not use the stencil byte.
+
+*Cause.* The depth on the graphics card is never written to guest memory. The CPU renderer answers such a texture from its own
+depth buffer. Vulkan had no such case, and Direct3D 11 had it only behind the experimental Depth/stencil aliases, at 480p. By
+default both read what guest memory happened to hold, without a message.
+
+*Fix.* If a `0x12` or `0x1E` texture starts at the depth buffer that was drawn last at that address, the renderer makes a color copy of
+the depth, and makes it again only after depth has been drawn or cleared. The log names each such texture once. In these cases
+the renderers differ from each other, and the game is not known to depend on any of them:
+
+| Case | Direct3D 11 and Vulkan | CPU renderer |
+| --- | --- | --- |
+| Color was drawn at the same address later | that color picture | the older depth |
+| The memory was freed and given out again | guest memory | the older depth |
+| The texture has another pitch, or the depth is 16-bit | guest memory, with a message | the depth it has, whatever the layout |
+| Stencil byte | Direct3D 11: the real one; Vulkan: 0 | 0 |
+| Depth value | Vulkan can be one step of 16,777,215 off | exact |
+
+| Test | Before | After |
+| --- | --- | --- |
+| The zoom's sequence with default options in `test_d3d11.py`: CPU, WARP (three ways and 2x), RTX 5070 (1x and 2x) | CPU passes, Direct3D 11 reads old memory | 7 of 7 pass |
+| The same in the Vulkan fixture: RTX 5070 and Radeon, 1x and 2x | fails on both, reads old memory | passes on both, no validation errors |
+
+Each of 13 deliberate faults in the Direct3D 11 code and 12 in Vulkan's makes these tests fail: for example a
+copy that is not renewed, or one of the three ways to draw that does not report its depth.
+
+*Not covered:*
+
+- The game itself. Whether this settles player report #9 is therefore open.
+- The "and Brutus" shot of Rescue Brutus, which
+  [reads the depth in the same way](#other-findings-from-the-review).
+- The cost: one more full-screen pass for each zoomed frame, not measured.
+- With only **Depth texture aliases** on, Direct3D 11 still rejects this texture and leaves the blur out, as before.
+
 ## 2026-12-31 The dark soldier: his shadow map was never cleared
 
 **With the shadow map in use, the soldier in the opening cutscene of the tutorial was dark from head to foot. The
@@ -140,7 +184,7 @@ For step 1 the game turns `ZENABLE` off and never touches `ZWRITEENABLE`, which 
 The framework's CPU renderer and our Direct3D 11 renderer took the mask alone and wrote the copy's own
 depth into the first 320x240 pixels of the buffer: one quarter of the screen. Step 2 then read it.
 
-| Renderer | Wrote depth with the test off | What the blur reads by default |
+| Renderer | Wrote depth with the test off | What the blur read by default |
 | --- | --- | --- |
 | CPU | yes, now fixed | the depth it drew |
 | Direct3D 11 | yes, now fixed | old memory; the real depth with the option on |
@@ -157,8 +201,8 @@ original game would also show the quarter.
 | Framework fixture `nv2a_depth_test_off`, CPU | 6 checks fail; 3,072 of 4,096 pixels keep their depth | passes |
 | The zoom's sequence in `test_d3d11.py`: CPU, WARP (two ways), RTX 5070 | 4 of 4 fail | 4 of 4 pass |
 
-*Still open.* With the option off, which is the default, Direct3D 11 and Vulkan still blur by old memory
-([NEXTSTEPS](NEXTSTEPS.md), F-V3 step 6).
+*Since then:* with the option off, which is the default, Direct3D 11 and Vulkan no longer blur by old memory
+([above](#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
 
 ## 2026-12-31 The sound comes back after Windows loses the audio device
 
@@ -227,8 +271,9 @@ wrong parts of the picture.** The blur itself is the game's:
 - *Hypothesis:* the amount of blur then comes from old memory instead of the distance, so
   parts that should be sharp are blurred. This would also explain player report #9 ("tends to
   randomly blur stuff that shouldn't be blurred").
-- *Test:* zoom at the same spot in the tutorial with Direct3D 11, the option on and that second fault fixed, and
-  with Vulkan. If the first picture has a sharp part that Vulkan's lacks, the hypothesis holds.
+- *Since then:* tests confirm that both renderers read old memory, and
+  [that is fixed](#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance). How much it changes the picture is for
+  the next zoom in the game to show.
 
 **The game's sound does not come back after Windows loses the audio device.** The user heard it stop,
 and suspected another program's test that stops and starts an audio device at the same time. Windows' own
@@ -1826,7 +1871,7 @@ These are the other project's results, not reproduced here.
 | --- | --- | --- |
 | Widescreen | The camera's projection object holds horizontal half-extent `+0x24` (1.0), vertical `+0x28` (0.75) and aspect `+0x2C` (4:3, forced at `0x6BA87` and `0x172CC1`). `0x6AB30` builds the projection from the viewport and `+0x24`; `0x6AD00` builds the left/right culling planes from `+0x24`, `0x6AD90` the top/bottom ones from `+0x28`. The gameplay camera rewrites `+0x28 = +0x24 × 0.75` every frame, so a widened object must be undone per object or the view grows each frame. Their wide mode is off by default because the view pulled back after each sprint; world-cell culling was not examined; the HUD is narrowed by a screen-space (`w = 1`) heuristic. | Input for [NEXTSTEPS E](NEXTSTEPS.md#e-true-hor-widescreen-camera-diagnostic-implemented-mode-pending) step 2; our trace saw only caller `0x0006BE90`. |
 | Heap size and mission E01 | The big-block heap is sized from `MmQueryStatistics` through `GlobalMemoryStatus` (`0x2F2937`), used by `0x68020`: free memory minus the small pools minus 1.5 MB. With a fixed 12,000 available pages, E01's `objects-e01.ipn` (0x395A84 bytes) did not fit; the load was skipped without an error and later crashed at `0x2B97D3`, `0x2D5DCB` or `0x2C8B4A`. About 13,623 pages (a 35 MB heap) worked. | Boot sizing measured here: patch 0007 reports 13,444 pages, 179 below their working value ([below](#2026-12-15-big-block-heap-size-at-boot)). E01 has not been loaded. Upstream `main` reports about 8,192 pages. |
-| Cutscene depth of field | In Rescue Brutus, the "and Brutus" shot reads the depth buffer as colour format `0x12` and blends three blur levels by it. That format sees the Z24S8 word as A = depth high, R = mid, G = low, B = stencil; the glow pass's `0x41` reads A = stencil. A wrong read darkens the shot. | Static check here (2026-12-15): the CPU path returns the host D24S8 word for a `0x12` or `0x1E` texture at the depth buffer (`zbuf_word` in the toolkit's `nv2a_pb_exec.c`), in the channel order they describe. D3D11 has no `0x12` alias and never writes GPU depth back to guest memory. With its aliases off (the default) it reads stale guest bytes. With either alias on, a `0x12` texture over GPU depth was rejected. The packed alias now covers `0x12`/`0x1E` ([synthetic](#2026-12-15-depth-read-as-linear-colour-synthetic)). The cutscene has not been run; it is probably in mission 1 (`m01_a` holds `m01_brutus_idle.gscr`), past the tutorial. |
+| Cutscene depth of field | In Rescue Brutus, the "and Brutus" shot reads the depth buffer as colour format `0x12` and blends three blur levels by it. That format sees the Z24S8 word as A = depth high, R = mid, G = low, B = stencil; the glow pass's `0x41` reads A = stencil. A wrong read darkens the shot. | Static check here (2026-12-15): the CPU path returns the host D24S8 word for a `0x12` or `0x1E` texture at the depth buffer (`zbuf_word` in the toolkit's `nv2a_pb_exec.c`), in the channel order they describe. D3D11 has no `0x12` alias and never writes GPU depth back to guest memory. With its aliases off (the default) it reads stale guest bytes. With either alias on, a `0x12` texture over GPU depth was rejected. The packed alias now covers `0x12`/`0x1E` ([synthetic](#2026-12-15-depth-read-as-linear-colour-synthetic)). Since 2026-12-31 D3D11 and Vulkan read the drawn depth with the aliases off as well ([synthetic](#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)). The cutscene has not been run; it is probably in mission 1 (`m01_a` holds `m01_brutus_idle.gscr`), past the tutorial. |
 | Aim assist | Lock-on links its target through `0xC4E70` / `0xC4EC0` (weak reference at character `+0x634` / `+0x638`); while set, stick turning is ignored at `0x11E5F4`. Stick friction (×0.75 while `+0x7DC > 0`) and magnetism toward the target under the reticle (`+0x5E4`) are applied at `0x13389D`. | Patch 0058's direct mouse look does not touch these. |
 | Game clock | XAPI `QueryPerformanceCounter` (`0x2F2986`) is a bare `rdtsc`, `QueryPerformanceFrequency` (`0x2F2997`) returns 733,333,333, and Bink has its own `rdtsc` timer at `0x377780`. Unscaled, game time ran about 5× fast. | Not checked here; our movies have not been reported fast. |
 | Long play | About an hour into `m04_c`, an AI line-of-sight ray met a collision-tree piece whose first word had been overwritten; the crash was at `0x2CCC1D`. The writer was not found and may be their loader. | Watch item for long runs. |

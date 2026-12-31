@@ -27,6 +27,7 @@ SHADERS = (
     ("bruteforce_vk_resolve_vs", "resolve_vs", "vs_6_0"),
     ("bruteforce_vk_resolve_bilinear_ps", "resolve_bilinear_ps", "ps_6_0"),
     ("bruteforce_vk_resolve_box_ps", "resolve_box_ps", "ps_6_0"),
+    ("bruteforce_vk_depth_color_ps", "depth_color_ps", "ps_6_0"),
 )
 
 # The presenter's filters include AMD's unmodified FSR 1 headers, whose vector

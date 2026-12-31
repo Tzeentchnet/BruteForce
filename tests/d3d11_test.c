@@ -1634,6 +1634,116 @@ static int scene_depth_test_off(const char *out_path, int program)
     return 1;
 }
 
+/* The zoom again, with the renderer's default options: guest memory under the
+ * depth buffer holds something else, and the pass reads what was drawn. The
+ * frames are the word as format 0x12 and as 0x1E, the word after more depth was
+ * drawn, a filtered read, a texture smaller than the buffer, the same address
+ * as a newer colour surface and as memory given out again, a texture of another
+ * pitch, a 16-bit depth buffer, and depth from a quad sent vertex by vertex
+ * after an earlier read. In the last two the newer colour surface is drawn
+ * instead of cleared, by a batch and by such a quad. Without a transform matrix
+ * every draw takes the base path. */
+static int scene_focus_blur(const char *out_path, int program, int base)
+{
+    static const Pos full[4] = {{0, 0, 0, 1}, {64, 0, 0, 1},
+                                 {64, 64, 0, 1}, {0, 64, 0, 1}};
+    static const uint32_t white[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    static const uint32_t blue[4] = {0xFF102030u, 0xFF102030u, 0xFF102030u, 0xFF102030u};
+    static const float uv[4][2] = {{0, 0}, {64, 0}, {64, 64}, {0, 64}};
+    static const float shifted[4][2] = {{-0.5f, 0}, {63.5f, 0}, {63.5f, 64}, {-0.5f, 64}};
+    const uint32_t bytes = B_SIZE * B_SIZE * 4, stale = 0x5A6B7C8Du;
+    uint32_t b = xbox_ContiguousAlloc(bytes, 4096);
+    uint32_t copy = xbox_ContiguousAlloc(B_SIZE * B_SIZE, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    uint32_t z = xbox_ContiguousAlloc(bytes, 4096);
+    FILE *f = fopen(out_path, "wb");
+    unsigned frame, i, size;
+
+    REQUIRE(b && copy && z && vb && f, "initialize focus-blur fixture");
+    for (i = 0; i < B_SIZE * B_SIZE; ++i)
+        ((uint32_t *)guest(z))[i] = stale;
+    if (!base)
+        identity_matrix();
+    if (program)
+        load_program();
+    method(0x035C, 1);                               /* DEPTH_MASK on throughout */
+    method(0x0354, 0x207);
+    for (frame = 0; frame < 12; ++frame) {
+        const uint32_t near_ = frame < 2 ? 0x123456 : frame == 3 ? 0x12FE00 : 0x5566AA;
+        const uint32_t far_ = frame == 3 ? 0x13FE00 : 0xC04080;
+        Pos wall[4] = {{0, 0, 0, 1}, {32, 0, 0, 1}, {32, 64, 0, 1}, {0, 64, 0, 1}};
+        Pos part[4] = {{0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}, {0, 0, 0, 1}};
+
+        for (i = 0; i < 4; ++i)
+            wall[i].z = (float)near_;
+        surface(b, B_SIZE, z);
+        combiners(0);
+        if (frame == 0 || frame == 3 || frame == 4 || frame == 7 || frame == 9)
+            clear(0xF3, 0xFF000000u, far_ << 8 | 0x7Bu);
+        method(0x030C, 1);
+        draw(8, wall, white, uv, 4, vb);
+        /* The copies of half and quarter size, with the depth test off. */
+        method(0x030C, 0);
+        for (size = B_SIZE / 2; size >= B_SIZE / 4; size /= 2) {
+            for (i = 0; i < 4; ++i) {
+                part[i].x = full[i].x * size / B_SIZE;
+                part[i].y = full[i].y * size / B_SIZE;
+            }
+            method(0x0200, size << 16);
+            method(0x0204, size << 16);
+            method(0x020C, (size * 4) | (B_SIZE * 4) << 16);
+            method(0x0210, copy - XBOX_CONTIG_BASE);
+            draw(8, part, white, uv, 4, vb);
+        }
+        if (frame == 5) {
+            surface(z, B_SIZE, 0);
+            clear(0xF0, 0xFF102030u, 0);
+        } else if (frame == 6) {
+            flip();
+            REQUIRE(xbox_ContiguousFree(z) && xbox_ContiguousAlloc(bytes, 4096) == z,
+                    "give the depth buffer's memory out again");
+            for (i = 0; i < B_SIZE * B_SIZE; ++i)
+                ((uint32_t *)guest(z))[i] = stale;
+        } else if (frame == 8) {
+            surface(b, B_SIZE, z);
+            method(0x0208, 0x118);
+            clear(3, 0, 0x4000);
+        } else if (frame == 9) {
+            combiners(1);
+            surface(b, B_SIZE, z);
+            texture_linear_stage(0, z, B_SIZE, B_SIZE, B_SIZE * 4, 0x12);
+            draw(8, full, white, uv, 4, vb);
+            method(0x1B0C, 0);
+            combiners(0);
+            method(0x030C, 1);
+            screen_quad(0xFFFFFFFFu);
+            method(0x030C, 0);
+        } else if (frame >= 10) {
+            surface(z, B_SIZE, 0);
+            /* The base path multiplies by stage 0 whatever the combiners say. */
+            *(uint32_t *)guest(vb + 0xC00) = 0xFFFFFFFFu;
+            texture_linear_stage(0, vb + 0xC00, 1, 1, 64, 0x12);
+            if (frame == 10)
+                draw(8, full, blue, uv, 4, vb);
+            else
+                screen_quad(0xFF302010u);            /* red in the low byte */
+        }
+        surface(b, B_SIZE, frame == 6 || frame == 8 ? 0 : z);
+        combiners(1);
+        size = frame == 4 || frame == 7 ? B_SIZE / 2 : B_SIZE;
+        texture_linear_stage(0, z, size, size, B_SIZE * (frame == 7 ? 2 : 4),
+                             frame == 1 ? 0x1E : 0x12);
+        if (frame == 3)
+            method(0x1B14, 2u << 24 | 2u << 16);
+        draw(8, full, white, frame == 3 ? shifted : uv, 4, vb);
+        REQUIRE(save_frame(f, b), "save focus-blur frame");
+        method(0x1B0C, 0);
+    }
+    REQUIRE(fclose(f) == 0, "close focus-blur frames");
+    puts("focus-blur frames 12");
+    return 1;
+}
+
 /* A plane that rises by dx and dy depth steps per pixel from z0. */
 static void sloped_plane(Pos p[4], float z0, float dx, float dy)
 {
@@ -5641,6 +5751,9 @@ int main(int argc, char **argv)
         strstr(argv[2], "unsupported-cache") ? !scene_unsupported_cache(argv[3]) :
         strstr(argv[2], "failed-upload-cache") ? !scene_failed_upload_cache(argv[3]) :
         strstr(argv[2], "cache-rewrite") ? !scene_cache_rewrite(argv[3]) :
+        strstr(argv[2], "focus-blur") ?
+        !scene_focus_blur(argv[3], strstr(argv[2], "vsh") != NULL,
+                          strstr(argv[2], "base") != NULL) :
         strstr(argv[2], "depth-only-map") ?
         !scene_depth_only_map(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "depth-offset-map") ?

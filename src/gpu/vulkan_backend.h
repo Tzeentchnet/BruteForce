@@ -36,6 +36,7 @@ int bruteforce_vulkan_test_depth_size(uint32_t zeta_va, uint32_t *width,
 int bruteforce_vulkan_test_texture_aliases_surface(const Nv2aTexture *texture);
 void bruteforce_vulkan_test_texture_cache_stats(uint64_t *hits, uint64_t *uploads,
                                                 uint64_t *rewrites);
+void bruteforce_vulkan_test_depth_color_stats(uint64_t *conversions);
 void bruteforce_vulkan_test_submission_stats(uint64_t *draws,
                                              uint64_t *submissions,
                                              uint64_t *max_batch_operations);

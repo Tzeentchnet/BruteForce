@@ -103,8 +103,11 @@ same frame, enlarged.
 - **Not a frame-rate result.** The movement part ran at 50.8 flips/s against
   39.3 before, but other programs used 51% of the GPU in it, against 75%
   before. These are single runs.
-- **Still open.** Nobody has reviewed the picture on screen, and Vulkan has not
-  been run in the game with the fix.
+- **On the title screen on Vulkan (observed).** In the second Radeon launch
+  ([below](#the-radeon-again-showing-the-picture-takes-most-of-its-time)), all
+  38,700 presents counted on the title screen were scaled frames, 28,644 of
+  them repeats. Vulkan gameplay has not been run with the fix.
+- **Still open.** Nobody has reviewed the picture on screen.
 
 **The Radeon run (one launch, no result for U1).** Executable `557e44fc…`,
 generation `20261230-033017-f6343b67`, Vulkan on the integrated AMD Radeon
@@ -282,8 +285,34 @@ other programs used 4% of the GPU. Results are local, in
 - **Limits.** One run, one scene and one fast GPU. A GPU with much less pixel
   throughput could behave differently, and the integrated Radeon was limited by
   the GPU in the menus in its
-  [only run](#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run).
+  [first run](#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run).
   Heavier scenes, Vulkan and slower GPUs are not measured.
+
+### The Radeon again: showing the picture takes most of its time
+
+**One launch, no table: the game never left its opening loop.** The same
+executable on Vulkan and the integrated Radeon, fullscreen on the 3440x1440,
+143 Hz display that is connected to the RTX 5070. The menus ran at the
+Performance size with a person meant to steer them. For 15 minutes the
+game alternated between its movies and the 145-draw title screen, as it does
+without input, and the benchmark stopped at its limit. The log does not record
+button presses, so it cannot show whether any were made or reached the game.
+Local results: `analysis\bench\20261230-scale-steps-radeon`.
+
+- **Before the game draws anything, this GPU is 84-88% busy (observed).** The
+  window shows the current picture at every refresh, new or not. That took
+  about 6 ms of GPU time per refresh, and a refresh lasts 7 ms. The earlier
+  Radeon launch reads the same.
+- **The title screen (observed).** 40 ms of GPU time and 43 ms between flips,
+  with 145 draws at 960x720. Each flip was shown about four times.
+- **So a fullscreen comparison here would mostly measure the display path.** At
+  6 ms each, four refreshes are up to 24 of those 40 ms. That is an upper
+  estimate: a repeated scaled frame skips the upload and the filter, and its
+  own cost was not measured. The time also includes handing a 3440x1440 picture
+  to the other GPU, which a handheld driving its own screen does not do.
+- **What follows.** Compare sizes on this GPU in a small window instead.
+  Skipping a refresh that would show the same picture again might save a slow
+  GPU more than a lower render size does; that is untested.
 
 ## 2026-12-30 Upscaling mip bias on and off, retail captures
 

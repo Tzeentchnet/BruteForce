@@ -676,16 +676,21 @@ changes slightly. Every new option is off by default.
      2160, and a 30 ms flip interval at each, because the CPU is the limit
      ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
      This PC's integrated Radeon is a slower one, through Vulkan
-     (`RECOMP_VULKAN_DEVICE`). Its first launch, at the Performance size,
-     was limited by the GPU in the menus and never reached the tutorial
-     ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)).
-     The timed menu script needs a slower or state-driven version there, or
-     a person at the menus (`--readiness manual`). The tester's ROG Ally is
+     (`RECOMP_VULKAN_DEVICE`). Neither of its two launches reached the
+     tutorial: the timed menu script fell out of step in the first, and no
+     input took effect in the second. Showing the picture fullscreen also takes
+     most of that GPU's time
+     ([FINDINGS](FINDINGS.md#the-radeon-again-showing-the-picture-takes-most-of-its-time)).
+     Before another launch there: make the menu script follow the screens
+     instead of the clock, and use a small window. The tester's ROG Ally is
      another slower GPU. Each launch needs approval.
+   - Consider not drawing a refresh that would show the same picture again, on
+     both renderers. On a slow GPU that may save more than a lower render size.
+     Measure the cost of a repeated refresh first.
    - Have the user review the picture with the repeated-refresh fix
      ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17). The D3D11
-     counters confirm the fix in play; Vulkan has not been run in the game with
-     it. Review U3 only with the fix in place, because the defect hid part of
+     counters confirm the fix in play, and Vulkan's on the title screen only.
+     Review U3 only with the fix in place, because the defect hid part of
      its effect. Then measure again: timings made before the fix include an
      extra upload and filter pass per repeated refresh.
 

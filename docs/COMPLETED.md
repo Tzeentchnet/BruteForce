@@ -734,7 +734,7 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     presents, all in the tutorial after the first input. An earlier one
     stalled while the tutorial loaded, as two runs from before the fix did
     ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
-    Vulkan has not been run in the game with it.
+    On Vulkan the fix has been seen working on the title screen, not in play.
 
 ## C. Game audio
 

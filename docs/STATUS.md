@@ -125,8 +125,8 @@ North American executable.
   test at 30 frames per second on a 143 Hz screen, the scaled picture is now on
   screen for all refreshes instead of 21% of them. In the tutorial at the 4K
   preset it was on screen for all of the 6,000 refreshes checked. The Vulkan
-  fix is only tested synthetically, and how visible the defect was has not
-  been reviewed
+  fix is tested synthetically and on the title screen, and how visible the
+  defect was has not been reviewed
   ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)). With
   Windows display scaling above 100%, the game used not to be DPI-aware: its
   picture was sized to the scaled-down desktop, and Windows stretched it to

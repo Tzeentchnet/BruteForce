@@ -10,11 +10,65 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 A fourth Vulkan session: the filters, a blurry zoom, and sound that stops
+
+Commit `9dca463`, generation `20261230-230818-9602b677`, RTX 5070, 3440x1440
+fullscreen, Quality (1280x960 enlarged to 1920x1440), 220 seconds, quit through the menu. The
+user reviewed it:
+
+- **Smooth (Catmull-Rom) looks very good, and the user prefers it to FSR 1.** It is the default.
+- **Sharper textures made no obvious difference at this resolution.** It was switched on
+  twice; the log shows a bias of -0.586 each time.
+- The zoomed picture looked a little blurry, and the sound stopped. Both are below.
+
+**Zooming uses the game's depth-of-field blur, and both GPU renderers may apply it to the
+wrong parts of the picture.** The blur itself is the game's:
+
+- *Observed* in the draw census of the second session, 4,375 zoomed frames against
+  17,347 others: while zoomed, the game draws an extra full 320x240 and 160x120 picture and one of
+  80x60, then covers the whole 640x480 picture twice more (614,000 extra pixels, 2.0
+  screens).
+- *Static, retail executable:* `0x000E5730` takes the depth buffer's texture header and changes
+  its format to `0x12`, so that depth is read as color. It is the only place in the executable
+  that does. That matches the description of the
+  [cutscene depth of field](#other-findings-from-the-review), which blends three blurred
+  copies by depth.
+- *Static, our renderers:* the CPU renderer answers such a texture with the depth it drew.
+  Vulkan has no case for it and reads guest memory, where its depth is never written,
+  without a message. Direct3D 11 does the same unless **Depth/stencil aliases** is on, which
+  works only at 480p.
+- *Hypothesis, not tested:* the amount of blur then comes from old memory instead of the distance, so
+  parts that should be sharp are blurred. This would also explain player report #9 ("tends to
+  randomly blur stuff that shouldn't be blurred"). No trace has shown yet that the zoom
+  effect binds that texture.
+- *Test:* zoom at the same spot in the tutorial with the CPU renderer and with Vulkan. If the
+  CPU picture has a sharp part that Vulkan's lacks, the hypothesis holds.
+
+**The game's sound does not come back after Windows loses the audio device.** The user heard it stop,
+and suspected another program's test that stops and starts an audio device at the same time. Windows' own
+sound came back.
+
+| Session | Sound handed over until | Windows' audio log at that time | After that |
+| --- | --- | --- | --- |
+| Third | 118.6 s, about 11:28:23 | device state changed at 11:28:23.334 and .378 | silent for the rest |
+| Fourth | 40.6 s, about 11:39:45 | device state changed at 11:39:45.068 | silent for the rest |
+
+- By the game's own clock the two stops are 681.686 seconds apart, and Windows' device changes
+  681.690 seconds (11:28:23.378 to 11:39:45.068).
+- The log says once `audio device stopped consuming (4096 samples queued for 200 ms)`. From
+  then on the sound is dropped, and the game goes on without it. The third session has the same
+  line, although the user noticed no sound problem in it.
+- *Cause, from the source:* the framework's XAudio2 output opens the device once. It registers
+  no callback for a lost device and never opens it again. Unplugging headphones or a restart of
+  Windows' audio service should have the same effect; neither has been tried.
+- That the other program caused both changes is the user's explanation; the Windows log does not
+  name a program. The framework gap is [UPSTREAM](UPSTREAM.md) item 72.
+
 ## 2026-12-31 Single 640x480 frames while playing on Vulkan
 
 **Now and then one refresh showed the 640x480 copy of a frame instead of the frame
-at its rendered size. The cause is found and fixed; the fix has not run in the game
-yet.** Found in the presenter's counters of two launches on the RTX 5070, not by eye:
+at its rendered size. The cause is found and fixed, and a session with the fix had none
+while playing.** Found in the presenter's counters of two launches on the RTX 5070, not by eye:
 the user saw nothing wrong in either.
 
 | Launch | Rendered at | Frames shown at full size | Single 640x480 frames while playing | Sources dropped in the same intervals |
@@ -35,6 +89,11 @@ the user saw nothing wrong in either.
 - *Synthetic evidence:* the repeated-presents test in the Vulkan fixture recreates the
   order. Without the fix it shows the CPU copy and fails; with it, it passes on the RTX 5070
   and the integrated Radeon with core and synchronization validation.
+- *In the game, with the fix* (commit `9dca463`, otherwise as the third launch but with
+  Smooth upscaling at the start): 220 seconds, 30,900 presents, quit through the menu, no errors.
+  A newer picture stood in for a reused one 39 times, and there was no single 640x480
+  frame while playing. All 1,180 CPU frames came in the first 1,500 presents, during the movies and
+  menus.
 - *Older observation explained.* The share of CPU frames that rose once movement started
   ([the first native-scale runs](#vulkan-scaled-and-native-mode-retail-runs-2026-11-23))
   is gone: in the second launch the count stood still for 23,400 presents in a row. Those runs
@@ -50,8 +109,9 @@ filtering, sound on, no recorder. It drew 1280x960 and enlarged that to 1920x144
   1895x905. While dragging, the render size followed in 18 steps from 643x482 to 804x603, each
   resampling five color buffers and clearing two depth buffers.
 - No surface changed its layout, and there were no stops.
-- The user reviewed it: FSR 1 looked fine, and there were no problems with the sound or with
-  resizing. Sharper textures was off, and Upscaling and Resolution stayed as they were, so
+- The user reviewed it: FSR 1 looked fine, and they noticed no problems with the sound or with
+  resizing. The log shows that the sound stopped after 119 seconds all the same
+  ([above](#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)). Sharper textures was off, and Upscaling and Resolution stayed as they were, so
   nothing was compared.
 - Windows' display scaling was 150% (144 dpi). The window opened at 960x720 real pixels and the
   Vulkan swap chain had the same size, so Vulkan follows real pixels, as D3D11 does.

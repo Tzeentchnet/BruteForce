@@ -3962,6 +3962,30 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     *Status:* local framework patch; synthetic validation passes, and one D3D11
     run of the game used the overlay with a keyboard and mouse. Not filed.
 
+72. **Open the audio output again after the device is lost.**
+    *Problem:* the Windows XAudio2 backend (`src/apu/apu_xaudio2.c`) opens the default
+    device once in `xa2_init`. It passes no `IXAudio2EngineCallback`, so it never learns of
+    `OnCriticalError`, after which XAudio2 needs a new engine. The queue then stays full.
+    `pace_watch_stall` in `apu_core.c` notices, logs it once and drops every later
+    period. Nothing opens the device again.
+    *Evidence:* two Brute Force sessions on 2026-12-31 went silent within a second of an audio
+    device change in Windows' log, and stayed silent until the game was closed
+    ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
+    The missing callback and the missing retry are from the source; the error code was not logged.
+    *Change:* none yet. Register the callback, and let the frame thread close and open the
+    output again after a critical error or a long stall, with a pause between tries. The host
+    clock already paces the APU meanwhile. Log the loss and the return. As a plain bug
+    fix it needs no switch.
+    *Tests:* none yet. A fixture needs a way to inject the lost device and a failing reopen, as
+    merged #31 does for failures at startup.
+    *Overlap:* checked 2026-12-31 in the titles of the newest 500 pull requests and issues. None
+    covers a device lost while running. Merged
+    [#31](https://github.com/sp00nznet/xboxrecomp/pull/31) handles startup failures and
+    rejected buffers. Whether the SDL2 backend for other systems recovers was not checked.
+    *Before filing:* write and test the change, check the SDL2 backend, and request explicit user
+    approval before any issue, pull request or comment.
+    *Status:* recorded only. No local patch.
+
 ### Open upstream work to select or coordinate with
 
 These existing PRs may help Brute Force directly or own an interface touched

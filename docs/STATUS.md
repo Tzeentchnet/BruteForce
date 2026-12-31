@@ -60,8 +60,8 @@ North American executable.
   presentation now draws FSR 1, Catmull-Rom and box scaling by the same
   rules as D3D11, matching it within 2/255 in synthetic tests on NVIDIA and
   AMD. Two older presentation synchronization defects were fixed in that
-  work; one left black blocks on the AMD iGPU. The user has reviewed box and FSR 1 in
-  play, on the RTX 5070 only, but not Catmull-Rom. Both launchers now offer Vulkan as an experimental
+  work; one left black blocks on the AMD iGPU. The user has reviewed all three in
+  play, on the RTX 5070 only, and prefers Catmull-Rom (Smooth), the default. Both launchers now offer Vulkan as an experimental
   renderer with native presentation, disable the options it does not use
   with the reason shown, and report a failed Vulkan start with its stage
   and reason (exit code 122 from `--play`). This is covered by launcher
@@ -73,12 +73,13 @@ North American executable.
   the user saw no visual issues ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
   A third session enlarged a 1280x960 picture with FSR 1 and resized the window, also without
   errors, and the user found the picture, the sound and the resizing fine. The logs showed
-  that now and then a single frame appeared in 640x480. That is fixed and tested, but the
-  fix has not run in the game yet
+  that now and then a single frame appeared in 640x480. That is fixed, and a
+  fourth session had none while playing
   ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)).
   **Vulkan is still marked experimental.** What is left before that
-  can go is a look at the default Smooth filter on an enlarged picture, a start from each
-  launcher's window, a comparison of matched frames
+  can go is a check of the zoomed picture, which looked a little blurry
+  ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)),
+  a start from each launcher's window, a comparison of matched frames
   with Direct3D 11 and the CPU renderer, and a speed comparison, where Vulkan must come
   within 10% of Direct3D 11 (user decision, 2026-12-31). Direct3D 11 remains the default.
 - A Vulkan-first default with D3D12 startup fallback remains the gated design
@@ -125,8 +126,8 @@ North American executable.
   never below 480 lines, on both hardware renderers, which keeps FSR 1 within
   AMD's 2x range. **Sharper textures** (`RECOMP_GPU_UPSCALE_MIP_BIAS`), an
   option in both menus since 2026-12-31, picks sharper
-  texture levels while the picture is enlarged; it is off until its effect
-  in motion has been reviewed. Both have passed synthetic tests on NVIDIA
+  texture levels while the picture is enlarged; it is off by default, and at Quality the
+  user saw no obvious difference. Both have passed synthetic tests on NVIDIA
   and, with Vulkan, AMD. One Direct3D 11 run of the game used Performance
   and captured that option on and off: textures are visibly sharper with it,
   and shimmer has not been judged
@@ -328,8 +329,13 @@ North American executable.
   tutorial prompt (#11) looks the same and may be the same fault
   ([FINDINGS](FINDINGS.md#2026-12-30-a-lockup-in-play-the-pushbuffer-walk-could-lose-a-wake-up)).
 - Reported and still open, with no known cause: a black screen that Synchronous
-  visibility avoids (#8), heavy depth-of-field blur (#9), and a character standing
+  visibility avoids (#8), and a character standing
   waist-deep in a hillside (#10).
+- Heavy depth-of-field blur (#9) has a likely cause: the Direct3D 11 and Vulkan renderers give the
+  effect old memory instead of depth. Not tested yet.
+- **The sound stays off if Windows loses the audio device while the game runs**, until the game is
+  restarted. Seen in two sessions; not fixed yet
+  ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
 - The pinned framework is now xboxrecomp v0.19.0 (rebased 2026-12-11). Its
   clean patch replay, framework tests, synthetic fixtures and regeneration
   pass. Discovery matches the v0.18 generation exactly. Bounded one-core,

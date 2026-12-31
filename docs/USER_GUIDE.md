@@ -672,8 +672,7 @@ outside 0 to 2 stops Vulkan startup, where Direct3D 11's presenter logs it
 and uses 0.2. With `RECOMP_VULKAN_PRESENT=0`, frames reach the window
 through the framework's presenter, where `RECOMP_PRESENT_FILTER` applies
 and `RECOMP_GPU_UPSCALE` does not. This is synthetic-tested on NVIDIA and
-AMD. In play, FSR 1 and the reduction of a larger picture have been reviewed on an
-RTX 5070; Catmull-Rom has not.
+AMD. In play, all three have been reviewed on an RTX 5070.
 
 The current Vulkan milestone supports base clears/draws, CPU-transformed
 extended batches, and gathered-input GPU execution of eligible NV2A vertex

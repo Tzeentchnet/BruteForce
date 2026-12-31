@@ -756,10 +756,8 @@ changes slightly. Every new option is off by default.
    shimmer is not settled ([FINDINGS](FINDINGS.md#2026-12-30-upscaling-mip-bias-on-and-off-retail-captures)).
    Since 2026-12-31 it is the option **Sharper textures** in both menus, off by
    default. It changes at once, so it can be compared in play.
-   *Remaining gate:* the user reviews the moving picture that way, and
-   `analysis\upscale-bias-capture-20261230\compare.html`, then decides whether it
-   becomes the default, and at `auto` or a weaker value, since AMD asks for a
-   negative bias without giving one. FSR 3.1 and FSR 4 ask for a further -1.
+   *Reviewed 2026-12-31:* at Quality on a 1440p screen the user saw no obvious difference, so it
+   stays off by default. A look at Performance, where the bias is stronger, is optional. FSR 3.1 and FSR 4 ask for a further -1.
 4. **U4: Draw the HUD at output size.** Mark the end of the world scene in
    stream order with the title markers E5 also needs
    ([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates) item 40),
@@ -880,6 +878,12 @@ long-session acceptance remain open. The user's gameplay listening pass found
 the fixed Simple path improved but not fully correct; the remaining symptom
 was not characterized before the user deferred further audio work.
 
+**Sound does not return after the audio device is lost (found 2026-12-31).** Reopen the output
+when XAudio2 reports a lost device or the device stops taking sound, retry until one is
+there, and log both ([UPSTREAM](UPSTREAM.md) item 72,
+[FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
+Not started.
+
 **Remaining validation**
 
 1. **Deferred:** resume with a focused listening report for the fixed Simple
@@ -946,8 +950,9 @@ From the 2026-12-26 review of the open issues:
   `DMA_GET` late and can lose the same wake-up. Fix it before using it again.
 - **Black screen with asynchronous visibility (#8).** Synchronous fixed it
   for the player. Next: ask for a log and the GPU model.
-- **Depth-of-field blur (#9).** Compare with a console capture before
-  changing it; the player asks for a way to turn it off.
+- **Depth-of-field blur (#9).** Likely cause found 2026-12-31: the GPU renderers read old
+  memory instead of depth. Zooming in the tutorial shows the same effect, so it can be
+  tested there (F-V3 step 6). The player also asks for a way to turn it off.
 - **Character waist-deep in a hillside (#10).** Needs the level and place, to
   tell a port defect from the original game's behaviour.
 
@@ -1429,8 +1434,8 @@ for live backend switching is outside this workstream.
    - *Attributed 2026-12-31:* the movement-phase rise in WSI CPU presentations with no
      exact native source. It is gone since repeated refreshes keep their picture, and the
      single frames that were left had lost their picture to a later one, which is fixed
-     ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)). A session in the
-     game is to confirm it.
+     and confirmed in the game
+     ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)).
    - *Confirmed 2026-12-31:* native mode follows physical pixels on scaled displays.
      At 150% the window and Vulkan's swap chain both had 960x720 pixels
      ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)).
@@ -1517,8 +1522,8 @@ Steps, in order:
    validated run on NVIDIA and AMD followed with implicit layers redirected
    past the stale loader entry. See
    [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice).
-2. **F-V2: Make native presentation the Vulkan default.** *Code done 2026-12-31,
-   one review left:* `RECOMP_VULKAN_PRESENT` is on unless set to `0`, and the
+2. **F-V2: Make native presentation the Vulkan default.** *Done 2026-12-31:*
+   `RECOMP_VULKAN_PRESENT` is on unless set to `0`, and the
    cross-vendor fixtures pass with validation
    ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 5).
    The run reviewed by the operator was started on 2026-12-31 and ended early.
@@ -1531,8 +1536,9 @@ Steps, in order:
    window resized by dragging, at 150% display scaling; the user found the picture, the sound and
    the resizing fine. It also led to the fix of single 640x480 frames
    ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 7).
-   *Left:* the user's look at Smooth (Catmull-Rom), the default, on an enlarged picture. The
-   next session can show it, and confirm that fix. Mandatory readback, PFB, semaphore and flip
+   A fourth session confirmed that fix, and the user prefers Smooth (Catmull-Rom), the
+   default, to FSR 1. That meets the gate, over four sessions instead of one. It also raised the
+   blurry zoom (F-V3 step 6). Mandatory readback, PFB, semaphore and flip
    ordering are unchanged. *Gate:* cross-vendor WSI fixtures pass with
    validation; one audio-on retail run, reviewed by the operator, covers
    movies, menus, Basic Controls, fullscreen and a resize on a 150% display.
@@ -1544,7 +1550,7 @@ Steps, in order:
       plus two fixed presenter synchronization defects. See
       [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice).
       The user reviewed box (4.5x, larger than the window) and FSR 1 (Quality) in
-      the game on 2026-12-31 and found both fine. Catmull-Rom is still open (F-V2).
+      the game on 2026-12-31 and found both fine, and prefers Catmull-Rom to FSR 1.
    2. *Done 2026-12-14 (synthetic).* Anisotropic filtering behind
       `RECOMP_GPU_ANISO`, with `samplerAnisotropy` required at startup
       only when the option is active. See
@@ -1560,7 +1566,14 @@ Steps, in order:
       disable the option for Vulkan.
    5. Depth-texture and packed-stencil aliases stay unsupported on Vulkan
       while they are experimental on D3D11. The launchers disable them for
-      Vulkan, and explicit variables fail closed.
+      Vulkan, and explicit variables fail closed. Step 6 may need one exception.
+   6. **Depth read as color for depth of field (new, 2026-12-31).** The zoom looked a
+      little blurry. The game blurs it on purpose, but Vulkan probably feeds the blur old
+      memory instead of depth, and so does D3D11 by default
+      ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
+      First compare the zoomed picture with the CPU renderer. If that confirms it, let
+      Vulkan sample its tracked depth for format `0x12` at any resolution, as the CPU
+      renderer does, then do the same for D3D11. That may settle #9.
 4. **F-V4: Launcher integration (exposed as experimental first; code and
    tests done 2026-12-14, manual launches open).** Both launchers offer
    **Vulkan (experimental)**, labelled so until F-V7. Each setting now lists

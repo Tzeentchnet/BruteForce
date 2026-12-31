@@ -4,18 +4,20 @@ The rendering architecture is in [RENDERING.md](RENDERING.md),
 the performance plan is in [PERFPLAN.md](PERFPLAN.md), measured
 results are in [FINDINGS.md](FINDINGS.md), and framework work is
 tracked in [UPSTREAM.md](UPSTREAM.md). The current framework pin is xboxrecomp
-v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 55 local patches
+v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 56 local patches
 and two selected upstream pull requests: open PR #405 (keyboard rebinding)
 and open PR #406 (mouse-layer fixes, aim-only mode and smoothing, three
 commits). Its reconstructed tree is
-`72fca06403b68db74f1fe2976728fa10b49b71c6`: the rebase's tree
+`483fedfc61221c770368126eb9f362ddc4ebfc0c`: the rebase's tree
 `9575e4dbf5a410d0553bb2a40f35268203062118` plus patches 0053 (CPU clear
 rectangle), 0054 (EEPROM defaults comment), 0055 (controller remapping),
 0056-0058 (mouse aim), 0059 (the presenter's FSR 1), 0060 (a
-DPI-aware framebuffer window) and 0061 (null handles in a wait-any), with
-presenter-capture fixture stubs added to 0052 and 0057. 0059-0061 change
+DPI-aware framebuffer window), 0061 (null handles in a wait-any) and 0062
+(repeated refreshes keep the shared frame), with
+presenter-capture fixture stubs added to 0052 and 0057. 0059-0062 change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0061 was
+regeneration. The tree before 0062 was
+`72fca06403b68db74f1fe2976728fa10b49b71c6`, and before 0061
 `2a98872c74c3f2754cba08d9ffd571c58b89b5c1`. The tree after each of those patches, the rebase's
 retired and reduced patches and its test counts are in
 [COMPLETED](COMPLETED.md#framework-base-generations-and-campaigns); the
@@ -672,17 +674,14 @@ changes slightly. Every new option is off by default.
      more. This PC's integrated Radeon is one, through Vulkan
      (`RECOMP_VULKAN_DEVICE`). Its first launch, at the Performance size,
      was limited by the GPU in the menus and never reached the tutorial
-     ([FINDINGS](FINDINGS.md#2026-12-30-a-scaled-frame-is-shown-for-one-refresh-only-and-a-radeon-run)).
+     ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)).
      The timed menu script needs a slower or state-driven version there.
-   - Before measuring again, fix the presenters so that a repeated refresh
-     shows the scaled picture again instead of the 640x480 copy (same
-     FINDINGS entry). It affects D3D11 and Vulkan, and adds a filter pass to
-     every repeat. The D3D11 half is a framework patch
-     ([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates),
-     patch 0024). *Gate:* a fixture presents one frame ID several times on
-     each renderer and reads the scaled picture every time; pinned frames,
-     PVIDEO and newer CPU frames still win. Then the user reviews the
-     picture. Review U3 only after this, since it hides part of the effect.
+   - Confirm the repeated-refresh fix in the game
+     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17): the user
+     reviews the picture, and the presenter's counters show almost no CPU
+     frames in play. Review U3 only after this, because the defect hid part of
+     its effect. Then measure again: timings made before the fix include an
+     extra upload and filter pass per repeated refresh.
    - Consider switching the render size during one static scene, so that one
      launch compares all sizes on the same content.
 

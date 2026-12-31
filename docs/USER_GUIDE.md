@@ -902,7 +902,7 @@ the retail `0x80000000` range also overlaps staged pushbuffer traffic, and the
 executor does not yet resolve the programmed color-DMA object base.
 
 Every 300 successful native presentations, `[GPU-Vulkan-WSI]` reports native
-frames, forced CPU frames, CPU frames with no exact source, and coalesced,
+frames (and how many of those repeat the frame on screen), forced CPU frames, CPU frames with no exact source, and coalesced,
 forced or stale source drops. The normal 300-flip `[GPU-Vulkan]` line also
 reports how many native sources were suppressed because clean guest pixels
 were pending upload. Use these bounded counters rather than continuous
@@ -1418,6 +1418,9 @@ default tracked surfaces still read back on flips. CPU-written Bink frames
 are first synchronized into the GPU surface and remain eligible for the
 scaled shared route. The option is off at 480p and is enabled
 automatically for scaled modes, including the launcher's default 4K.
+Every 3,000 screen refreshes, a `[D3D]` line counts how many showed such a
+frame, showed it again, or showed the 640x480 CPU copy. Many CPU frames during
+play mean the picture is often not shown at its scaled resolution.
 
 `RECOMP_GPU_SKIP_CLEAN_READBACK=1` is a separate, default-off environment
 experiment, not a launcher setting. For an unscaled, native-size 32-bit

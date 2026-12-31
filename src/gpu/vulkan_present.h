@@ -75,6 +75,9 @@ BruteforceVulkanPresentFilter bruteforce_vulkan_present_test_choose_filter(
 void bruteforce_vulkan_present_test_force_scaled(int force);
 void bruteforce_vulkan_present_test_filter_frames(
     uint64_t frames[BRUTEFORCE_VULKAN_PRESENT_FILTER_COUNT]);
+/* Presents that showed the frame on screen again, and filter passes run. */
+void bruteforce_vulkan_present_test_repeats(uint64_t *repeated_frames,
+                                            uint64_t *filter_passes);
 void bruteforce_vulkan_present_test_fail(const char *stage);
 int bruteforce_vulkan_present_test_output(
     const uint32_t **pixels, uint32_t *width, uint32_t *height);

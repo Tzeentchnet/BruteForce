@@ -904,6 +904,14 @@ stays linear. Injected failures of either FSR shader, the constant buffer or
 the intermediate leave the presenter on linear, still presenting. It does
 not judge picture quality, retail content or GPU time.
 
+It also includes patch 0062's `repeated_present_test`. On hardware, it presents
+one frame ID several times, as the window does on every refresh, and reads the
+back buffer each time: the shared frame stays until a newer frame or a present
+that requires the CPU pixels, and the producer has its texture back after the
+first present. If the presenter's copy cannot be made, the shared frame is
+shown once. The Vulkan fixture has the same checks for the native presenter
+("Vulkan repeated presents"), and also counts its filter passes.
+
 Project-owned source is MIT-licensed. The linked executable includes xemu's
 GPL-2.0-or-later DSP interpreter and is distributed, if at all, under
 GPL-2.0-or-later as a combined work. Some DSP DMA and framework APU files use

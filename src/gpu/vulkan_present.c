@@ -35,7 +35,10 @@ enum VulkanPresentSourceState {
     VULKAN_PRESENT_SOURCE_FREE,
     VULKAN_PRESENT_SOURCE_WRITING,
     VULKAN_PRESENT_SOURCE_READY,
-    VULKAN_PRESENT_SOURCE_PRESENTING
+    VULKAN_PRESENT_SOURCE_PRESENTING,
+    /* On screen: kept for further refreshes of its frame, and never claimed
+     * for a new one. take_source frees it. */
+    VULKAN_PRESENT_SOURCE_SHOWN
 };
 
 typedef struct VulkanPresentFunctions {
@@ -190,6 +193,11 @@ typedef struct VulkanPresentState {
     VulkanPresentImage filter_output;
     VulkanPresentImage filter_easu;
     uint64_t filter_frames[BRUTEFORCE_VULKAN_PRESENT_FILTER_COUNT];
+    /* What filter_output holds: a source's serial, or 0 for anything else. */
+    uint64_t filtered_serial;
+    BruteforceVulkanPresentFilter filtered_filter;
+    float filtered_sharpness;
+    VkExtent2D filtered_picture;
 #ifdef BRUTEFORCE_VULKAN_TESTING
     VulkanPresentBuffer test_output;
     uint32_t test_output_width;
@@ -200,6 +208,7 @@ typedef struct VulkanPresentState {
     uint32_t logical_height;
     uint64_t source_serial;
     uint64_t native_frames;
+    uint64_t repeated_frames;
     uint64_t cpu_frames;
     uint64_t cpu_forced_frames;
     uint64_t cpu_missing_frames;
@@ -218,6 +227,7 @@ typedef struct VulkanPresentState {
     GpuUpscaleConfig upscale;
 #ifdef BRUTEFORCE_VULKAN_TESTING
     int test_force_scaled;
+    uint64_t test_filter_passes;
 #endif
 } VulkanPresentState;
 
@@ -1120,14 +1130,24 @@ void bruteforce_vulkan_present_cancel_source(
     ReleaseSRWLockExclusive(&s_source_lock);
 }
 
+/*
+ * The source to show for frame_id, or NULL for the CPU pixels. The window
+ * presents on every refresh, so the frame on screen is asked for again until
+ * the next flip. Any other frame, or one that requires the CPU pixels, frees
+ * it, so it cannot come back later.
+ */
 static BruteforceVulkanPresentSource *take_source(
-    uint64_t frame_id, int allow_source)
+    uint64_t frame_id, int allow_source, int *repeated)
 {
     BruteforceVulkanPresentSource *result = NULL;
+    BruteforceVulkanPresentSource *shown = NULL;
     unsigned i;
+    *repeated = 0;
     AcquireSRWLockExclusive(&s_source_lock);
     for (i = 0; i < VULKAN_PRESENT_SOURCE_COUNT; ++i) {
         BruteforceVulkanPresentSource *source = &s_present.sources[i];
+        if (source->state == VULKAN_PRESENT_SOURCE_SHOWN)
+            shown = source;
         if (source->state != VULKAN_PRESENT_SOURCE_READY)
             continue;
         if (!allow_source || source->frame_id < frame_id) {
@@ -1143,18 +1163,26 @@ static BruteforceVulkanPresentSource *take_source(
             result = source;
         }
     }
+    if (shown && !result && allow_source && shown->frame_id == frame_id) {
+        shown->state = VULKAN_PRESENT_SOURCE_PRESENTING;
+        result = shown;
+        *repeated = 1;
+    } else if (shown) {
+        shown->state = VULKAN_PRESENT_SOURCE_FREE;
+        shown->frame_id = 0;
+    }
     WakeAllConditionVariable(&s_source_available);
     ReleaseSRWLockExclusive(&s_source_lock);
     return result;
 }
 
+/* Done with a source for this present; its frame can be asked for again. */
 static void release_source(BruteforceVulkanPresentSource *source)
 {
     if (!source)
         return;
     AcquireSRWLockExclusive(&s_source_lock);
-    source->state = VULKAN_PRESENT_SOURCE_FREE;
-    source->frame_id = 0;
+    source->state = VULKAN_PRESENT_SOURCE_SHOWN;
     WakeAllConditionVariable(&s_source_available);
     ReleaseSRWLockExclusive(&s_source_lock);
 }
@@ -1728,6 +1756,7 @@ static int ensure_filter_image(VulkanPresentImage *image, VkFormat format,
         return 1;
     /* Every earlier use completed: each present waits for its fence. */
     destroy_image(image);
+    s_present.filtered_serial = 0;
     if (present_test_failure("filter-image"))
         return 0;
     return create_image(picture.width, picture.height, format, usage, image);
@@ -1966,12 +1995,13 @@ static int provider_present(void *context, const uint32_t *pixels,
     int recreate_after = 0;
     int swapchain_result;
     int route_native;
+    int repeated;
     (void)context;
 
     if (!s_present.initialized ||
         GetCurrentThreadId() != s_present.window_thread)
         return -1;
-    source = take_source(frame_id, allow_source);
+    source = take_source(frame_id, allow_source, &repeated);
     if (!client_extent(&client)) {
         release_source(source);
         return 0;
@@ -2066,9 +2096,23 @@ static int provider_present(void *context, const uint32_t *pixels,
     if (filter == BRUTEFORCE_VULKAN_PRESENT_FILTER_FSR1)
         gpu_scale_check_fsr1_range(source_width, source_height,
                                    picture.width, picture.height);
-    if (filter_pass(filter))
+    /* A repeated refresh finds its filtered picture already made. */
+    if (filter_pass(filter) &&
+        !(route_native && s_present.filtered_serial == source->serial &&
+          s_present.filtered_filter == filter &&
+          s_present.filtered_sharpness == sharpness &&
+          s_present.filtered_picture.width == picture.width &&
+          s_present.filtered_picture.height == picture.height)) {
         record_filter(s_present.command, source_image, filter, sharpness,
                       picture);
+        s_present.filtered_serial = route_native ? source->serial : 0;
+        s_present.filtered_filter = filter;
+        s_present.filtered_sharpness = sharpness;
+        s_present.filtered_picture = picture;
+#ifdef BRUTEFORCE_VULKAN_TESTING
+        s_present.test_filter_passes++;
+#endif
+    }
     /* The source stage is the acquire semaphore's wait stage, so the layout
      * transition is ordered after the presentation engine releases the
      * image (synchronization validation reports a hazard otherwise). */
@@ -2208,6 +2252,7 @@ static int provider_present(void *context, const uint32_t *pixels,
     s_present.filter_frames[filter]++;
     if (route_native) {
         s_present.native_frames++;
+        s_present.repeated_frames += repeated != 0;
     } else {
         s_present.cpu_frames++;
         if (allow_source)
@@ -2228,13 +2273,14 @@ static int provider_present(void *context, const uint32_t *pixels,
         stale = s_present.stale_sources;
         ReleaseSRWLockShared(&s_source_lock);
         fprintf(stderr,
-                "[GPU-Vulkan-WSI] %llu presented frames: %llu native,"
-                " %llu CPU (%llu forced, %llu no exact source),"
+                "[GPU-Vulkan-WSI] %llu presented frames: %llu native"
+                " (%llu repeated), %llu CPU (%llu forced, %llu no exact source),"
                 " %llu dropped sources (%llu coalesced, %llu forced,"
                 " %llu stale), last frame %llu\n",
                 (unsigned long long)(s_present.native_frames +
                                      s_present.cpu_frames),
                 (unsigned long long)s_present.native_frames,
+                (unsigned long long)s_present.repeated_frames,
                 (unsigned long long)s_present.cpu_frames,
                 (unsigned long long)s_present.cpu_forced_frames,
                 (unsigned long long)s_present.cpu_missing_frames,
@@ -2345,6 +2391,13 @@ void bruteforce_vulkan_present_test_filter_frames(
     uint64_t frames[BRUTEFORCE_VULKAN_PRESENT_FILTER_COUNT])
 {
     memcpy(frames, s_present.filter_frames, sizeof s_present.filter_frames);
+}
+
+void bruteforce_vulkan_present_test_repeats(uint64_t *repeated_frames,
+                                            uint64_t *filter_passes)
+{
+    *repeated_frames = s_present.repeated_frames;
+    *filter_passes = s_present.test_filter_passes;
 }
 
 void bruteforce_vulkan_present_test_fail(const char *stage)

@@ -10,16 +10,17 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
-## 2026-12-30 A scaled frame is shown for one refresh only, and a Radeon run
+## 2026-12-30 Scaled frames were shown for one refresh only, and a Radeon run
 
-**Open defect, found while reading a failed U1 run.** With an internal
-resolution above 480p, the window shows each frame at the scaled resolution
-once. Every further refresh until the next flip shows the 640x480 copy of the
-same frame, enlarged. This happens on both GPU renderers.
+**Defect found while reading a failed U1 run, and fixed the same day on both
+GPU renderers; the game has not been run with the fix.** With an internal
+resolution above 480p, the window showed each frame at the scaled resolution
+once. Every further refresh until the next flip showed the 640x480 copy of the
+same frame, enlarged.
 
 - **Cause (source inspection).** The framebuffer window presents on every
-  refresh, whether or not there is a new flip. Both presenters use the scaled
-  picture up when they show it: the Vulkan provider frees the source
+  refresh, whether or not there is a new flip. Both presenters used the scaled
+  picture up when they showed it: the Vulkan provider frees the source
   (`take_source`, `release_source` in `vulkan_present.c`) and the framework's
   D3D11 presenter clears its one pending slot (`take_shared` in
   `gpu_present.c`). The next present of the same frame ID finds none and
@@ -28,18 +29,54 @@ same frame, enlarged. This happens on both GPU renderers.
   `gpu_present.c` published a red 960x720 shared frame with a blue 640x480 CPU
   copy and presented each frame ID five times on the RTX 5070. The back buffer
   read red once, then blue four times, for three frames in a row, with the
-  linear and the FSR 1 filter. The game has not been measured on D3D11, whose
-  presenter counts neither route.
+  linear and the FSR 1 filter. The game was not measured on D3D11, whose
+  presenter counted neither route.
+- **A second cause on D3D11 (observed).** The presenter held the shared
+  texture's keyed mutex until `Present` returned, which waits for vsync. The
+  renderer does not wait for it: a flip that finds the mutex taken hands over
+  no picture, so all of its refreshes show the 640x480 copy. The renderer's own
+  counters (`shared presents` and `busy`) show that for 63% of the 4K run's
+  flips and 29% of the native run's, movies and menus included. Another
+  program was using the GPU in much of both runs.
 - **Vulkan (observed, retail).** In the run below, the menus showed every flip
   once from the scaled source and about once more from the 640x480 copy. For
   example, flips 3904-4053 took 149 scaled and 151 CPU presents. The scaled
   RTX 5070 run of 2026-11-23 counted 4,551 and 5,649, movies included.
-- **What it should mean (inference, not reviewed on screen).** At 143 Hz a flip
-  interval of 32.6 ms covers about five refreshes, of which one would show the
-  scaled picture. That would blur or shimmer the picture in every scaled mode,
-  the launchers' 4K default included, and hide much of what FSR 1 and the mip
-  bias do. Captures taken from the renderer's own resolve do not show it. Each
-  repeat also costs another upload and filter pass.
+- **What it should have meant (inference, not reviewed on screen).** At 143 Hz
+  a flip interval of 32.6 ms covers about five refreshes, of which one showed
+  the scaled picture. That would blur or shimmer the picture in every scaled
+  mode, the launchers' 4K default included, and hide much of what FSR 1 and the
+  mip bias do. Captures taken from the renderer's own resolve do not show it.
+  Each repeat also cost another upload and filter pass.
+- **The fix.** D3D11 (framework patch 0062) copies the shared frame into the
+  presenter's own texture, gives the shared one back before the wait for vsync,
+  and shows the copy while the frame ID repeats. Vulkan keeps the source on
+  screen in its slot until a newer frame, and reuses its upscaled picture
+  instead of filtering it again. A newer CPU frame, an overlay, a pinned
+  framebuffer or a capture still shows the CPU pixels, and the old picture does
+  not come back afterwards. Guest readback and flip, fence and semaphore
+  ordering are unchanged.
+- **Result on D3D11 (observed, synthetic).** A producer thread handed over
+  1920x1440 frames at a fixed interval while the presenter ran at 143 Hz on
+  the RTX 5070, for four seconds per interval, once with each version:
+
+  | Flip interval | Refreshes showing the scaled frame, before | After | Flips not handed over, before | After |
+  | --- | --- | --- | --- | --- |
+  | 33 ms | 21.0% | 100.0% | 0.0% | 0.0% |
+  | 16 ms | 43.4% | 98.9% | 0.4% | 1.2% |
+  | 10 ms | 38.7% | 97.9% | 44.0% | 1.2% |
+  | 6 ms | 44.8% | 81.5% | 53.1% | 15.6% |
+
+  At 6 ms the game flips faster than the display refreshes. One shared texture
+  cannot carry two flips in one refresh, so some are still shown from the CPU
+  copy.
+- **Tests.** The framework's `repeated_present_test` (RTX 5070) and a Vulkan
+  fixture (RTX 5070 and integrated Radeon, with validation) present one frame
+  ID several times and read the output each time. The Vulkan fixture fails
+  when the reuse is removed.
+- **To check in the game.** The D3D11 presenter now logs every 3,000 presents
+  how many showed a shared frame, a repeat of one, or a CPU frame, and the
+  Vulkan line counts repeats.
 
 **The Radeon run (one launch, no result for U1).** Executable `557e44fc…`,
 generation `20261230-033017-f6343b67`, Vulkan on the integrated AMD Radeon

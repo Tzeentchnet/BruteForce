@@ -1096,6 +1096,135 @@ static int check_presented_output(uint32_t expected)
     return 1;
 }
 
+/* The upscaled picture's centre, within one 8-bit step per channel: the AMD
+ * driver's filter weights do not add up to exactly one. */
+static int shows_color(uint32_t expected)
+{
+    const uint32_t *pixels;
+    uint32_t width, height, pixel;
+    int shift;
+    CHECK(bruteforce_vulkan_present_test_output(&pixels, &width, &height),
+          "read the repeated Vulkan output");
+    pixel = pixels[(size_t)(height / 2) * width + width / 2];
+    for (shift = 0; shift < 32; shift += 8)
+        if (abs((int)(pixel >> shift & 0xFF) - (int)(expected >> shift & 0xFF)) > 1) {
+            fprintf(stderr, "repeated output 0x%08X, expected 0x%08X\n", pixel, expected);
+            return 0;
+        }
+    return 1;
+}
+
+/*
+ * The window presents on every refresh, so one frame ID is normally shown
+ * several times. The renderer's picture stays until a newer frame, or until a
+ * present that requires the CPU pixels, and its upscale is not made again.
+ */
+static int run_repeated_present_test(void)
+{
+    enum { SIDE = 4 };
+    static const char class_name[] = "BruteForceVulkanRepeatFixture";
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x88000;
+    const uint32_t first = 0xFF336699, second = 0xFF884422, cpu_color = 0xFF10C010;
+    WNDCLASSA window_class;
+    HWND window;
+    Nv2aSurface surface;
+    Nv2aRenderState state = default_state();
+    uint32_t cpu[SIDE * SIDE];
+    uint64_t frame_id, repeated, passes;
+    BruteforceVulkanPresentSource *held[2];
+    unsigned i;
+
+    memset(&window_class, 0, sizeof window_class);
+    window_class.lpfnWndProc = vulkan_present_window_proc;
+    window_class.hInstance = GetModuleHandleA(NULL);
+    window_class.lpszClassName = class_name;
+    CHECK(RegisterClassA(&window_class) != 0, "register the repeat window");
+    window = CreateWindowExA(WS_EX_TOOLWINDOW, class_name, "Vulkan repeat fixture",
+                             WS_POPUP, 0, 0, 320, 200, NULL, NULL,
+                             window_class.hInstance, NULL);
+    CHECK(window != NULL, "create the repeat window");
+    CHECK(recomp_present_provider_initialize(window, SIDE, SIDE) == 1,
+          "initialize the presenter for the repeat fixture");
+    /* Upscaled, as a frame below the window's size is. */
+    bruteforce_vulkan_present_test_force_scaled(1);
+    for (i = 0; i < SIDE * SIDE; ++i)
+        cpu[i] = cpu_color;
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIDE;
+    surface.pitch = SIDE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+
+    frame_id = xbox_FramebufferWindowNextFrameId();
+    bruteforce_vulkan_test_clear(&surface, &state, 0xF0, first, 0);
+    CHECK(bruteforce_vulkan_test_flip_readback(color_va), "publish the first frame");
+    for (i = 0; i < 4; ++i)
+        CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id) >= 0 &&
+              shows_color(first),
+              "a repeated refresh shows the renderer's picture");
+    bruteforce_vulkan_present_test_repeats(&repeated, &passes);
+    CHECK(repeated == 3 && passes == 1, "three repeats reuse one upscale");
+
+    /* A renderer working on later frames never gets the slot on screen. */
+    held[0] = bruteforce_vulkan_present_begin_source(SIDE, SIDE, frame_id + 1);
+    held[1] = bruteforce_vulkan_present_begin_source(SIDE, SIDE, frame_id + 2);
+    CHECK(held[0] && held[1] && held[0] != held[1], "two slots are free for the renderer");
+    CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id) >= 0 &&
+          shows_color(first), "the frame on screen is not disturbed");
+    bruteforce_vulkan_present_cancel_source(held[0]);
+    bruteforce_vulkan_present_cancel_source(held[1]);
+
+    CHECK(resize_client(window, 400, 280), "resize the repeat window");
+    pump_window_messages();
+    CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id) >= 0 &&
+          shows_color(first), "a repeat after a resize keeps the picture");
+    bruteforce_vulkan_present_test_repeats(&repeated, &passes);
+    CHECK(repeated == 5 && passes == 2, "a new picture size is upscaled again");
+
+    bruteforce_vulkan_test_clear(&surface, &state, 0xF0, second, 0);
+    CHECK(bruteforce_vulkan_test_flip_readback(color_va), "publish the second frame");
+    for (i = 0; i < 2; ++i)
+        CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id) >= 0 &&
+              shows_color(second), "a newer picture replaces the one on screen");
+    bruteforce_vulkan_present_test_repeats(&repeated, &passes);
+    CHECK(repeated == 6 && passes == 3, "a new picture is upscaled once");
+
+    /* An overlay or a pinned framebuffer. */
+    CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 0, frame_id) >= 0 &&
+          shows_color(cpu_color), "a forced CPU frame wins");
+    CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id) >= 0 &&
+          shows_color(cpu_color), "the old picture does not come back");
+
+    bruteforce_vulkan_test_clear(&surface, &state, 0xF0, first, 0);
+    CHECK(bruteforce_vulkan_test_flip_readback(color_va), "publish the third frame");
+    CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id) >= 0 &&
+          shows_color(first), "show the third frame");
+    /* The next flip has no picture from the renderer. */
+    for (i = 0; i < 2; ++i)
+        CHECK(recomp_present_provider_present(cpu, SIDE, SIDE, 1, frame_id + 1) >= 0 &&
+              shows_color(cpu_color), "a newer CPU frame wins");
+    CHECK(bruteforce_vulkan_test_validation_errors() == 0,
+          "repeated presents reported no validation errors");
+    bruteforce_vulkan_present_test_force_scaled(0);
+    recomp_present_provider_shutdown();
+    CHECK(!recomp_present_provider_active(), "shut down the repeat fixture");
+    DestroyWindow(window);
+    UnregisterClassA(class_name, window_class.hInstance);
+    puts("Vulkan repeated presents: ok");
+    return 1;
+}
+
+/* The presenter starts once per backend, so this window needs its own. */
+static int run_repeated_present_fixture(void)
+{
+    BruteforceRendererStartupResult result = bruteforce_vulkan_install(NULL);
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
+    CHECK(run_repeated_present_test(), "run Vulkan repeated presentation fixture");
+    bruteforce_vulkan_shutdown();
+    return 1;
+}
+
 static int run_presentation_test(void)
 {
     static const char class_name[] = "BruteForceVulkanPresentFixture";
@@ -1189,7 +1318,8 @@ static int run_presentation_test(void)
 
     bruteforce_vulkan_test_clear(&surface, &state, 0xF0, 0xFF112233, 0);
     CHECK(bruteforce_vulkan_test_flip_readback(color_va),
-          "queue a Vulkan source for forced CPU presentation");
+          "queue a Vulkan source for forced CPU presentation"
+          " (the frame on screen keeps its slot, so an older one is dropped)");
     CHECK(resize_client(window, 480, 320),
           "resize Vulkan presentation fixture client");
     pump_window_messages();
@@ -1210,7 +1340,7 @@ static int run_presentation_test(void)
         &swapchain_generations);
     CHECK(native_frames == 1 && cpu_frames == 1 &&
           cpu_forced_frames == 1 && cpu_missing_frames == 0 &&
-          dropped_sources >= 2 && coalesced_sources == 1 &&
+          dropped_sources >= 3 && coalesced_sources == 2 &&
           forced_sources >= 1 && stale_sources == 0 &&
           last_frame_id == frame_id &&
           swapchain_generations >= 2,
@@ -1235,7 +1365,7 @@ static int run_presentation_test(void)
         &swapchain_generations);
     CHECK(native_frames == 1 && cpu_frames == 2 &&
           cpu_forced_frames == 1 && cpu_missing_frames == 1 &&
-          coalesced_sources == 1 && forced_sources >= 1 &&
+          coalesced_sources == 2 && forced_sources >= 1 &&
           stale_sources == 0 &&
           last_frame_id == frame_id,
           "keep clean CPU-written frames off the stale native source route");
@@ -1551,6 +1681,7 @@ static int run_scaled_tests(const char *xbe_path)
     CHECK(bruteforce_vulkan_test_validation_errors() == 0,
           "scaled Vulkan rendering reported no validation errors");
     bruteforce_vulkan_shutdown();
+    CHECK(run_repeated_present_fixture(), "repeat scaled Vulkan frames");
     xbox_MemoryLayoutShutdown();
     puts("Vulkan scaled clear/draw/readback/presentation: ok");
     return 1;
@@ -2526,6 +2657,7 @@ static int run_tests(const char *xbe_path)
           "Vulkan validation reported no errors");
     bruteforce_vulkan_shutdown();
     CHECK(!bruteforce_vulkan_test_installed(), "shutdown removes registration");
+    CHECK(run_repeated_present_fixture(), "repeat Vulkan frames");
     CHECK(set_launcher_option_values(0),
           "clear the launcher values for options Vulkan leaves off or ignores");
     CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "") == 0,

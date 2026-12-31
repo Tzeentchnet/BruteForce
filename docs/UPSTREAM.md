@@ -44,7 +44,8 @@ PR.
 A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
-and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are.
+and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patch
+0062 has since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -1326,19 +1327,28 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     WARP and the default NVIDIA GeForce RTX 5070 hardware adapter as
     applicable. They do not prove retail resize, depth preservation, device
     recovery or multi-driver behavior.
-    *Open defect in patches 0024 and 0028 (2026-12-30):* the window presents
-    on every refresh, but `take_shared()` clears the pending slot on first
-    use, so each further present of the same frame ID uploads the guest-sized
-    CPU copy. A synthetic probe on an RTX 5070 read the shared picture once
-    and the CPU copy for the next four presents. The fixtures above present
-    each frame once and miss it. The presenter should keep the last accepted
-    shared frame and reuse it while the frame ID is unchanged and the CPU
-    route is not required. The provider seam (0048) has the same gap: its
-    contract does not say that a frame ID can repeat, and the project's Vulkan
-    provider frees its source after one present. No upstream PR title mentions
-    it (checked 2026-12-30). Fix it, with a repeated-present fixture, before
-    filing either patch
-    ([FINDINGS](FINDINGS.md#2026-12-30-a-scaled-frame-is-shown-for-one-refresh-only-and-a-radeon-run)).
+    *Defect in patches 0024 and 0028, fixed 2026-12-30 by
+    [0062-repeat-shared-frame.patch](../patches/xboxrecomp/0062-repeat-shared-frame.patch):*
+    the window presents on every refresh, but `take_shared()` clears the
+    pending slot on first use, so each further present of the same frame ID
+    uploaded the guest-sized CPU copy. The mutex was also held until `Present`
+    returned, so a producer that does not wait lost flips. A synthetic probe on
+    an RTX 5070 read the shared picture once and the CPU copy for the next four
+    presents; the fixtures above present each frame once and missed it. The
+    presenter now copies the accepted frame, releases the mutex before
+    `Present`, and reuses the copy while the frame ID is unchanged and the CPU
+    route is not required. If the copy cannot be made, it logs that and behaves
+    as before. It counts what each present showed and logs that every 3,000
+    presents. No environment switch: it is a plain bug fix. The provider header
+    (0048) now states that a frame ID repeats and that a provider must keep its
+    source for the repeats; the project's Vulkan provider does.
+    `tests/presenter_capture/repeated_present_test.c` covers repeats, an early
+    next frame, a newer CPU frame, a required CPU frame, a size change, capture
+    and a failed copy, on hardware D3D11 in a hidden window; it does not cover
+    vsync pacing or driver behaviour under load. No upstream PR title mentions
+    the defect (checked 2026-12-30). *Before filing:* fold 0062 into 0024, 0028
+    and 0048. *Status:* local patch
+    ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)).
     *Overlap:* #285 covers ordering the readback against snapshots;
     [#215](https://github.com/sp00nznet/xboxrecomp/pull/215) (merged) added
     the D3D11 presenter, #220 covers PVIDEO work, and #306 discusses the

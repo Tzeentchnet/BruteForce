@@ -1,0 +1,469 @@
+diff --git a/src/video/gpu_present.c b/src/video/gpu_present.c
+index 0dfb13f..e645c44 100644
+--- a/src/video/gpu_present.c
++++ b/src/video/gpu_present.c
+@@ -68,6 +68,14 @@ static ID3D11Texture2D          *s_shared_texture;
+ static ID3D11ShaderResourceView *s_shared_srv;
+ static IDXGIKeyedMutex          *s_shared_mutex;
+ static uint32_t                  s_shared_width, s_shared_height;
++/* The shared frame now on screen, in the presenter's own texture. The window
++ * presents on every refresh, so one frame ID is normally shown several times,
++ * and the copy lets the shared texture go back before the wait for vsync. */
++static ID3D11Texture2D          *s_kept_texture;
++static ID3D11ShaderResourceView *s_kept_srv;
++static uint32_t                  s_kept_width, s_kept_height;
++static uint64_t                  s_kept_id;     /* 0: nothing kept */
++static int                       s_kept_failed;
+ static int                       s_filter;      /* PRESENT_FILTER_* in use */
+ static float                     s_fsr_sharpness = PRESENT_FSR_DEFAULT_SHARPNESS;
+ static ID3D11PixelShader        *s_fsr_easu, *s_fsr_rcas;
+@@ -732,6 +740,85 @@ static ID3D11ShaderResourceView *take_shared(int allow_shared, uint64_t frame_id
+     return s_shared_srv;
+ }
+ 
++/* Gives the shared texture back to the producer. */
++static void return_shared(const char *operation)
++{
++    ID3D11ShaderResourceView *none = NULL;
++    HRESULT hr;
++
++    ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 1, &none);
++    ID3D11DeviceContext_Flush(s_ctx);
++    hr = IDXGIKeyedMutex_ReleaseSync(s_shared_mutex, 0);
++    hr = present_test_result("shared-release", hr);
++    present_check_device(hr, operation);
++    if (hr != S_OK)
++        present_fatal(hr, "shared frame release");
++}
++
++static void release_kept(void)
++{
++    if (s_kept_srv) ID3D11ShaderResourceView_Release(s_kept_srv);
++    if (s_kept_texture) ID3D11Texture2D_Release(s_kept_texture);
++    s_kept_srv = NULL;
++    s_kept_texture = NULL;
++    s_kept_width = s_kept_height = 0;
++    s_kept_id = 0;
++}
++
++/* Copies the held shared frame. Returns 0 when it cannot, which leaves the
++ * shared texture as the only GPU copy: shown once, then the CPU pixels. */
++static int keep_shared(uint64_t frame_id, uint32_t width, uint32_t height)
++{
++    D3D11_TEXTURE2D_DESC td;
++    HRESULT hr;
++
++    s_kept_id = 0;
++    if (s_kept_failed)
++        return 0;
++    if (!s_kept_texture || s_kept_width != width || s_kept_height != height) {
++        release_kept();
++        ZeroMemory(&td, sizeof td);
++        td.Width = width; td.Height = height; td.MipLevels = 1; td.ArraySize = 1;
++        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
++        td.Usage = D3D11_USAGE_DEFAULT; td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
++        hr = ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_kept_texture);
++        if (SUCCEEDED(hr))
++            hr = ID3D11Device_CreateShaderResourceView(s_dev, (ID3D11Resource *)s_kept_texture,
++                                                       NULL, &s_kept_srv);
++        hr = present_test_result("kept-frame", hr);
++        present_check_device(hr, "creating the kept frame");
++        if (FAILED(hr)) {
++            fprintf(stderr, "  [D3D] cannot keep a copy of the shared frame (0x%08lX);"
++                            " a repeated refresh shows the CPU frame\n", (unsigned long)hr);
++            release_kept();
++            s_kept_failed = 1;
++            return 0;
++        }
++        s_kept_width = width;
++        s_kept_height = height;
++    }
++    ID3D11DeviceContext_CopyResource(s_ctx, (ID3D11Resource *)s_kept_texture,
++                                     (ID3D11Resource *)s_shared_texture);
++    s_kept_id = frame_id;
++    return 1;
++}
++
++/* What each present showed. The CPU frame has the guest's resolution, so its
++ * share says how much of the time a scaled title is not seen scaled. */
++static void count_present(int shared, int repeated)
++{
++    static unsigned long long shared_frames, repeats, cpu_frames;
++    if (repeated) ++repeats;
++    else if (shared) ++shared_frames;
++    else ++cpu_frames;
++    if (shared && !repeated && shared_frames == 1)
++        fprintf(stderr, "  [D3D] shared GPU frame presented\n");
++    if ((shared_frames + repeats + cpu_frames) % 3000 == 0)
++        fprintf(stderr, "  [D3D] %llu presents: %llu shared GPU frames, %llu repeats of them,"
++                        " %llu CPU frames\n",
++                shared_frames + repeats + cpu_frames, shared_frames, repeats, cpu_frames);
++}
++
+ /* Returns 0 when nothing was shown: the window is occluded or the display
+  * is off, and Present does not wait for vsync then -- the caller must pace
+  * itself instead of spinning. The pixels are read before this returns. */
+@@ -744,7 +831,7 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
+     HRESULT present_hr, hr;
+     uint32_t cw, ch, frame_width = s_w, frame_height = s_h;
+     float sx, sy;
+-    int held;
++    int held, shared, repeated = 0;
+ 
+     if (trace) {
+         memset(trace, 0, sizeof *trace);
+@@ -787,8 +874,26 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
+         present_check_device(trace->shared_release, "releasing captured shared frame");
+         if (trace->shared_release != S_OK)
+             present_fatal(trace->shared_release, "shared frame release");
++        s_kept_id = 0;
+         return 0;
+     }
++    shared = frame != NULL;
++    if (frame) {
++        if (keep_shared(frame_id, frame_width, frame_height)) {
++            return_shared("releasing copied shared frame");
++            held = 0;
++            frame = s_kept_srv;
++        }
++    } else if (allow_shared && !trace && s_kept_id && frame_id == s_kept_id) {
++        frame = s_kept_srv;
++        frame_width = s_kept_width;
++        frame_height = s_kept_height;
++        shared = repeated = 1;
++    } else {
++        /* A newer CPU frame, an overlay or a pinned framebuffer: the kept
++         * frame must not come back afterwards. */
++        s_kept_id = 0;
++    }
+     if (!frame) {
+         ID3D11DeviceContext_UpdateSubresource(s_ctx, (ID3D11Resource *)s_frame, 0, NULL,
+                                               pixels, s_w * 4, 0);
+@@ -836,19 +941,10 @@ static int gpu_present_frame_impl(const uint32_t *pixels, int allow_shared,
+         trace->stage = GPU_PRESENT_CALLED;
+         trace->result = present_hr;
+     }
+-    if (held) {
+-        static int logged;
+-        if (present_hr == S_OK && !logged++) {
+-            fprintf(stderr, "  [D3D] shared GPU frame presented\n");
+-        }
+-        ID3D11DeviceContext_PSSetShaderResources(s_ctx, 0, 1, &none);
+-        ID3D11DeviceContext_Flush(s_ctx);
+-        hr = IDXGIKeyedMutex_ReleaseSync(s_shared_mutex, 0);
+-        hr = present_test_result("shared-release", hr);
+-        present_check_device(hr, "releasing presented shared frame");
+-        if (hr != S_OK)
+-            present_fatal(hr, "shared frame release");
+-    }
++    if (present_hr == S_OK)
++        count_present(shared, repeated);
++    if (held)
++        return_shared("releasing presented shared frame");
+     return present_hr == S_OK && s_vsync;
+ }
+ 
+@@ -874,6 +970,8 @@ void gpu_present_shutdown(void)
+     s_pending_width = s_pending_height = 0;
+     ReleaseSRWLockExclusive(&s_shared_lock);
+     release_shared_resources();
++    release_kept();
++    s_kept_failed = 0;
+     fsr_release();
+     if (s_ps)    { ID3D11PixelShader_Release(s_ps);           s_ps = NULL; }
+     if (s_vs)    { ID3D11VertexShader_Release(s_vs);          s_vs = NULL; }
+diff --git a/src/video/gpu_present.h b/src/video/gpu_present.h
+index 38c79f2..4a64843 100644
+--- a/src/video/gpu_present.h
++++ b/src/video/gpu_present.h
+@@ -34,7 +34,9 @@ int  gpu_present_frame_capture(const uint32_t *pixels, int allow_shared,
+                                uint64_t frame_id, GpuPresentTrace *trace);
+ /* One keyed-mutex texture may be submitted at a time. The producer owns key
+  * 0, copies the finished frame and releases key 1 before submitting. The
+- * presenter acquires key 1 and releases key 0 after using or discarding it. */
++ * presenter acquires key 1, copies the frame and releases key 0. It shows the
++ * copy again while the window repeats that frame ID, until a newer frame ID or
++ * a present with allow_shared 0. */
+ int  gpu_present_shared_ready(uint32_t width, uint32_t height);
+ /* Current 4:3 picture rectangle inside the framebuffer window. */
+ int  gpu_present_output_size(uint32_t *width, uint32_t *height);
+diff --git a/src/video/present_provider.h b/src/video/present_provider.h
+index 13cac96..8e03429 100644
+--- a/src/video/present_provider.h
++++ b/src/video/present_provider.h
+@@ -29,6 +29,11 @@ typedef struct RecompPresentProvider {
+  * output_size may run concurrently on a renderer thread. present returns 1
+  * when it paced the loop, 0 when it did not, and -1 on a fatal failure.
+  * allow_source == 0 requires presentation from the supplied CPU pixels.
++ *
++ * The window presents on every refresh, so present is called with the same
++ * frame_id until the next flip. A provider that shows its own source for a
++ * frame_id must keep that source for the repeats; the CPU pixels have only the
++ * guest's resolution.
+  */
+ int xbox_FramebufferWindowSetPresentProvider(
+     const RecompPresentProvider *provider);
+diff --git a/tests/presenter_capture/repeated_present_test.c b/tests/presenter_capture/repeated_present_test.c
+new file mode 100644
+index 0000000..d96a468
+--- /dev/null
++++ b/tests/presenter_capture/repeated_present_test.c
+@@ -0,0 +1,225 @@
++/*
++ * The framebuffer window presents on every refresh, so one frame ID is
++ * normally shown several times. What the back buffer holds on each present
++ * (hardware D3D11, hidden window); the CPU pixels are blue throughout.
++ *
++ *   repeated_present_test repeat   a shared frame stays until a newer frame,
++ *                                  or until a present that requires the CPU
++ *   repeated_present_test fail     the copy cannot be made: shown once, then
++ *                                  the CPU pixels, and never a stale frame
++ */
++#define COBJMACROS
++#define RECOMP_PRESENT_TESTING
++#include <windows.h>
++#include <d3d11.h>
++#include <dxgi.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "video/gpu_present.c"
++
++#define REQUIRE(c) do { if (!(c)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #c); return 1; } } while (0)
++
++#define CPU_W 16
++#define CPU_H 12
++#define RED   0xffff0000u
++#define GREEN 0xff00ff00u
++#define BLUE  0xff0000ffu
++
++typedef struct Shared {
++    ID3D11Texture2D *texture;
++    IDXGIKeyedMutex *mutex;
++    HANDLE handle;
++    uint32_t width, height;
++} Shared;
++
++static ID3D11Device *producer;
++static ID3D11DeviceContext *producer_ctx;
++static uint32_t cpu[CPU_W * CPU_H];
++
++static int make_producer(void)
++{
++    IDXGIDevice *device = NULL;
++    IDXGIAdapter *adapter = NULL;
++    HRESULT hr = ID3D11Device_QueryInterface(s_dev, &IID_IDXGIDevice, (void **)&device);
++
++    if (SUCCEEDED(hr))
++        hr = IDXGIDevice_GetAdapter(device, &adapter);
++    if (SUCCEEDED(hr))
++        hr = D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL, 0, NULL, 0,
++                               D3D11_SDK_VERSION, &producer, NULL, &producer_ctx);
++    if (adapter) IDXGIAdapter_Release(adapter);
++    if (device) IDXGIDevice_Release(device);
++    return SUCCEEDED(hr);
++}
++
++static int make_shared(uint32_t width, uint32_t height, Shared *shared)
++{
++    D3D11_TEXTURE2D_DESC td;
++    IDXGIResource *resource = NULL;
++    HRESULT hr;
++
++    memset(shared, 0, sizeof *shared);
++    memset(&td, 0, sizeof td);
++    td.Width = shared->width = width;
++    td.Height = shared->height = height;
++    td.MipLevels = td.ArraySize = 1;
++    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++    td.SampleDesc.Count = 1;
++    td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
++    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
++    hr = ID3D11Device_CreateTexture2D(producer, &td, NULL, &shared->texture);
++    if (SUCCEEDED(hr))
++        hr = ID3D11Texture2D_QueryInterface(shared->texture, &IID_IDXGIResource,
++                                            (void **)&resource);
++    if (SUCCEEDED(hr))
++        hr = IDXGIResource_GetSharedHandle(resource, &shared->handle);
++    if (SUCCEEDED(hr))
++        hr = ID3D11Texture2D_QueryInterface(shared->texture, &IID_IDXGIKeyedMutex,
++                                            (void **)&shared->mutex);
++    if (resource) IDXGIResource_Release(resource);
++    return SUCCEEDED(hr) && shared->handle;
++}
++
++static void release_shared(Shared *shared)
++{
++    if (shared->mutex) IDXGIKeyedMutex_Release(shared->mutex);
++    if (shared->texture) ID3D11Texture2D_Release(shared->texture);
++}
++
++/* Zero timeout, like a renderer that must not wait for the window. */
++static int publish(Shared *shared, uint32_t colour, uint64_t frame_id)
++{
++    ID3D11RenderTargetView *target = NULL;
++    float rgba[4];
++
++    if (IDXGIKeyedMutex_AcquireSync(shared->mutex, 0, 0) != S_OK)
++        return 0;
++    rgba[0] = (float)((colour >> 16) & 0xff) / 255.0f;
++    rgba[1] = (float)((colour >> 8) & 0xff) / 255.0f;
++    rgba[2] = (float)(colour & 0xff) / 255.0f;
++    rgba[3] = 1.0f;
++    if (FAILED(ID3D11Device_CreateRenderTargetView(producer, (ID3D11Resource *)shared->texture,
++                                                   NULL, &target)))
++        return 0;
++    ID3D11DeviceContext_ClearRenderTargetView(producer_ctx, target, rgba);
++    ID3D11RenderTargetView_Release(target);
++    ID3D11DeviceContext_Flush(producer_ctx);
++    return IDXGIKeyedMutex_ReleaseSync(shared->mutex, 1) == S_OK &&
++           gpu_present_submit_shared(shared->handle, shared->width, shared->height, frame_id);
++}
++
++static uint32_t back_buffer_centre(void)
++{
++    D3D11_TEXTURE2D_DESC td;
++    D3D11_MAPPED_SUBRESOURCE mapped;
++    uint32_t pixel;
++
++    ID3D11Texture2D_GetDesc(s_present_test_capture, &td);
++    if (FAILED(ID3D11DeviceContext_Map(s_ctx, (ID3D11Resource *)s_present_test_capture, 0,
++                                       D3D11_MAP_READ, 0, &mapped)))
++        return 0;
++    pixel = ((const uint32_t *)((const uint8_t *)mapped.pData +
++                                td.Height / 2 * mapped.RowPitch))[td.Width / 2];
++    ID3D11DeviceContext_Unmap(s_ctx, (ID3D11Resource *)s_present_test_capture, 0);
++    return pixel | 0xff000000u;
++}
++
++static uint32_t shown(int allow_shared, uint64_t frame_id)
++{
++    gpu_present_frame(cpu, allow_shared, frame_id);
++    return back_buffer_centre();
++}
++
++static int repeat_test(void)
++{
++    Shared first, second;
++    GpuPresentTrace trace;
++    int i;
++
++    REQUIRE(make_shared(32, 24, &first) && make_shared(40, 30, &second));
++    REQUIRE(publish(&first, RED, 1));
++    for (i = 0; i < 4; ++i)
++        REQUIRE(shown(1, 1) == RED);
++    /* The producer has its texture back while the frame is still shown, and
++     * its next frame, not yet flipped to, does not disturb the repeats. */
++    REQUIRE(publish(&first, GREEN, 2));
++    for (i = 0; i < 2; ++i)
++        REQUIRE(shown(1, 1) == RED);
++    for (i = 0; i < 3; ++i)
++        REQUIRE(shown(1, 2) == GREEN);
++    /* A flip without a shared frame shows its CPU pixels. */
++    for (i = 0; i < 2; ++i)
++        REQUIRE(shown(1, 3) == BLUE);
++    /* An overlay or a pinned framebuffer needs the CPU pixels, and the frame
++     * does not come back when that ends. */
++    REQUIRE(publish(&first, RED, 4));
++    REQUIRE(shown(1, 4) == RED && shown(0, 4) == BLUE && shown(1, 4) == BLUE);
++    /* The shared frame can change size. */
++    REQUIRE(publish(&first, RED, 5));
++    REQUIRE(shown(1, 5) == RED && shown(1, 5) == RED);
++    REQUIRE(publish(&second, GREEN, 6));
++    REQUIRE(shown(1, 5) == RED);
++    REQUIRE(shown(1, 6) == GREEN && shown(1, 6) == GREEN);
++    REQUIRE(s_kept_width == 40 && s_kept_height == 30);
++    /* A capture records CPU input, never the kept GPU frame. */
++    gpu_present_frame_capture(cpu, 1, 6, &trace);
++    REQUIRE(trace.route == GPU_PRESENT_CPU_UPLOAD && back_buffer_centre() == BLUE);
++    REQUIRE(shown(1, 6) == BLUE);
++    release_shared(&second);
++    release_shared(&first);
++    puts("repeated presents keep the shared frame");
++    return 0;
++}
++
++static int fail_test(void)
++{
++    Shared shared;
++
++    REQUIRE(make_shared(32, 24, &shared));
++    s_present_test_stage = "kept-frame";
++    s_present_test_result = E_OUTOFMEMORY;
++    REQUIRE(publish(&shared, RED, 1));
++    REQUIRE(shown(1, 1) == RED && shown(1, 1) == BLUE);
++    REQUIRE(!s_present_test_stage);
++    REQUIRE(publish(&shared, GREEN, 2));
++    REQUIRE(shown(1, 2) == GREEN && shown(1, 2) == BLUE);
++    release_shared(&shared);
++    puts("a failed copy shows the shared frame once");
++    return 0;
++}
++
++int main(int argc, char **argv)
++{
++    HWND window;
++    D3D11_TEXTURE2D_DESC td;
++    int i, result;
++
++    if (argc != 2)
++        return 2;
++    _putenv_s("RECOMP_FB_VA", "");
++    _putenv_s("RECOMP_PRESENT_VSYNC", "0");
++    for (i = 0; i < CPU_W * CPU_H; ++i)
++        cpu[i] = BLUE;
++    /* A popup's client area is its whole size; never shown. */
++    window = CreateWindowExA(0, "STATIC", "synthetic repeated present", WS_POPUP, 0, 0, 64, 48,
++                             NULL, NULL, GetModuleHandleA(NULL), NULL);
++    REQUIRE(window && gpu_present_init(window, CPU_W, CPU_H) && make_producer());
++    memset(&td, 0, sizeof td);
++    td.Width = 64; td.Height = 48; td.MipLevels = td.ArraySize = 1;
++    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
++    td.Usage = D3D11_USAGE_STAGING; td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
++    REQUIRE(SUCCEEDED(ID3D11Device_CreateTexture2D(s_dev, &td, NULL, &s_present_test_capture)));
++    result = strcmp(argv[1], "repeat") == 0 ? repeat_test() :
++             strcmp(argv[1], "fail") == 0 ? fail_test() : 2;
++    ID3D11Texture2D_Release(s_present_test_capture);
++    s_present_test_capture = NULL;
++    ID3D11DeviceContext_Release(producer_ctx);
++    ID3D11Device_Release(producer);
++    gpu_present_shutdown();
++    REQUIRE(!s_kept_texture && !s_kept_srv && !s_kept_id);
++    DestroyWindow(window);
++    return result;
++}
+diff --git a/tests/presenter_capture/run_windows.ps1 b/tests/presenter_capture/run_windows.ps1
+index fc845f6..58b9473 100644
+--- a/tests/presenter_capture/run_windows.ps1
++++ b/tests/presenter_capture/run_windows.ps1
+@@ -64,6 +64,9 @@ try {
+     Invoke-Checked "cl.exe" ($compile + @(
+         (Join-Path $PSScriptRoot "fsr_presenter_test.c"),
+         "/Fe:fsr_presenter_test.exe") + $gpuLibs)
++    Invoke-Checked "cl.exe" ($compile + @(
++        (Join-Path $PSScriptRoot "repeated_present_test.c"),
++        "/Fe:repeated_present_test.exe") + $gpuLibs)
+     $executorSources = @((Join-Path $PSScriptRoot "executor_capture_test.c"))
+     foreach ($name in @("nv2a_pb_exec", "nv2a_census", "nv2a_combiner", "nv2a_flip_hold",
+                         "nv2a_frame_stats", "nv2a_gpu_audit", "nv2a_vsh_interp")) {
+diff --git a/tests/presenter_capture/test_present_capture.py b/tests/presenter_capture/test_present_capture.py
+index ce91351..d04b0e7 100644
+--- a/tests/presenter_capture/test_present_capture.py
++++ b/tests/presenter_capture/test_present_capture.py
+@@ -409,6 +409,14 @@ class PresenterCaptureTests(unittest.TestCase):
+                 self.assertIn("using the linear filter", result.stderr)
+                 self.assertIn("falls back to the linear filter", result.stdout)
+ 
++    @unittest.skipIf(os.environ.get("PRESCAP_TEST_SKIP_HARDWARE") == "1",
++                     "hardware D3D11 testing explicitly disabled")
++    def test_repeated_presents_keep_the_shared_frame(self):
++        result = self.run_exe("repeated_present_test", "repeat")
++        self.assertIn("repeated presents keep the shared frame", result.stdout)
++        result = self.run_exe("repeated_present_test", "fail")
++        self.assertIn("cannot keep a copy of the shared frame", result.stderr)
++
+     @unittest.skipUnless(os.environ.get("PRESCAP_TEST_HAVE_LEGACY") == "1",
+                          "project's separate existing fixtures were not supplied")
+     def test_existing_project_fixtures_capture_off(self):

@@ -121,7 +121,7 @@ and [packed-alias investigation](./FINDINGS.md#packed-depthstencil-aliases-and-s
 | Texture layout, decode and sampling | [texture_layout.c](../src/gpu/texture_layout.c), [texture_filter.c](../src/gpu/texture_filter.c), [texture_decode.c](../src/gpu/texture_decode.c), [texture_sampler.c](../src/gpu/texture_sampler.c), [guest_snapshot.c](../src/gpu/guest_snapshot.c), [d3d11_backend.c](../src/gpu/d3d11_backend.c), [vulkan_backend.c](../src/gpu/vulkan_backend.c) |
 | Generated vertex and combiner shaders | [vsh_hlsl.c](../src/gpu/vsh_hlsl.c), [rc_hlsl.c](../src/gpu/rc_hlsl.c), [combiner_state.c](../src/gpu/combiner_state.c), [shader_cache.c](../src/gpu/shader_cache.c) |
 | Null renderer and surface-read probe | [null_backend.c](../src/gpu/null_backend.c) |
-| Frame handoff and optional shared presentation | [upstream snapshot synchronization](https://github.com/sp00nznet/xboxrecomp/pull/300), [patch 0024](../patches/xboxrecomp/0024-gpu-shared-presentation.patch), [patch 0028](../patches/xboxrecomp/0028-scaled-gpu-presentation.patch) |
+| Frame handoff and optional shared presentation | [upstream snapshot synchronization](https://github.com/sp00nznet/xboxrecomp/pull/300), [patch 0024](../patches/xboxrecomp/0024-gpu-shared-presentation.patch), [patch 0028](../patches/xboxrecomp/0028-scaled-gpu-presentation.patch), [patch 0062](../patches/xboxrecomp/0062-repeat-shared-frame.patch) |
 | Framework presenter: device loss, FSR 1 stretch, DPI awareness | [patch 0038](../patches/xboxrecomp/0038-presenter-device-loss.patch), [patch 0059](../patches/xboxrecomp/0059-present-fsr1.patch), [patch 0060](../patches/xboxrecomp/0060-dpi-aware-window.patch) |
 | Measurements and capture | [bench.py](../tools/bench.py), [patch 0014](../patches/xboxrecomp/0014-frame-statistics.patch), [patch 0026](../patches/xboxrecomp/0026-flip-id-frame-captures.patch), [patch 0027](../patches/xboxrecomp/0027-presenter-source-captures.patch) |
 
@@ -639,10 +639,10 @@ claim FREE or oldest READY storage, but never WRITING or PRESENTING storage;
 reusing READY storage records an explicit coalesced source. A source becomes
 READY only after the existing submission fence completes. The provider takes
 only an exact publication-frame ID, and otherwise uploads the stable CPU
-pixels. It frees the source after one present, so a repeated refresh of the
-same frame also uploads the CPU pixels; that is an open defect, shared with the
-D3D11 presenter
-([FINDINGS](FINDINGS.md#2026-12-30-a-scaled-frame-is-shown-for-one-refresh-only-and-a-radeon-run)).
+pixels. The window presents on every refresh, so the source on screen keeps its
+slot and is shown again, without a new filter pass, until a newer frame ID or a
+present that requires the CPU pixels; the renderer never claims that slot
+([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)).
 A clean guest-written surface with a pending GPU upload deliberately
 publishes no native source, preventing an older GPU image from replacing the
 CPU-owned frame. Pinned frames, PVIDEO and presenter-source capture also
@@ -1022,8 +1022,8 @@ rounded to whole pixels for this, which can differ from the linear path's
 fractional rectangle by under one pixel. A frame shown 1:1 or reduced, such
 as a shared frame the D3D11 resolve already fitted to the output, is drawn
 with the linear sampler as before. The passes run on the presenter's
-device, between acquiring the shared frame's keyed mutex and `Present`, so
-the shared-frame handoff and its release are unchanged. If the shaders,
+device, on the presenter's own copy of a shared frame (patch 0062), after the
+shared texture has gone back to the renderer. If the shaders,
 constants or intermediate cannot be made, the presenter logs it and stays
 on the linear filter rather than falling back to GDI. FSR needs feature
 level 11_0 there too. The launchers set the presenter and the resolve
@@ -1529,8 +1529,10 @@ presenter. Patch 0028 lets that texture have dimensions independent of the
 guest framebuffer and exposes the current 4:3 output-picture size to the
 renderer. Pinned framebuffers and PVIDEO use the CPU-composited path, and
 snapshot IDs prevent an older pending GPU image from replacing a newer frame.
-The presenter uses a shared frame up when it shows it, so further refreshes of
-the same frame show the CPU copy (the open defect above).
+The presenter copies the shared frame, returns the texture before it waits for
+vsync, and shows its copy for every further refresh of that frame ID (patch
+0062). A flip that finds the texture still taken hands over no picture and is
+shown from the CPU copy; the 300-flip statistics count those as `busy`.
 The one-slot shared snapshot is separate from the renderer's two-event
 submitted-work bound. The latter checkpoints after at most 128 renderer
 operations or at a flip and applies backpressure before submitting more;

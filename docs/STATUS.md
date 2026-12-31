@@ -120,12 +120,13 @@ North American executable.
   resolution should gain little speed on a card like that; slower GPUs have
   not been timed in play
   ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)).
-  **Known defect (found 2026-12-30, not fixed):** at any resolution above
-  480p, both hardware renderers show each frame at that resolution for one
-  screen refresh, then its 640x480 copy until the next frame. It is proven in
-  a synthetic test on Direct3D 11 and counted in a Vulkan run of the game; how
-  visible it is has not been reviewed
-  ([FINDINGS](FINDINGS.md#2026-12-30-a-scaled-frame-is-shown-for-one-refresh-only-and-a-radeon-run)). With
+  **Fixed 2026-12-30, not yet run in the game:** at any resolution above
+  480p, both hardware renderers showed each frame at that resolution for one
+  screen refresh, then its 640x480 copy until the next frame. In a synthetic
+  test at 30 frames per second on a 143 Hz screen, the scaled picture is now on
+  screen for all refreshes instead of 21% of them. How visible the defect was
+  has not been reviewed
+  ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)). With
   Windows display scaling above 100%, the game used not to be DPI-aware: its
   picture was sized to the scaled-down desktop, and Windows stretched it to
   the screen. Framework patch 0060 now makes it per-monitor DPI aware by

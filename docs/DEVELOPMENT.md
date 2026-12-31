@@ -202,7 +202,7 @@ The Vulkan fixture also rejects an unsupported `RECOMP_GPU_OUTPUT` and an
 out-of-range scale before startup. Because the scale configuration is
 committed once per process, it then re-runs itself with `--scaled` and
 `RECOMP_GPU_SCALE=2`, with `--native` and `RECOMP_GPU_SCALE=native`, and with
-`--ratio`, described below. The scaled child checks physical-resolution
+`--ratio` and `--shaders`, described below. The scaled child checks physical-resolution
 rendering through a half-guest-pixel quad; exact clears, draws, CPU-written
 seeding, window clipping, clear rectangles and depth testing at scale;
 guest-pixel visibility counts; full and subregion render-target aliases; and
@@ -228,6 +228,25 @@ it then steps through two render sizes (`RECOMP_GPU_SCALE_STEPS`): the scale
 must follow the gate file, the GPU's picture must survive each step, and the
 configured ratio must return. The parent also checks that an unknown ratio, a
 positive bias and steps without a gate are rejected before startup.
+
+The `--shaders` child compares the shaders made for each draw with references.
+It runs 72 random vertex programs against the CPU interpreter, and 192 random
+combiner states against the CPU combiners and the interpreting shader. It also
+makes the driver refuse a shader, after which drawing must go on with the
+interpreters. To repeat the whole fixture with the interpreters, set
+`RECOMP_VULKAN_FIXED_SHADERS=0`.
+
+Two modes can be run alone. `--shaders` is that child. `--cost` is a measurement,
+not a test, and takes about 10 seconds: it prints the GPU time per draw, per
+pixel and per vertex for shaders of increasing length. Do not run it while a
+game uses the GPU:
+
+```powershell
+$env:RECOMP_GPU_SCALE = "2"
+build\smoke\Release\bruteforce_vulkan_test.exe `
+  "$PWD\.deps\xboxrecomp\tools\conformance\test.xbe" --cost
+$env:RECOMP_GPU_SCALE = $null
+```
 
 After changing the xboxrecomp base, selected commits, or local framework
 patches, verify the reproducible checkout and run its recompiler suite:

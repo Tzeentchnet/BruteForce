@@ -744,6 +744,22 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     passes with the fix
     ([FINDINGS](FINDINGS.md#a-fourth-radeon-launch-vulkan-ran-out-of-descriptor-sets-fixed)).
     In the next launch on the Radeon, the game went on into the tutorial.
+19. **Vulkan makes a shader for each draw state instead of interpreting it
+    (2026-12-30; synthetic only).** On the integrated Radeon the game ran at 1 to
+    2 flips per second, because one shader interpreted the combiners for every
+    pixel and another the vertex program for every vertex. The combiner shader is
+    now specialised for each state when its pipeline is made, and
+    [vsh_spirv.c](../src/gpu/vsh_spirv.c) translates vertex programs directly to
+    SPIR-V. No shader compiler ships with the game.
+    - *Measured in synthetic scenes:* on the Radeon, pixels cost 180 to 370 times
+      less and vertices 2 to 48 times less; on an RTX 5070, at least 100 times
+      less and 2 to 7.5 times less.
+    - *Correctness:* the new `--shaders` fixture compares random combiner states
+      and vertex programs with the CPU and with the interpreters. It passes on
+      NVIDIA and AMD with validation.
+    - *Reference kept:* `RECOMP_VULKAN_FIXED_SHADERS=0` interprets as before.
+    - *Remaining:* one launch on the Radeon
+      ([FINDINGS](FINDINGS.md#2026-12-30-why-vulkan-was-slow-two-shader-interpreters)).
 
 ## C. Game audio
 

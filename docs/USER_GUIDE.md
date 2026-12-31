@@ -871,8 +871,8 @@ The current Vulkan milestone supports base clears/draws, CPU-transformed
 extended batches, and gathered-input GPU execution of eligible NV2A vertex
 programs, plus blend/cull/alpha and depth/stencil state, four sampled
 texture stages, level-zero 2D/cube textures by default and supplied mip chains
-behind `RECOMP_GPU_MIPS=1`, the full general/final register-combiner
-interpreter, precise visibility queries, RGB565 guest conversion, bounded
+behind `RECOMP_GPU_MIPS=1`, the full general/final register
+combiners, precise visibility queries, RGB565 guest conversion, bounded
 command submission, exact snapshot-checked texture caching, compatible
 full/self/subregion color render-target aliases, and mandatory guest readback.
 The default-off native presenter copies completed flip images through a
@@ -917,8 +917,16 @@ reports how many native sources were suppressed because clean guest pixels
 were pending upload. Use these bounded counters rather than continuous
 capture when diagnosing the opening route.
 
-The Vulkan GPU-VSH path uses one statically compiled interpreter rather than
-runtime per-program compilation. The framework supplies exactly the float
+Vulkan makes a shader for each vertex program and each combination of pixel
+operations when the game first draws with it. The first draw waits for it: about
+30 to 110 ms each on an integrated Radeon and 5 to 30 ms on an RTX 5070. The
+graphics driver keeps them on disk, so later launches are quicker.
+`RECOMP_VULKAN_FIXED_SHADERS=0` goes back to the older shaders that interpret
+the game's programs for every vertex and pixel. Those are much slower and only
+useful for comparison. The startup line shows `shaders=per-state` or
+`shaders=interpreted`.
+
+For vertex programs, the framework supplies exactly the float
 inputs each program reads, and programs that write constants retain the CPU
 fallback. A geometry stage rejects a whole triangle if any transformed
 position or clip distance is non-finite. `RECOMP_GPU_VSH=0` disables the path,

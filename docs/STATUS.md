@@ -23,13 +23,13 @@ North American executable.
   bounded submission, RGB565 conversion, and mandatory guest readback. An additional default-off host-owned Vulkan presentation path now
   has a bounded completed-image queue, Win32 surface and swap chain, resize,
   aspect-fit blit, VSync selection, and required CPU fallback. Eligible
-  vertex-program batches now run through a static Vulkan interpreter from
-  gathered float inputs; raw guest-stream fetch remains on the framework CPU
+  vertex-program batches now run on the GPU, in a shader made for each program,
+  from gathered float inputs; raw guest-stream fetch remains on the framework CPU
   path. At the captured Basic Controls state, 134 of 307,200 pixels exceed
   8/255 versus the matched D3D11 frame.
   Review places those sparse pixels in animated world content visible around
   the tutorial panel; three opaque panel regions have no pixels over 8/255.
-  NVIDIA and AMD fixtures cover the interpreter, whole-triangle non-finite
+  NVIDIA and AMD fixtures cover these shaders, whole-triangle non-finite
   rejection, verification readback, inclusive/exclusive and AA-scaled window
   clipping, CPU/PVIDEO surface preservation and dirty-conflict handling. The formerly black manual menu route now reaches
   visible Basic Controls. Complete guest-surface review of one matched
@@ -122,7 +122,13 @@ North American executable.
   480 lines and 881 ms at 720, about 1 to 2 frames per second, which is not
   playable
   ([FINDINGS](FINDINGS.md#a-fifth-radeon-launch-1-to-2-flips-per-second-limited-by-pixels)).
-  The cause is being worked on. D3D11 has not been timed on a slow GPU.
+  **Vulkan's cause is fixed, but not yet timed in the game (2026-12-30).** The
+  renderer interpreted the game's pixel and vertex operations for every pixel
+  and vertex. It now makes a shader for each. In synthetic scenes the Radeon
+  draws pixels 180 to 370 times faster and vertices 2 to 48 times faster, with
+  the same picture
+  ([FINDINGS](FINDINGS.md#2026-12-30-why-vulkan-was-slow-two-shader-interpreters)).
+  D3D11 has not been timed on a slow GPU.
   **Fixed 2026-12-30, confirmed in the game on D3D11:** at any resolution above
   480p, both hardware renderers showed each frame at that resolution for one
   screen refresh, then its 640x480 copy until the next frame. In a synthetic

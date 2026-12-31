@@ -36,6 +36,7 @@
 #include "surface_layout.h"
 #include "texture_filter.h"
 #include "texture_layout.h"
+#include "vsh_spirv.h"
 #include "vulkan_backend.h"
 #include "vulkan_present.h"
 #include "vulkan_shaders.h"
@@ -45,7 +46,12 @@
 #define VULKAN_COMMAND_SLOTS 8
 #define VULKAN_MAX_SURFACES 64
 #define VULKAN_MAX_DEPTHS 64
-#define VULKAN_MAX_PIPELINES 256
+#define VULKAN_MAX_PIPELINES 1024
+#define VULKAN_MAX_FIXED_PIPELINES 768
+#define VULKAN_PIPELINE_BUCKETS 4096
+#define VULKAN_MAX_VERTEX_PROGRAMS 1024
+#define VULKAN_VERTEX_PROGRAM_BUCKETS 4096
+#define VULKAN_MAX_PROGRAM_LENGTH 136
 #define VULKAN_MAX_TEXTURES 2048
 #define VULKAN_TEXTURE_BUCKETS 4096
 #define VULKAN_MAX_TEXTURE_SNAPSHOT_BYTES (128u << 20)
@@ -312,6 +318,31 @@ typedef struct VulkanSampler {
     VkSampler sampler;
 } VulkanSampler;
 
+/*
+ * What a draw decides about the paths through the extended pixel shader. The
+ * words are the shader's specialization constants, in the order of their ids
+ * (vulkan_base.hlsl), and the same words go to its uniforms for the form that
+ * interprets them.
+ */
+typedef struct VulkanFixedState {
+    uint32_t final0;
+    uint32_t final1;
+    uint32_t control;
+    uint32_t stage_program;
+    uint32_t textures;          /* 3 bits a stage: bound, normalized, cube */
+    uint32_t clip_planes;
+    uint32_t alpha_function;    /* 0 to 7; 7, always, without an alpha test */
+    uint32_t window_clip;
+    uint32_t color_icw[8];
+    uint32_t alpha_icw[8];
+    uint32_t color_ocw[8];
+    uint32_t alpha_ocw[8];
+} VulkanFixedState;
+
+#define VULKAN_FIXED_STATE_WORDS (sizeof(VulkanFixedState) / sizeof(uint32_t))
+
+enum { VULKAN_EXTENDED_INTERPRETED = 1, VULKAN_EXTENDED_FIXED = 2 };
+
 typedef struct VulkanPipelineKey {
     VkFormat color_format;
     VkFormat depth_format;
@@ -341,12 +372,25 @@ typedef struct VulkanPipelineKey {
     uint8_t extended_shader;
     uint8_t vsh_shader;
     uint8_t resolve_shader;
+    uint32_t vertex_program;    /* index + 1; 0 interprets the program */
+    VulkanFixedState state;     /* zero unless VULKAN_EXTENDED_FIXED */
 } VulkanPipelineKey;
 
 typedef struct VulkanPipeline {
     VulkanPipelineKey key;
     VkPipeline pipeline;
 } VulkanPipeline;
+
+/* An NV2A vertex program translated to SPIR-V. Without a module the driver, or
+ * the translation, refused it, and vsh_vs interprets it. */
+typedef struct VulkanVertexProgram {
+    uint32_t words[VULKAN_MAX_PROGRAM_LENGTH][4];
+    uint32_t count;
+    uint32_t input_mask;
+    uint32_t fog_mode;
+    VkShaderModule module;
+    VkPipeline verify_pipeline;
+} VulkanVertexProgram;
 
 typedef struct VulkanPushConstants {
     float geometry[4];
@@ -376,8 +420,7 @@ typedef struct VulkanExtendedConstants {
     uint32_t color_ocw[8];
     uint32_t alpha_ocw[8];
     uint32_t final_control[4];
-    uint32_t texture_state[4];
-    uint32_t clip_state[4];
+    uint32_t draw_state[4];     /* clip planes, textures, alpha function */
     uint32_t vsh_data[4];
     uint32_t vsh_state[4];
     float vsh_info[4];
@@ -396,6 +439,7 @@ typedef struct VulkanVshVerification {
     size_t data_capacity;
     VulkanExtendedConstants constants;
     uint32_t nverts;
+    uint32_t vertex_program;
     int enabled;
     int valid;
 } VulkanVshVerification;
@@ -426,6 +470,7 @@ typedef struct VulkanState {
     VkShaderModule clear_ps;
     VkShaderModule extended_vs;
     VkShaderModule extended_ps;
+    VkShaderModule extended_fixed_ps;
     VkShaderModule vsh_vs;
     VkShaderModule vsh_gs;
     VkShaderModule vsh_verify_cs;
@@ -473,7 +518,14 @@ typedef struct VulkanState {
     uint64_t guest_surface_conflicts;
     uint64_t present_sources_suppressed;
     VulkanPipeline pipelines[VULKAN_MAX_PIPELINES];
+    uint16_t pipeline_buckets[VULKAN_PIPELINE_BUCKETS];     /* index + 1 */
     unsigned pipeline_count;
+    unsigned fixed_pipeline_count;
+    int fixed_shaders;
+    int keep_signed_zero;
+    VulkanVertexProgram *vertex_programs[VULKAN_MAX_VERTEX_PROGRAMS];
+    uint16_t vertex_program_buckets[VULKAN_VERTEX_PROGRAM_BUCKETS];
+    unsigned vertex_program_count;
     double pipeline_create_ms;
     double pipeline_create_max_ms;
     uint64_t clears;
@@ -678,8 +730,8 @@ static const struct {
     const char *reason;
 } s_inapplicable_options[] = {
     { "RECOMP_GPU_PSCACHE",
-      "Vulkan shaders are SPIR-V compiled at build time, so there is no HLSL"
-      " compile cache" },
+      "Vulkan compiles no HLSL while the game runs, so there is nothing to"
+      " cache" },
     { "RECOMP_GPU_DIRECT_PRESENT",
       "shared Direct3D 11 presentation does not apply; RECOMP_VULKAN_PRESENT"
       " selects Vulkan presentation" },
@@ -2135,17 +2187,23 @@ static VkPipeline create_pipeline(const VulkanPipelineKey *key, VkResult *creati
     };
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkStencilOpState stencil;
+    VkSpecializationMapEntry fixed_entries[VULKAN_FIXED_STATE_WORDS];
+    VkSpecializationInfo fixed;
     VkResult result;
     unsigned fragment_stage = key->vsh_shader ? 2 : 1;
+    unsigned i;
 
     memset(stages, 0, sizeof stages);
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = key->resolve_shader ? s_vk.resolve_vs :
+    stages[0].module = key->vertex_program
+                       ? s_vk.vertex_programs[key->vertex_program - 1]->module :
+                       key->resolve_shader ? s_vk.resolve_vs :
                        key->vsh_shader ? s_vk.vsh_vs :
                        key->clear_shader ? s_vk.clear_vs :
                        key->extended_shader ? s_vk.extended_vs : s_vk.base_vs;
-    stages[0].pName = key->resolve_shader ? "resolve_vs" :
+    stages[0].pName = key->vertex_program ? GPU_VSH_SPIRV_ENTRY :
+                      key->resolve_shader ? "resolve_vs" :
                       key->vsh_shader ? "vsh_vs" :
                       key->clear_shader ? "clear_vs" :
                       key->extended_shader ? "extended_vs" : "base_vs";
@@ -2162,12 +2220,25 @@ static VkPipeline create_pipeline(const VulkanPipelineKey *key, VkResult *creati
         key->resolve_shader == 2 ? s_vk.resolve_box_ps :
         key->resolve_shader ? s_vk.resolve_bilinear_ps :
         key->clear_shader ? s_vk.clear_ps :
+        key->extended_shader == VULKAN_EXTENDED_FIXED ? s_vk.extended_fixed_ps :
         key->extended_shader ? s_vk.extended_ps : s_vk.base_ps;
     stages[fragment_stage].pName =
         key->resolve_shader == 2 ? "resolve_box_ps" :
         key->resolve_shader ? "resolve_bilinear_ps" :
         key->clear_shader ? "clear_ps" :
         key->extended_shader ? "extended_ps" : "base_ps";
+    if (key->extended_shader == VULKAN_EXTENDED_FIXED) {
+        for (i = 0; i < VULKAN_FIXED_STATE_WORDS; ++i) {
+            fixed_entries[i].constantID = i;
+            fixed_entries[i].offset = i * sizeof(uint32_t);
+            fixed_entries[i].size = sizeof(uint32_t);
+        }
+        fixed.mapEntryCount = VULKAN_FIXED_STATE_WORDS;
+        fixed.pMapEntries = fixed_entries;
+        fixed.dataSize = sizeof key->state;
+        fixed.pData = &key->state;
+        stages[fragment_stage].pSpecializationInfo = &fixed;
+    }
 
     memset(&binding, 0, sizeof binding);
     binding.binding = 0;
@@ -2268,7 +2339,9 @@ static VkPipeline create_pipeline(const VulkanPipelineKey *key, VkResult *creati
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
     info.layout = s_vk.pipeline_layout;
-    result = test_failure("graphics-pipeline")
+    result = test_failure("graphics-pipeline") ||
+             (key->extended_shader == VULKAN_EXTENDED_FIXED &&
+              test_failure("fixed-pipeline"))
            ? VK_ERROR_INITIALIZATION_FAILED
            : s_vk.fn.CreateGraphicsPipelines(s_vk.device, VK_NULL_HANDLE, 1,
                                              &info, NULL, &pipeline);
@@ -2279,17 +2352,39 @@ static VkPipeline create_pipeline(const VulkanPipelineKey *key, VkResult *creati
     return pipeline;
 }
 
+static unsigned hash_words(const uint32_t *words, size_t count)
+{
+    uint64_t hash = 0xCBF29CE484222325ull;
+    size_t i;
+    for (i = 0; i < count; ++i)
+        hash = (hash ^ words[i]) * 0x100000001B3ull;
+    return (unsigned)(hash ^ (hash >> 32));
+}
+
+/* The bucket that holds the key's pipeline, or the empty one where it goes.
+ * There are four buckets for each pipeline, so there is always an empty one. */
+static uint16_t *find_pipeline_bucket(const VulkanPipelineKey *key)
+{
+    unsigned bucket = hash_words((const uint32_t *)key,
+                                 sizeof *key / sizeof(uint32_t)) %
+                      VULKAN_PIPELINE_BUCKETS;
+    while (s_vk.pipeline_buckets[bucket] &&
+           memcmp(&s_vk.pipelines[s_vk.pipeline_buckets[bucket] - 1].key,
+                  key, sizeof *key) != 0)
+        bucket = (bucket + 1) % VULKAN_PIPELINE_BUCKETS;
+    return &s_vk.pipeline_buckets[bucket];
+}
+
 static VkPipeline cache_pipeline(const VulkanPipelineKey *key, VkResult *creation_result)
 {
+    uint16_t *bucket = find_pipeline_bucket(key);
     VkPipeline pipeline;
     double started;
     double elapsed;
-    unsigned i;
     if (creation_result)
         *creation_result = VK_SUCCESS;
-    for (i = 0; i < s_vk.pipeline_count; ++i)
-        if (memcmp(&s_vk.pipelines[i].key, key, sizeof *key) == 0)
-            return s_vk.pipelines[i].pipeline;
+    if (*bucket)
+        return s_vk.pipelines[*bucket - 1].pipeline;
     if (s_vk.pipeline_count == VULKAN_MAX_PIPELINES) {
         if (creation_result)
             *creation_result = VK_ERROR_TOO_MANY_OBJECTS;
@@ -2311,6 +2406,7 @@ static VkPipeline cache_pipeline(const VulkanPipelineKey *key, VkResult *creatio
     s_vk.pipelines[s_vk.pipeline_count].key = *key;
     s_vk.pipelines[s_vk.pipeline_count].pipeline = pipeline;
     s_vk.pipeline_count++;
+    *bucket = (uint16_t)s_vk.pipeline_count;
     return pipeline;
 }
 
@@ -2321,6 +2417,152 @@ static VkPipeline get_pipeline(const VulkanPipelineKey *key)
     if (!pipeline)
         runtime_failure("creating a graphics pipeline", result);
     return pipeline;
+}
+
+static uint32_t *vertex_program_spirv(const VulkanVertexProgram *program,
+                                      int verify, size_t *count)
+{
+    static const GpuVshSpirvLayout layout = {
+        offsetof(VulkanExtendedConstants, surface) / 16,
+        offsetof(VulkanExtendedConstants, depth) / 16,
+        offsetof(VulkanExtendedConstants, vsh_info) / 16,
+        offsetof(VulkanExtendedConstants, vsh_fog) / 16,
+        offsetof(VulkanExtendedConstants, vsh_verify) / 16,
+        sizeof(VulkanExtendedConstants) / 16,
+    };
+    GpuVshSpirvProgram source;
+    source.words = program->words;
+    source.count = program->count;
+    source.input_mask = program->input_mask;
+    source.fog_mode = program->fog_mode;
+    source.verify = verify;
+    source.keep_signed_zero = s_vk.keep_signed_zero;
+    return gpu_vsh_spirv(&source, &layout, count);
+}
+
+static VkResult create_program_module(const VulkanVertexProgram *program,
+                                      int verify, VkShaderModule *module)
+{
+    VkShaderModuleCreateInfo info = { VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO };
+    size_t count = 0;
+    uint32_t *words = vertex_program_spirv(program, verify, &count);
+    VkResult result;
+    if (!words)
+        return VK_ERROR_OUT_OF_HOST_MEMORY;
+    info.codeSize = count * sizeof *words;
+    info.pCode = words;
+    result = s_vk.fn.CreateShaderModule(s_vk.device, &info, NULL, module);
+    if (result != VK_SUCCESS)
+        *module = VK_NULL_HANDLE;
+    free(words);
+    return result;
+}
+
+/* The batch's program among the translated ones, as an index + 1; 0 when it
+ * must be interpreted. */
+static uint32_t find_vertex_program(const Nv2aXVsBatch *batch)
+{
+    const size_t bytes = (size_t)batch->ninstr * sizeof batch->program[0];
+    const uint32_t fog_mode = batch->fog_enable ? batch->fog_mode : 0;
+    VulkanVertexProgram *program;
+    unsigned bucket;
+    VkResult result;
+
+    if (!s_vk.fixed_shaders || batch->ninstr > VULKAN_MAX_PROGRAM_LENGTH)
+        return 0;
+    bucket = hash_words(batch->program[0], bytes / sizeof(uint32_t));
+    bucket = (bucket ^ batch->input_mask * 0x9E3779B1u ^ fog_mode) %
+             VULKAN_VERTEX_PROGRAM_BUCKETS;
+    for (; s_vk.vertex_program_buckets[bucket];
+         bucket = (bucket + 1) % VULKAN_VERTEX_PROGRAM_BUCKETS) {
+        program = s_vk.vertex_programs[s_vk.vertex_program_buckets[bucket] - 1];
+        if (program->count == batch->ninstr &&
+            program->input_mask == batch->input_mask &&
+            program->fog_mode == fog_mode &&
+            memcmp(program->words, batch->program, bytes) == 0)
+            return program->module ? s_vk.vertex_program_buckets[bucket] : 0;
+    }
+    if (s_vk.vertex_program_count == VULKAN_MAX_VERTEX_PROGRAMS)
+        return 0;
+    program = calloc(1, sizeof *program);
+    if (!program)
+        return 0;
+    memcpy(program->words, batch->program, bytes);
+    program->count = batch->ninstr;
+    program->input_mask = batch->input_mask;
+    program->fog_mode = fog_mode;
+    result = create_program_module(program, 0, &program->module);
+    if (result != VK_SUCCESS)
+        fprintf(stderr, "[GPU-Vulkan] a vertex program of %u instructions stays"
+                        " interpreted (VkResult %d)\n", batch->ninstr, result);
+    s_vk.vertex_programs[s_vk.vertex_program_count++] = program;
+    s_vk.vertex_program_buckets[bucket] = (uint16_t)s_vk.vertex_program_count;
+    return program->module ? s_vk.vertex_program_count : 0;
+}
+
+/* Translated programs read their data as float4s. */
+static VkDeviceSize program_data_alignment(void)
+{
+    VkDeviceSize alignment =
+        s_vk.properties.limits.minStorageBufferOffsetAlignment;
+    return alignment > 16 ? alignment : 16;
+}
+
+/* The compute pipeline that runs the program the last batch was drawn with. */
+static VkPipeline get_verify_pipeline(uint32_t vertex_program)
+{
+    VkComputePipelineCreateInfo info = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+    VulkanVertexProgram *program;
+    VkShaderModule module;
+    VkResult result;
+
+    if (!vertex_program)
+        return s_vk.vsh_verify_pipeline;
+    program = s_vk.vertex_programs[vertex_program - 1];
+    if (program->verify_pipeline)
+        return program->verify_pipeline;
+    result = create_program_module(program, 1, &module);
+    if (result != VK_SUCCESS)
+        runtime_failure("creating a vertex-program verifier", result);
+    info.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    info.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    info.stage.module = module;
+    info.stage.pName = GPU_VSH_SPIRV_ENTRY;
+    info.layout = s_vk.pipeline_layout;
+    result = s_vk.fn.CreateComputePipelines(s_vk.device, VK_NULL_HANDLE, 1, &info,
+                                            NULL, &program->verify_pipeline);
+    s_vk.fn.DestroyShaderModule(s_vk.device, module, NULL);
+    if (result != VK_SUCCESS)
+        runtime_failure("creating a vertex-program verifier", result);
+    return program->verify_pipeline;
+}
+
+/* The pipeline of an extended draw, with shaders for its state and program
+ * alone. The shaders that interpret any state and program take over when there
+ * are too many of those, or for good when the driver refuses one. */
+static VkPipeline get_draw_pipeline(VulkanPipelineKey *key,
+                                    const VulkanFixedState *state)
+{
+    if (s_vk.fixed_shaders &&
+        s_vk.fixed_pipeline_count < VULKAN_MAX_FIXED_PIPELINES) {
+        unsigned count = s_vk.pipeline_count;
+        VkResult result;
+        VkPipeline pipeline;
+        key->extended_shader = VULKAN_EXTENDED_FIXED;
+        key->state = *state;
+        pipeline = cache_pipeline(key, &result);
+        s_vk.fixed_pipeline_count += s_vk.pipeline_count - count;
+        if (pipeline)
+            return pipeline;
+        fprintf(stderr, "[GPU-Vulkan] the driver refused a shader made for one"
+                        " draw state (VkResult %d); interpreting them all from"
+                        " here on, which is much slower\n", result);
+        s_vk.fixed_shaders = 0;
+    }
+    key->extended_shader = VULKAN_EXTENDED_INTERPRETED;
+    key->vertex_program = 0;
+    memset(&key->state, 0, sizeof key->state);
+    return get_pipeline(key);
 }
 
 static void set_viewport_scissor(VkCommandBuffer command,
@@ -3957,6 +4199,11 @@ static void vulkan_draw(const Nv2aSurface *input, const Nv2aBatch *batch)
         draw_start, &s_vk.perf.draw_ticks, &s_vk.perf.draw_calls);
 }
 
+static int window_clip_applies(const Nv2aSurface *surface)
+{
+    return surface->window_clip_enabled && surface->window_clip.axes == 3;
+}
+
 static void fill_window_clip_constants(
     VulkanWindowClipConstants *constants, const Nv2aSurface *surface,
     const VulkanSurface *target)
@@ -3967,7 +4214,7 @@ static void fill_window_clip_constants(
     uint32_t sy;
 
     memset(constants, 0, sizeof *constants);
-    if (!surface->window_clip_enabled || surface->window_clip.axes != 3)
+    if (!window_clip_applies(surface))
         return;
     sx = surface->aa_sx > 1 ? 2 : 1;
     sy = surface->aa_sy > 1 ? 2 : 1;
@@ -3993,10 +4240,41 @@ static void fill_window_clip_constants(
     }
 }
 
+/* Everything but the textures, which prepare_texture decides. Words that the
+ * pixel shader never reads are left at zero, so that they make no new state. */
+static void fill_fixed_state(VulkanFixedState *state, const Nv2aSurface *input,
+                             const Nv2aXBatch *batch,
+                             const Nv2aCombiner *combiner)
+{
+    unsigned stages = combiner->control & 0xFFu;
+    unsigned stage;
+
+    if (stages > 8)
+        stages = 8;
+    memset(state, 0, sizeof *state);
+    state->final0 = combiner->final0;
+    state->final1 = combiner->final1;
+    state->control = stages | (combiner->control & 0x11100u);
+    state->stage_program = combiner->stage_program & 0xFFFFFu;
+    for (stage = 0; stage < 4; ++stage)
+        if (((combiner->stage_program >> (stage * 5)) & 0x1Fu) == 5)
+            state->clip_planes |= batch->clip_plane_mode & (0xFu << (stage * 4));
+    state->alpha_function = 7;
+    if (batch->state->alpha_test_enable &&
+        batch->state->alpha_func >= 0x200u && batch->state->alpha_func <= 0x207u)
+        state->alpha_function = batch->state->alpha_func - 0x200u;
+    state->window_clip = window_clip_applies(input);
+    memcpy(state->color_icw, combiner->color_icw, stages * sizeof(uint32_t));
+    memcpy(state->alpha_icw, combiner->alpha_icw, stages * sizeof(uint32_t));
+    memcpy(state->color_ocw, combiner->color_ocw, stages * sizeof(uint32_t));
+    memcpy(state->alpha_ocw, combiner->alpha_ocw, stages * sizeof(uint32_t));
+}
+
 static void fill_extended_constants(VulkanExtendedConstants *constants,
                                     const VulkanSurface *surface,
                                     const Nv2aXBatch *batch,
-                                    const Nv2aCombiner *combiner)
+                                    const Nv2aCombiner *combiner,
+                                    const VulkanFixedState *state)
 {
     unsigned i;
     memset(constants, 0, sizeof *constants);
@@ -4007,14 +4285,7 @@ static void fill_extended_constants(VulkanExtendedConstants *constants,
     constants->depth[1] =
         1.0f / ((((nv2a_backend_reg(0x0208) >> 4) & 0xFu) == 1)
                 ? 65535.0f : 16777215.0f);
-    if (batch->state->alpha_test_enable) {
-        constants->alpha[0] =
-            (float)(batch->state->alpha_func >= 0x200u &&
-                    batch->state->alpha_func <= 0x207u
-                    ? batch->state->alpha_func - 0x200u : 7u);
-        constants->alpha[1] = (float)(batch->state->alpha_ref & 0xFFu);
-        constants->alpha[2] = 1.0f;
-    }
+    constants->alpha[1] = (float)(batch->state->alpha_ref & 0xFFu);
     memcpy(constants->fog_color, batch->fogc, sizeof constants->fog_color);
     for (i = 0; i < 8; ++i) {
         unpack_color(combiner->factor0[i], constants->c0[i]);
@@ -4022,19 +4293,20 @@ static void fill_extended_constants(VulkanExtendedConstants *constants,
     }
     unpack_color(combiner->final_c0, constants->final_c0);
     unpack_color(combiner->final_c1, constants->final_c1);
-    memcpy(constants->color_icw, combiner->color_icw,
+    memcpy(constants->color_icw, state->color_icw,
            sizeof constants->color_icw);
-    memcpy(constants->alpha_icw, combiner->alpha_icw,
+    memcpy(constants->alpha_icw, state->alpha_icw,
            sizeof constants->alpha_icw);
-    memcpy(constants->color_ocw, combiner->color_ocw,
+    memcpy(constants->color_ocw, state->color_ocw,
            sizeof constants->color_ocw);
-    memcpy(constants->alpha_ocw, combiner->alpha_ocw,
+    memcpy(constants->alpha_ocw, state->alpha_ocw,
            sizeof constants->alpha_ocw);
-    constants->final_control[0] = combiner->final0;
-    constants->final_control[1] = combiner->final1;
-    constants->final_control[2] = combiner->control;
-    constants->final_control[3] = combiner->stage_program;
-    constants->clip_state[0] = batch->clip_plane_mode;
+    constants->final_control[0] = state->final0;
+    constants->final_control[1] = state->final1;
+    constants->final_control[2] = state->control;
+    constants->final_control[3] = state->stage_program;
+    constants->draw_state[0] = state->clip_planes;
+    constants->draw_state[2] = state->alpha_function;
 }
 
 static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
@@ -4048,6 +4320,7 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
     VulkanUpload constant_buffer;
     VulkanUpload window;
     VulkanExtendedConstants *constants;
+    VulkanFixedState state;
     VulkanPipelineKey key;
     VkPipeline pipeline;
     VkImageView texture_views[4];
@@ -4086,14 +4359,12 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
         fprintf(stderr, "[GPU-Vulkan] unsupported extended draw state\n");
         abort();
     }
-    key.extended_shader = 1;
     if (!batch->cull)
         key.cull_mode = VK_CULL_MODE_NONE;
     if (key.cull_mode == VK_CULL_MODE_FRONT_AND_BACK) {
         finish_commands(slot);
         return;
     }
-    pipeline = get_pipeline(&key);
     vulkan_perf_finish(perf_start, &s_vk.perf.setup_ticks);
     perf_start = vulkan_perf_begin();
     vertex_bytes = (size_t)batch->count * sizeof(Nv2aXVertex);
@@ -4103,7 +4374,8 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
         slot, sizeof(VulkanExtendedConstants),
         s_vk.properties.limits.minUniformBufferOffsetAlignment);
     constants = constant_buffer.mapped;
-    fill_extended_constants(constants, surface, batch, combiner);
+    fill_fixed_state(&state, input, batch, combiner);
+    fill_extended_constants(constants, surface, batch, combiner, &state);
     window = slot_upload(
         slot, sizeof(VulkanWindowClipConstants),
         s_vk.properties.limits.minUniformBufferOffsetAlignment);
@@ -4130,13 +4402,16 @@ static void vulkan_xdraw(const Nv2aSurface *input, const Nv2aXBatch *batch)
             1.0f / batch->tex[stage].width;
         constants->texture_info[stage][1] =
             1.0f / batch->tex[stage].height;
-        constants->texture_state[stage] =
-            1u | (batch->tex_normalized[stage] ? 2u : 0u) |
-            (cube ? 4u : 0u);
+        state.textures |= (1u | (batch->tex_normalized[stage] ? 2u : 0u) |
+                           (cube ? 4u : 0u)) << (stage * 3);
     }
+    constants->draw_state[1] = state.textures;
     if (perf_start)
         s_vk.perf.texture_calls += texture_calls;
     vulkan_perf_finish(perf_start, &s_vk.perf.texture_ticks);
+    perf_start = vulkan_perf_begin();
+    pipeline = get_draw_pipeline(&key, &state);
+    vulkan_perf_finish(perf_start, &s_vk.perf.setup_ticks);
     perf_start = vulkan_perf_begin();
     descriptors = create_extended_descriptor_set(
         slot, texture_views, cube_views, samplers,
@@ -4186,6 +4461,7 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
     VulkanUpload constant_buffer;
     VulkanUpload window;
     VulkanExtendedConstants *constants;
+    VulkanFixedState state;
     VulkanPipelineKey key;
     VkPipeline pipeline;
     VkImageView texture_views[4];
@@ -4254,21 +4530,18 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
         finish_commands(slot);
         return 0;
     }
-    key.extended_shader = 1;
     key.vsh_shader = 1;
+    key.vertex_program = find_vertex_program(batch);
     if (!xb->cull)
         key.cull_mode = VK_CULL_MODE_NONE;
     if (key.cull_mode == VK_CULL_MODE_FRONT_AND_BACK) {
         finish_commands(slot);
         return 1;
     }
-    pipeline = get_pipeline(&key);
     vulkan_perf_finish(perf_start, &s_vk.perf.setup_ticks);
 
     perf_start = vulkan_perf_begin();
-    data = slot_upload(
-        slot, data_bytes,
-        s_vk.properties.limits.minStorageBufferOffsetAlignment);
+    data = slot_upload(slot, data_bytes, program_data_alignment());
     memcpy(data.mapped, batch->program, program_bytes);
     memcpy((uint8_t *)data.mapped + program_bytes,
            batch->consts, constant_bytes);
@@ -4281,7 +4554,8 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
         slot, sizeof(VulkanExtendedConstants),
         s_vk.properties.limits.minUniformBufferOffsetAlignment);
     constants = constant_buffer.mapped;
-    fill_extended_constants(constants, surface, xb, combiner);
+    fill_fixed_state(&state, input, xb, combiner);
+    fill_extended_constants(constants, surface, xb, combiner, &state);
     window = slot_upload(
         slot, sizeof(VulkanWindowClipConstants),
         s_vk.properties.limits.minUniformBufferOffsetAlignment);
@@ -4320,6 +4594,7 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
             verification->data_size = data_bytes;
             verification->constants = *constants;
             verification->nverts = batch->nverts;
+            verification->vertex_program = key.vertex_program;
             verification->valid = 1;
         }
     }
@@ -4346,13 +4621,16 @@ static int vulkan_xdraw_vsh(const Nv2aSurface *input,
             1.0f / xb->tex[stage].width;
         constants->texture_info[stage][1] =
             1.0f / xb->tex[stage].height;
-        constants->texture_state[stage] =
-            1u | (xb->tex_normalized[stage] ? 2u : 0u) |
-            (cube ? 4u : 0u);
+        state.textures |= (1u | (xb->tex_normalized[stage] ? 2u : 0u) |
+                           (cube ? 4u : 0u)) << (stage * 3);
     }
+    constants->draw_state[1] = state.textures;
     if (perf_start)
         s_vk.perf.texture_calls += texture_calls;
     vulkan_perf_finish(perf_start, &s_vk.perf.texture_ticks);
+    perf_start = vulkan_perf_begin();
+    pipeline = get_draw_pipeline(&key, &state);
+    vulkan_perf_finish(perf_start, &s_vk.perf.setup_ticks);
 
     perf_start = vulkan_perf_begin();
     descriptors = create_extended_descriptor_set(
@@ -4411,9 +4689,7 @@ static int vulkan_vsh_readback(Nv2aXVsOut *out, uint32_t nverts)
         return 0;
     output_bytes = (size_t)nverts * sizeof(*out);
     slot = begin_commands();
-    data = slot_upload(
-        slot, verification->data_size,
-        s_vk.properties.limits.minStorageBufferOffsetAlignment);
+    data = slot_upload(slot, verification->data_size, program_data_alignment());
     memcpy(data.mapped, verification->data, verification->data_size);
     constants = slot_upload(
         slot, sizeof(verification->constants),
@@ -4428,7 +4704,7 @@ static int vulkan_vsh_readback(Nv2aXVsOut *out, uint32_t nverts)
         &output, output_bytes);
     s_vk.fn.CmdBindPipeline(
         slot->command, VK_PIPELINE_BIND_POINT_COMPUTE,
-        s_vk.vsh_verify_pipeline);
+        get_verify_pipeline(verification->vertex_program));
     s_vk.fn.CmdBindDescriptorSets(
         slot->command, VK_PIPELINE_BIND_POINT_COMPUTE,
         s_vk.pipeline_layout, 0, 1, &descriptors, 0, NULL);
@@ -5199,6 +5475,17 @@ static const Nv2aBackendExt s_backend_ext = {
     NV2A_BACKEND_CAP_WINDOW_CLIP,
 };
 
+static void query_float_controls(void)
+{
+    VkPhysicalDeviceFloatControlsProperties controls = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FLOAT_CONTROLS_PROPERTIES };
+    VkPhysicalDeviceProperties2 properties = {
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+    properties.pNext = &controls;
+    s_vk.fn.GetPhysicalDeviceProperties2(s_vk.physical_device, &properties);
+    s_vk.keep_signed_zero = controls.shaderSignedZeroInfNanPreserveFloat32;
+}
+
 /* The Windows counters need the adapter's LUID. */
 static void open_frame_time(void)
 {
@@ -5258,6 +5545,15 @@ static void destroy_state(void)
         for (i = 0; i < s_vk.pipeline_count; ++i)
             if (s_vk.pipelines[i].pipeline)
                 s_vk.fn.DestroyPipeline(s_vk.device, s_vk.pipelines[i].pipeline, NULL);
+        for (i = 0; i < s_vk.vertex_program_count; ++i) {
+            VulkanVertexProgram *program = s_vk.vertex_programs[i];
+            if (program->verify_pipeline)
+                s_vk.fn.DestroyPipeline(
+                    s_vk.device, program->verify_pipeline, NULL);
+            if (program->module)
+                s_vk.fn.DestroyShaderModule(s_vk.device, program->module, NULL);
+            free(program);
+        }
         if (s_vk.vsh_verify_pipeline)
             s_vk.fn.DestroyPipeline(
                 s_vk.device, s_vk.vsh_verify_pipeline, NULL);
@@ -5283,6 +5579,9 @@ static void destroy_state(void)
         if (s_vk.clear_ps) s_vk.fn.DestroyShaderModule(s_vk.device, s_vk.clear_ps, NULL);
         if (s_vk.extended_vs) s_vk.fn.DestroyShaderModule(s_vk.device, s_vk.extended_vs, NULL);
         if (s_vk.extended_ps) s_vk.fn.DestroyShaderModule(s_vk.device, s_vk.extended_ps, NULL);
+        if (s_vk.extended_fixed_ps)
+            s_vk.fn.DestroyShaderModule(
+                s_vk.device, s_vk.extended_fixed_ps, NULL);
         if (s_vk.vsh_vs) s_vk.fn.DestroyShaderModule(s_vk.device, s_vk.vsh_vs, NULL);
         if (s_vk.vsh_gs) s_vk.fn.DestroyShaderModule(s_vk.device, s_vk.vsh_gs, NULL);
         if (s_vk.vsh_verify_cs)
@@ -5670,6 +5969,10 @@ static BruteforceRendererStartupResult create_device_objects(void)
     result = create_shader(bruteforce_vk_extended_ps,
                            BRUTEFORCE_VK_EXTENDED_PS_SIZE, &s_vk.extended_ps);
     if (result.status != BRUTEFORCE_RENDERER_STARTUP_SUCCESS) return result;
+    result = create_shader(bruteforce_vk_extended_fixed_ps,
+                           BRUTEFORCE_VK_EXTENDED_FIXED_PS_SIZE,
+                           &s_vk.extended_fixed_ps);
+    if (result.status != BRUTEFORCE_RENDERER_STARTUP_SUCCESS) return result;
     result = create_shader(bruteforce_vk_vsh_vs,
                            BRUTEFORCE_VK_VSH_VS_SIZE, &s_vk.vsh_vs);
     if (result.status != BRUTEFORCE_RENDERER_STARTUP_SUCCESS) return result;
@@ -5886,6 +6189,7 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
         !parse_bool_option("RECOMP_GPU_MIPS", 0, &s_vk.texture_mips, &result) ||
         !parse_bool_option("RECOMP_GPU_ANISO", 0, &s_vk.texture_aniso, &result) ||
         !parse_bool_option("RECOMP_VULKAN_PRESENT", 0, &s_vk.native_present, &result) ||
+        !parse_bool_option("RECOMP_VULKAN_FIXED_SHADERS", 1, &s_vk.fixed_shaders, &result) ||
         !parse_device_option(&requested_device, &requested, &result) ||
         !check_option_support(&result))
         return result;
@@ -6084,6 +6388,7 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
     }
     s_vk.physical_device = devices[chosen];
     s_vk.queue_family = chosen_family;
+    query_float_controls();
     free(devices);
     devices = NULL;
     features13.dynamicRendering = VK_TRUE;
@@ -6153,7 +6458,7 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
     fprintf(stderr, "[GPU-Vulkan] device=\"%s\" vendor=0x%04X device=0x%04X"
                     " api=%u.%u.%u driver=0x%08X queue=%u DXC=%s"
                     " validation=%s mips=%s presentation=%s scale=%.3f"
-                    " zpass=%s texture-decode=cpu anisotropy=%s\n",
+                    " zpass=%s texture-decode=cpu anisotropy=%s shaders=%s\n",
             s_vk.properties.deviceName, s_vk.properties.vendorID,
             s_vk.properties.deviceID,
             VK_API_VERSION_MAJOR(s_vk.properties.apiVersion),
@@ -6164,7 +6469,8 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
             s_vk.texture_mips ? "on" : "off",
             s_vk.native_present ? "native" : "cpu", gpu_scale_value(),
             s_vk.zpass_async ? "async" : "sync",
-            s_vk.texture_aniso ? "8x" : "off");
+            s_vk.texture_aniso ? "8x" : "off",
+            s_vk.fixed_shaders ? "per-state" : "interpreted");
     if (gpu_scale_native() && !gpu_scale_fixed_output(NULL, NULL) &&
         !s_vk.present_registered)
         fprintf(stderr, "[GPU-SCALE] Vulkan native scale follows the"
@@ -6335,6 +6641,11 @@ void bruteforce_vulkan_test_pipeline_stats(unsigned *count, double *total_ms,
         *total_ms = s_vk.pipeline_create_ms;
     if (max_ms)
         *max_ms = s_vk.pipeline_create_max_ms;
+}
+
+void bruteforce_vulkan_test_fixed_shaders(int enabled)
+{
+    s_vk.fixed_shaders = enabled;
 }
 
 void bruteforce_vulkan_test_zpass_poll_stats(uint64_t *deferred)

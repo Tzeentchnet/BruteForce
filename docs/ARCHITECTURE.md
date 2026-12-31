@@ -65,7 +65,7 @@ through the existing local extended seam. The same default-off mip switch used
 by D3D11 exposes supplied 2D/cube chains through Vulkan. Its exact image cache
 and compatible full/self/subregion color-target aliases reach a near-matched
 retail Basic Controls capture. Eligible untransformed vertex-program batches
-now use a static SPIR-V interpreter with gathered float inputs and an opt-in
+now run as SPIR-V made for each program, with gathered float inputs and an opt-in
 compute readback verifier; direct raw guest-stream fetch, native presentation
 and broader state/scene parity remain open. Vulkan color surfaces also retain
 a guest shadow: clean CPU/PVIDEO changes survive readback and are uploaded

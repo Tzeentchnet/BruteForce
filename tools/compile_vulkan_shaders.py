@@ -11,6 +11,7 @@ from dependencies import DXC_TAG
 from embed_fsr1 import read_verified
 
 
+# Name, entry point, profile, then any extra compiler arguments.
 SHADERS = (
     ("bruteforce_vk_base_vs", "base_vs", "vs_6_0"),
     ("bruteforce_vk_base_ps", "base_ps", "ps_6_0"),
@@ -18,6 +19,8 @@ SHADERS = (
     ("bruteforce_vk_clear_ps", "clear_ps", "ps_6_0"),
     ("bruteforce_vk_extended_vs", "extended_vs", "vs_6_0"),
     ("bruteforce_vk_extended_ps", "extended_ps", "ps_6_0"),
+    ("bruteforce_vk_extended_fixed_ps", "extended_ps", "ps_6_0",
+     "-DFIXED_DRAW_STATE"),
     ("bruteforce_vk_vsh_vs", "vsh_vs", "vs_6_0"),
     ("bruteforce_vk_vsh_gs", "vsh_gs", "gs_6_0"),
     ("bruteforce_vk_vsh_verify_cs", "vsh_verify_cs", "cs_6_0"),
@@ -114,9 +117,9 @@ def main(argv=None):
     present_flags = (*PRESENT_FLAGS, "-I", str(args.fsr1_dir))
     with tempfile.TemporaryDirectory(prefix="bruteforce-vulkan-shaders-") as temp:
         compiled = []
-        for name, entry, profile in SHADERS:
-            binary = Path(temp) / f"{entry}.spv"
-            compile_shader(args.dxc, args.source, entry, profile, binary)
+        for name, entry, profile, *extra in SHADERS:
+            binary = Path(temp) / f"{name}.spv"
+            compile_shader(args.dxc, args.source, entry, profile, binary, extra)
             compiled.append((name, binary))
         for name, entry, profile in PRESENT_SHADERS:
             binary = Path(temp) / f"{entry}.spv"

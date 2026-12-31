@@ -163,8 +163,7 @@ cbuffer ExtendedConstants {
     uint4 x_color_ocw[2];
     uint4 x_alpha_ocw[2];
     uint4 x_final_control;
-    uint4 x_texture_state;
-    uint4 x_clip_state;
+    uint4 x_draw_state;         /* clip planes, textures, alpha function */
     uint4 x_vsh_data;
     uint4 x_vsh_state;
     float4 x_vsh_info;
@@ -693,58 +692,84 @@ float4 sample_cube_stage(uint stage, float3 direction)
     return texture_cube3.Sample(sampler3, direction);
 }
 
-float map_combiner_input(float value, uint mapping)
+/*
+ * The state of a draw that decides which of extended_ps's paths a pixel takes.
+ * extended_ps reads it from the draw's uniforms and so interprets any state,
+ * one decision after another in every pixel. Compiled again with
+ * FIXED_DRAW_STATE, the same source takes it from specialization constants:
+ * the driver then sees one state's arithmetic and nothing else. The order of
+ * the constants is VulkanFixedState in vulkan_backend.c.
+ */
+#ifdef FIXED_DRAW_STATE
+[[vk::constant_id(0)]] const uint state_final0 = 0;
+[[vk::constant_id(1)]] const uint state_final1 = 0;
+[[vk::constant_id(2)]] const uint state_control = 0;
+[[vk::constant_id(3)]] const uint state_stage_program = 0;
+[[vk::constant_id(4)]] const uint state_textures = 0;
+[[vk::constant_id(5)]] const uint state_clip_planes = 0;
+[[vk::constant_id(6)]] const uint state_alpha_function = 7;
+[[vk::constant_id(7)]] const uint state_window_clip = 0;
+#define STATE_STAGE(n, a, b, c, d) \
+    [[vk::constant_id(a)]] const uint state_color_icw##n = 0; \
+    [[vk::constant_id(b)]] const uint state_alpha_icw##n = 0; \
+    [[vk::constant_id(c)]] const uint state_color_ocw##n = 0; \
+    [[vk::constant_id(d)]] const uint state_alpha_ocw##n = 0;
+STATE_STAGE(0, 8, 16, 24, 32)
+STATE_STAGE(1, 9, 17, 25, 33)
+STATE_STAGE(2, 10, 18, 26, 34)
+STATE_STAGE(3, 11, 19, 27, 35)
+STATE_STAGE(4, 12, 20, 28, 36)
+STATE_STAGE(5, 13, 21, 29, 37)
+STATE_STAGE(6, 14, 22, 30, 38)
+STATE_STAGE(7, 15, 23, 31, 39)
+#else
+#define state_final0 x_final_control.x
+#define state_final1 x_final_control.y
+#define state_control x_final_control.z
+#define state_stage_program x_final_control.w
+#define state_clip_planes x_draw_state.x
+#define state_textures x_draw_state.y
+#define state_alpha_function x_draw_state.z
+#define state_window_clip window_info.x
+#endif
+
+static float4 registers[16];
+
+/* These choose between values with select, not with branches: a branch for each
+ * case made the fixed form five times as large, and as slow to compile. */
+float3 map_combiner_input(float3 value, uint mapping)
 {
-    float positive = max(value, 0.0);
-    if (mapping == 0)
-        return positive;
-    if (mapping == 1)
-        return 1.0 - saturate(value);
-    if (mapping == 2)
-        return 2.0 * positive - 1.0;
-    if (mapping == 3)
-        return -2.0 * positive + 1.0;
-    if (mapping == 4)
-        return positive - 0.5;
-    if (mapping == 5)
-        return -positive + 0.5;
-    if (mapping == 6)
-        return value;
-    return -value;
+    float3 positive = max(value, 0.0);
+    float3 mapped = select(mapping == 6, value, -value);
+    mapped = select(mapping == 5, -positive + 0.5, mapped);
+    mapped = select(mapping == 4, positive - 0.5, mapped);
+    mapped = select(mapping == 3, -2.0 * positive + 1.0, mapped);
+    mapped = select(mapping == 2, 2.0 * positive - 1.0, mapped);
+    mapped = select(mapping == 1, 1.0 - saturate(value), mapped);
+    return select(mapping == 0, positive, mapped);
 }
 
-float3 read_combiner_rgb(float4 registers[16], uint input)
+float3 read_combiner_rgb(uint input)
 {
-    float3 value = (input & 0x10) != 0
-                 ? registers[input & 0xF].aaa
-                 : registers[input & 0xF].rgb;
-    uint mapping = (input >> 5) & 7;
-    return float3(map_combiner_input(value.x, mapping),
-                  map_combiner_input(value.y, mapping),
-                  map_combiner_input(value.z, mapping));
+    float4 value = registers[input & 0xF];
+    return map_combiner_input(
+        select((input & 0x10) != 0, value.aaa, value.rgb), (input >> 5) & 7);
 }
 
-float read_combiner_alpha(float4 registers[16], uint input)
+float read_combiner_alpha(uint input)
 {
-    float value = (input & 0x10) != 0
-                ? registers[input & 0xF].a
-                : registers[input & 0xF].b;
-    return map_combiner_input(value, (input >> 5) & 7);
+    float4 value = registers[input & 0xF];
+    return map_combiner_input(
+        select((input & 0x10) != 0, value.aaa, value.bbb), (input >> 5) & 7).x;
 }
 
 float3 map_combiner_output(float3 value, uint mapping)
 {
-    if (mapping == 0x08)
-        return value - 0.5;
-    if (mapping == 0x10)
-        return value * 2.0;
-    if (mapping == 0x18)
-        return (value - 0.5) * 2.0;
-    if (mapping == 0x20)
-        return value * 4.0;
-    if (mapping == 0x30)
-        return value * 0.5;
-    return value;
+    float3 mapped = select(mapping == 0x30, value * 0.5, value);
+    mapped = select(mapping == 0x20, value * 4.0, mapped);
+    mapped = select(mapping == 0x18, (value - 0.5) * 2.0, mapped);
+    mapped = select(mapping == 0x10, value * 2.0, mapped);
+    return select(mapping == 0x08, value - 0.5, mapped);
 }
 
 uint packed_combiner_word(uint4 first, uint4 second, uint index)
@@ -752,23 +777,98 @@ uint packed_combiner_word(uint4 first, uint4 second, uint index)
     return index < 4 ? first[index] : second[index - 4];
 }
 
+void run_combiner_stage(uint stage, uint color_icw, uint alpha_icw,
+                        uint color_ocw, uint alpha_ocw)
+{
+    uint control_flags = state_control >> 8;
+    uint color_flags = color_ocw >> 12;
+    uint alpha_flags = alpha_ocw >> 12;
+    bool mux = select((control_flags & 1) != 0,
+                      registers[12].a >= 0.5,
+                      (((int)(registers[12].a * 255.0)) & 1) != 0);
+    registers[1] = x_c0[select((control_flags & 0x010) != 0, stage, 0u)];
+    registers[2] = x_c1[select((control_flags & 0x100) != 0, stage, 0u)];
+
+    float3 a = read_combiner_rgb(color_icw >> 24);
+    float3 b = read_combiner_rgb(color_icw >> 16);
+    float3 c = read_combiner_rgb(color_icw >> 8);
+    float3 d = read_combiner_rgb(color_icw);
+    float alpha_a = read_combiner_alpha(alpha_icw >> 24);
+    float alpha_b = read_combiner_alpha(alpha_icw >> 16);
+    float alpha_c = read_combiner_alpha(alpha_icw >> 8);
+    float alpha_d = read_combiner_alpha(alpha_icw);
+    float3 product_ab = select((color_flags & 2) != 0, dot(a, b).xxx, a * b);
+    float3 product_cd = select((color_flags & 1) != 0, dot(c, d).xxx, c * d);
+    float3 sum = select((color_flags & 4) != 0,
+                        select(mux, product_cd, product_ab),
+                        product_ab + product_cd);
+    float3 output_ab = clamp(
+        map_combiner_output(product_ab, color_flags & 0x38), -1.0, 1.0);
+    float3 output_cd = clamp(
+        map_combiner_output(product_cd, color_flags & 0x38), -1.0, 1.0);
+    float3 output_sum = clamp(
+        map_combiner_output(sum, color_flags & 0x38), -1.0, 1.0);
+    float alpha_product_ab = alpha_a * alpha_b;
+    float alpha_product_cd = alpha_c * alpha_d;
+    float alpha_sum = select((alpha_flags & 4) != 0,
+                             select(mux, alpha_product_cd, alpha_product_ab),
+                             alpha_product_ab + alpha_product_cd);
+    float output_alpha_ab = clamp(
+        map_combiner_output(alpha_product_ab.xxx, alpha_flags & 0x38).x,
+        -1.0, 1.0);
+    float output_alpha_cd = clamp(
+        map_combiner_output(alpha_product_cd.xxx, alpha_flags & 0x38).x,
+        -1.0, 1.0);
+    float output_alpha_sum = clamp(
+        map_combiner_output(alpha_sum.xxx, alpha_flags & 0x38).x,
+        -1.0, 1.0);
+    uint destination;
+
+    destination = (color_ocw >> 4) & 0xF;
+    if (destination != 0) {
+        registers[destination].rgb = output_ab;
+        if ((color_flags & 0x80) != 0)
+            registers[destination].a = output_ab.b;
+    }
+    destination = color_ocw & 0xF;
+    if (destination != 0) {
+        registers[destination].rgb = output_cd;
+        if ((color_flags & 0x40) != 0)
+            registers[destination].a = output_cd.b;
+    }
+    destination = (color_ocw >> 8) & 0xF;
+    if (destination != 0)
+        registers[destination].rgb = output_sum;
+    destination = (alpha_ocw >> 4) & 0xF;
+    if (destination != 0)
+        registers[destination].a = output_alpha_ab;
+    destination = alpha_ocw & 0xF;
+    if (destination != 0)
+        registers[destination].a = output_alpha_cd;
+    destination = (alpha_ocw >> 8) & 0xF;
+    if (destination != 0)
+        registers[destination].a = output_alpha_sum;
+    registers[0] = 0.0;
+}
+
 float4 extended_ps(ExtendedPixelInput input) : SV_Target
 {
-    clip(window_allows(input.position.xy) ? 1.0f : -1.0f);
+    if (state_window_clip != 0)
+        clip(window_allows(input.position.xy) ? 1.0f : -1.0f);
     float4 coordinates[4] = { input.tc0, input.tc1, input.tc2, input.tc3 };
     float4 sampled[4];
-    float4 registers[16];
     uint stage;
 
     [unroll]
     for (stage = 0; stage < 4; ++stage) {
-        uint mode = (x_final_control.w >> (stage * 5)) & 0x1F;
+        uint mode = (state_stage_program >> (stage * 5)) & 0x1F;
+        uint texture_flags = state_textures >> (stage * 3);
         if (mode == 0) {
             sampled[stage] = float4(0.0, 0.0, 0.0, 1.0);
         } else if (mode >= 1 && mode <= 3) {
-            if ((x_texture_state[stage] & 1) == 0) {
+            if ((texture_flags & 1) == 0) {
                 sampled[stage] = 1.0;
-            } else if (mode == 3 && (x_texture_state[stage] & 4) != 0) {
+            } else if (mode == 3 && (texture_flags & 4) != 0) {
                 sampled[stage] =
                     sample_cube_stage(stage, coordinates[stage].xyz);
             } else {
@@ -780,7 +880,7 @@ float4 extended_ps(ExtendedPixelInput input) : SV_Target
                             ? coordinates[stage].w : 1.0;
                     uv = coordinates[stage].xy / q;
                 }
-                if ((x_texture_state[stage] & 2) == 0)
+                if ((texture_flags & 2) == 0)
                     uv *= x_texture_info[stage].xy;
                 sampled[stage] = sample_texture_stage(stage, uv);
             }
@@ -791,7 +891,7 @@ float4 extended_ps(ExtendedPixelInput input) : SV_Target
             [unroll]
             for (uint component = 0; component < 4; ++component) {
                 bool discard_nonnegative =
-                    ((x_clip_state.x >> (stage * 4 + component)) & 1) != 0;
+                    ((state_clip_planes >> (stage * 4 + component)) & 1) != 0;
                 if (discard_nonnegative
                         ? coordinates[stage][component] >= 0.0
                         : coordinates[stage][component] < 0.0)
@@ -812,97 +912,38 @@ float4 extended_ps(ExtendedPixelInput input) : SV_Target
     registers[9] = sampled[1];
     registers[10] = sampled[2];
     registers[11] = sampled[3];
-    registers[12].a = (x_final_control.w & 0x1F) != 0
+    registers[12].a = (state_stage_program & 0x1F) != 0
                     ? sampled[0].a : 1.0;
 
-    uint count = min(x_final_control.z & 0xFF, 8);
-    uint control_flags = x_final_control.z >> 8;
+    uint count = min(state_control & 0xFF, 8);
+#ifdef FIXED_DRAW_STATE
+#define RUN_FIXED_STAGE(n) \
+    if (count > n) \
+        run_combiner_stage(n, state_color_icw##n, state_alpha_icw##n, \
+                           state_color_ocw##n, state_alpha_ocw##n);
+    RUN_FIXED_STAGE(0)
+    RUN_FIXED_STAGE(1)
+    RUN_FIXED_STAGE(2)
+    RUN_FIXED_STAGE(3)
+    RUN_FIXED_STAGE(4)
+    RUN_FIXED_STAGE(5)
+    RUN_FIXED_STAGE(6)
+    RUN_FIXED_STAGE(7)
+#else
     [loop]
-    for (stage = 0; stage < count; ++stage) {
-        uint color_icw = packed_combiner_word(
-            x_color_icw[0], x_color_icw[1], stage);
-        uint alpha_icw = packed_combiner_word(
-            x_alpha_icw[0], x_alpha_icw[1], stage);
-        uint color_ocw = packed_combiner_word(
-            x_color_ocw[0], x_color_ocw[1], stage);
-        uint alpha_ocw = packed_combiner_word(
-            x_alpha_ocw[0], x_alpha_ocw[1], stage);
-        uint color_flags = color_ocw >> 12;
-        uint alpha_flags = alpha_ocw >> 12;
-        bool mux = (control_flags & 1) != 0
-                 ? registers[12].a >= 0.5
-                 : (((int)(registers[12].a * 255.0)) & 1) != 0;
-        registers[1] = x_c0[(control_flags & 0x010) != 0 ? stage : 0];
-        registers[2] = x_c1[(control_flags & 0x100) != 0 ? stage : 0];
-
-        float3 a = read_combiner_rgb(registers, color_icw >> 24);
-        float3 b = read_combiner_rgb(registers, color_icw >> 16);
-        float3 c = read_combiner_rgb(registers, color_icw >> 8);
-        float3 d = read_combiner_rgb(registers, color_icw);
-        float alpha_a = read_combiner_alpha(registers, alpha_icw >> 24);
-        float alpha_b = read_combiner_alpha(registers, alpha_icw >> 16);
-        float alpha_c = read_combiner_alpha(registers, alpha_icw >> 8);
-        float alpha_d = read_combiner_alpha(registers, alpha_icw);
-        float3 product_ab = (color_flags & 2) != 0
-                          ? dot(a, b).xxx : a * b;
-        float3 product_cd = (color_flags & 1) != 0
-                          ? dot(c, d).xxx : c * d;
-        float3 sum = (color_flags & 4) != 0
-                   ? (mux ? product_cd : product_ab)
-                   : product_ab + product_cd;
-        float3 output_ab = clamp(
-            map_combiner_output(product_ab, color_flags & 0x38), -1.0, 1.0);
-        float3 output_cd = clamp(
-            map_combiner_output(product_cd, color_flags & 0x38), -1.0, 1.0);
-        float3 output_sum = clamp(
-            map_combiner_output(sum, color_flags & 0x38), -1.0, 1.0);
-        float alpha_product_ab = alpha_a * alpha_b;
-        float alpha_product_cd = alpha_c * alpha_d;
-        float alpha_sum = (alpha_flags & 4) != 0
-                        ? (mux ? alpha_product_cd : alpha_product_ab)
-                        : alpha_product_ab + alpha_product_cd;
-        float output_alpha_ab = clamp(
-            map_combiner_output(alpha_product_ab.xxx, alpha_flags & 0x38).x,
-            -1.0, 1.0);
-        float output_alpha_cd = clamp(
-            map_combiner_output(alpha_product_cd.xxx, alpha_flags & 0x38).x,
-            -1.0, 1.0);
-        float output_alpha_sum = clamp(
-            map_combiner_output(alpha_sum.xxx, alpha_flags & 0x38).x,
-            -1.0, 1.0);
-        uint destination;
-
-        destination = (color_ocw >> 4) & 0xF;
-        if (destination != 0) {
-            registers[destination].rgb = output_ab;
-            if ((color_flags & 0x80) != 0)
-                registers[destination].a = output_ab.b;
-        }
-        destination = color_ocw & 0xF;
-        if (destination != 0) {
-            registers[destination].rgb = output_cd;
-            if ((color_flags & 0x40) != 0)
-                registers[destination].a = output_cd.b;
-        }
-        destination = (color_ocw >> 8) & 0xF;
-        if (destination != 0)
-            registers[destination].rgb = output_sum;
-        destination = (alpha_ocw >> 4) & 0xF;
-        if (destination != 0)
-            registers[destination].a = output_alpha_ab;
-        destination = alpha_ocw & 0xF;
-        if (destination != 0)
-            registers[destination].a = output_alpha_cd;
-        destination = (alpha_ocw >> 8) & 0xF;
-        if (destination != 0)
-            registers[destination].a = output_alpha_sum;
-        registers[0] = 0.0;
-    }
+    for (stage = 0; stage < count; ++stage)
+        run_combiner_stage(
+            stage,
+            packed_combiner_word(x_color_icw[0], x_color_icw[1], stage),
+            packed_combiner_word(x_alpha_icw[0], x_alpha_icw[1], stage),
+            packed_combiner_word(x_color_ocw[0], x_color_ocw[1], stage),
+            packed_combiner_word(x_alpha_ocw[0], x_alpha_ocw[1], stage));
+#endif
 
     float4 color;
-    if (x_final_control.x != 0 || x_final_control.y != 0) {
-        uint final0 = x_final_control.x;
-        uint final1 = x_final_control.y;
+    if (state_final0 != 0 || state_final1 != 0) {
+        uint final0 = state_final0;
+        uint final1 = state_final1;
         uint final_flags = final1 & 0xFF;
         registers[1] = x_final_c0;
         registers[2] = x_final_c1;
@@ -912,25 +953,24 @@ float4 extended_ps(ExtendedPixelInput input) : SV_Target
                      ? 1.0 - registers[12].rgb : registers[12].rgb;
         registers[14] = float4((final_flags & 0x80) != 0
                               ? saturate(sum_a + sum_b) : sum_a + sum_b, 0.0);
-        float3 e = read_combiner_rgb(registers, final1 >> 24);
-        float3 f = read_combiner_rgb(registers, final1 >> 16);
+        float3 e = read_combiner_rgb(final1 >> 24);
+        float3 f = read_combiner_rgb(final1 >> 16);
         registers[15] = float4(e * f, 0.0);
-        float3 a = read_combiner_rgb(registers, final0 >> 24);
-        float3 b = read_combiner_rgb(registers, final0 >> 16);
-        float3 c = read_combiner_rgb(registers, final0 >> 8);
-        float3 d = read_combiner_rgb(registers, final0);
-        float alpha = read_combiner_alpha(registers, final1 >> 8);
+        float3 a = read_combiner_rgb(final0 >> 24);
+        float3 b = read_combiner_rgb(final0 >> 16);
+        float3 c = read_combiner_rgb(final0 >> 8);
+        float3 d = read_combiner_rgb(final0);
+        float alpha = read_combiner_alpha(final1 >> 8);
         color = saturate(float4(d + c * (1.0 - a) + b * a, alpha));
     } else {
         color = saturate(registers[12]);
     }
 
-    if (x_alpha.z > 0.5) {
+    if (state_alpha_function != 7) {
         int value = (int)(color.a * 255.0 + 0.5);
         int reference = (int)x_alpha.y;
-        int function = (int)x_alpha.x;
-        bool pass = function == 7
-            || (function == 1 && value < reference)
+        uint function = state_alpha_function;
+        bool pass = (function == 1 && value < reference)
             || (function == 2 && value == reference)
             || (function == 3 && value <= reference)
             || (function == 4 && value > reference)

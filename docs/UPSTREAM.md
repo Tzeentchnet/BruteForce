@@ -2733,8 +2733,12 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     wholesale. Keep a narrow project adapter until official extensions land.
     The current Vulkan adapter registers official `Nv2aBackend` and uses the
     existing local transformed-draw, untransformed vertex-program, readback
-    and visibility callbacks. Eligible programs run in a static SPIR-V
-    interpreter from framework-gathered inputs; `vsh_raw_ok` stays unset and
+    and visibility callbacks. Eligible programs run on the GPU from
+    framework-gathered inputs. Until 2026-12-30 one static SPIR-V shader
+    interpreted them; on a slow GPU that cost 0.1 to 2 microseconds per
+    vertex, so [vsh_spirv.c](../src/gpu/vsh_spirv.c) now translates each
+    program to SPIR-V. It holds no title addresses, needs no runtime compiler
+    and is a candidate of its own; `vsh_raw_ok` stays unset and
     constant-writing programs keep CPU fallback. This is evidence for
     independently shaped optional state/visibility extensions, not a proposal
     to upstream the bundled seam. Presentation remains outside `Nv2aBackend`:

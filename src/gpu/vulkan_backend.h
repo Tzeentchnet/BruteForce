@@ -40,6 +40,7 @@ void bruteforce_vulkan_test_submission_stats(uint64_t *draws,
                                              uint64_t *max_batch_operations);
 void bruteforce_vulkan_test_pipeline_stats(unsigned *count, double *total_ms,
                                            double *max_ms);
+void bruteforce_vulkan_test_fixed_shaders(int enabled);
 void bruteforce_vulkan_test_zpass_poll_stats(uint64_t *deferred);
 void bruteforce_vulkan_test_set_oldest_zpass_age(double age_ms);
 void bruteforce_vulkan_test_zpass(int op);

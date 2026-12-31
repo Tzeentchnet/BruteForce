@@ -57,8 +57,10 @@ Vulkan 1.3 backend now implements the base contract, CPU-transformed extended
 batches, four texture stages, register combiners, cube maps, precise
 visibility, render scaling and mandatory guest readback. Since 2026-12-14
 both launchers offer it as an experimental renderer.
-Eligible untransformed vertex-program batches also run in a static SPIR-V
-interpreter from gathered float inputs, with a compute readback verifier.
+Eligible untransformed vertex-program batches also run on the GPU from gathered
+float inputs, with a compute readback verifier. Since 2026-12-30 each vertex
+program and each combiner state gets its own shader; before, one shader
+interpreted them for every vertex and pixel.
 The mip switch, which the launchers turn on, also exposes supplied 2D/cube
 chains. Its captured Basic Controls frame is near the matched D3D11 output,
 and reviewed movement guest-surface captures now retain the same tutorial
@@ -116,6 +118,7 @@ and [packed-alias investigation](./FINDINGS.md#packed-depthstencil-aliases-and-s
 | D3D11 seed/readback/final resolves | [render_scale_d3d11.c](../src/gpu/render_scale_d3d11.c), [render_scale_d3d11.h](../src/gpu/render_scale_d3d11.h) |
 | Vulkan scaled surfaces and seed/readback resolves | [vulkan_backend.c](../src/gpu/vulkan_backend.c), [vulkan_base.hlsl](../src/gpu/vulkan_base.hlsl) |
 | Build-time SPIR-V | [compile_vulkan_shaders.py](../tools/compile_vulkan_shaders.py) |
+| Vulkan vertex-program translation to SPIR-V | [vsh_spirv.c](../src/gpu/vsh_spirv.c), [vsh_spirv.h](../src/gpu/vsh_spirv.h) |
 | FSR 1 source, its embedding and the D3D11 filter diagnostics | [fidelityfx_fsr](../src/fidelityfx_fsr/NOTICE.md), [embed_fsr1.py](../tools/embed_fsr1.py), [upscale_diag_d3d11.c](../src/gpu/upscale_diag_d3d11.c) |
 | GPU time per flip, both GPU renderers | [gpu_frame_time.c](../src/gpu/gpu_frame_time.c) |
 | Texture layout, decode and sampling | [texture_layout.c](../src/gpu/texture_layout.c), [texture_filter.c](../src/gpu/texture_filter.c), [texture_decode.c](../src/gpu/texture_decode.c), [texture_sampler.c](../src/gpu/texture_sampler.c), [guest_snapshot.c](../src/gpu/guest_snapshot.c), [d3d11_backend.c](../src/gpu/d3d11_backend.c), [vulkan_backend.c](../src/gpu/vulkan_backend.c) |
@@ -506,7 +509,7 @@ four coordinate sets.
 
 Eligible `draw_vsh` batches instead upload the NV2A instructions, 192
 constants, gathered float inputs and a remapped 32-bit triangle index list.
-A statically compiled SPIR-V interpreter implements the same source mux,
+A shader made for that program implements the same source mux,
 swizzle, negation, temporary/output register, MAC/ILU, relative-constant,
 mask, `+0` W, AA, near-clip, depth, color, fog and texture-coordinate rules as
 the D3D11 generator. A geometry stage drops the whole triangle when any
@@ -515,12 +518,13 @@ does not claim raw stream support; leaving `vsh_raw_ok` unset preserves the
 framework's gathered-input and CPU-fallback rules.
 
 When `RECOMP_GPU_VSH_VERIFY=<n>` is active, the backend retains only the last
-selected batch, re-runs the same interpreter in a compute shader, waits for
+selected batch, re-runs the same program in a compute shader, waits for
 that diagnostic dispatch and maps `Nv2aXVsOut` back to executor coordinates.
 Normal draws allocate no verification output and add no verification wait.
 
-One static extended pixel shader interprets up to eight general register
-combiner stages and the final combiner from an aligned uniform buffer. It
+The extended pixel shader runs up to eight general register combiner stages
+and the final combiner. Which operations it runs is fixed when its pipeline is
+made; constants and colours still come from an aligned uniform buffer. It
 implements projected/normalized 2D sampling, native cube sampling,
 passthrough, clip-plane modes, per-stage constants, mux/dot/output mappings,
 final-combiner inputs and alpha test. Four image/sampler pairs, four cube
@@ -541,23 +545,40 @@ interval was only 1.261 flips/s and is not A/B/A performance evidence.
 
 ### Shader and dependency policy
 
-**As built.** All Vulkan shaders are static HLSL, compiled to SPIR-V when
-the project is built. They interpret the NV2A vertex program and combiner
-state from buffers, so there is no per-program or per-combiner shader and no
-runtime compiler. D3D11 instead generates HLSL per vertex program and
-combiner state ([vsh_hlsl.c](../src/gpu/vsh_hlsl.c),
-[rc_hlsl.c](../src/gpu/rc_hlsl.c)) and compiles it with `D3DCompile`. The two
-paths therefore hold separate implementations of the same NV2A rules, kept
-in agreement by the shared fixtures and by `RECOMP_GPU_VSH_VERIFY`.
+**As built (since 2026-12-30).** Vulkan makes a shader for each vertex program
+and each combiner state, without a shader compiler at run time:
+
+- **Pixels.** The HLSL combiner shader is compiled to SPIR-V when the project is
+  built. A second build of it takes the draw's state (combiner operations,
+  texture modes, clip planes, alpha test) from 40 specialization constants. The
+  driver removes everything that state does not use when the pipeline is made.
+- **Vertices.** [vsh_spirv.c](../src/gpu/vsh_spirv.c) writes a SPIR-V module for
+  each NV2A program directly. Every sum and product is marked `NoContraction`,
+  and the module asks for signed zeros, infinities and NaNs to be kept where the
+  device supports that. Without the second, the sign of zero was lost on AMD.
+- **When.** Each is made on the NV2A thread at its first draw, which waits for
+  it. Drivers keep the result on disk, so a later launch is quick
+  ([timings](FINDINGS.md#2026-12-30-why-vulkan-was-slow-two-shader-interpreters)).
+- **The interpreters remain.** `RECOMP_VULKAN_FIXED_SHADERS=0` uses the older
+  shaders, which read the program and state from buffers for every vertex and
+  pixel. They are the reference in the tests. The renderer also goes back to
+  them, with one log line, if a driver refuses a specialised shader. The startup
+  line ends in `shaders=per-state` or `shaders=interpreted`.
+
+D3D11 generates HLSL per vertex program and combiner state
+([vsh_hlsl.c](../src/gpu/vsh_hlsl.c), [rc_hlsl.c](../src/gpu/rc_hlsl.c)) and
+compiles it with `D3DCompile`. The two renderers therefore hold separate
+implementations of the same NV2A rules, kept in agreement by the shared
+fixtures and by `RECOMP_GPU_VSH_VERIFY`.
 
 **Original policy, not implemented.** The 2026-11-20 plan was for Vulkan and
 D3D12 to share the D3D11 HLSL generators, with one pinned DXC version
-compiling the same generated source to SPIR-V and DXIL. That remains the
-option if interpretation proves too slow or when D3D12 starts; it is not a
-description of the current backend. D3D11 keeps `D3DCompile` until a
-separate, measured migration is justified.
+compiling the same generated source to SPIR-V and DXIL. Interpretation did
+prove too slow, but Vulkan was fixed without it, because it would mean
+shipping DXC with the game. It remains an option for D3D12. D3D11 keeps
+`D3DCompile` until a separate, measured migration is justified.
 
-If generated shaders are ever cached for Vulkan or D3D12, the cache identity
+If the project ever caches generated shaders for Vulkan or D3D12 itself, the cache identity
 must include at least the backend, DXC version, target
 environment/profile, compile flags, descriptor/root-signature ABI, generated
 source, and relevant renderer options. D3D11 bytecode is never reusable by
@@ -569,10 +590,10 @@ The build pins Vulkan-Headers `vulkan-sdk-1.4.363.0` at commit
 archive SHA-256 is
 `ad31b1fc8443175d204f77a611fdb3ef2ec42759bdc2f1167368de24a4a7e7f1`; the
 installer also verifies the header tree, required compiler files and archive
-extraction paths. Build-time DXC compiles 17 HLSL entry points to Vulkan 1.3
-SPIR-V: 12 from `vulkan_base.hlsl` (base, partial clear, extended, vertex
-program with its geometry stage and verifier, and the scale resolves) and
-five from `vulkan_present.hlsl` (the full-screen vertex shader, box,
+extraction paths. Build-time DXC compiles 17 HLSL entry points to 18 Vulkan 1.3
+SPIR-V modules: 12 from `vulkan_base.hlsl` (base, partial clear, extended, vertex
+program with its geometry stage and verifier, and the scale resolves), of
+which the extended pixel shader is compiled twice, and five from `vulkan_present.hlsl` (the full-screen vertex shader, box,
 Catmull-Rom, EASU and RCAS). Both `build.py` and direct CMake configuration
 compare the required extracted DXC files with the verified archive before
 executing the compiler. End users need no Vulkan SDK.
@@ -1377,13 +1398,23 @@ alike, while `RECOMP_GPU_VSH=0` showed nothing. Triangles wholly inside pass
 unchanged. `RECOMP_GPU_VSH_GS_CLIP=0` hands clipping back to the hardware on
 D3D11, for comparison.
 
-Vulkan uses a different compilation strategy under the same `draw_vsh`
-contract: one pinned, static interpreter shader consumes uploaded instructions
-and gathered float inputs. It does not advertise raw-stream support, compile
-per-program shaders, or add a worker dependency. Its compute verifier returns
-the same `Nv2aXVsOut` layout to the framework comparison. NVIDIA and AMD
-fixtures cover a known MOV program, exact position/color output, non-finite
-primitive rejection, and readback.
+Vulkan uses a different strategy under the same `draw_vsh` contract. It
+translates each program directly to SPIR-V when the program is first drawn
+([Shader and dependency policy](#shader-and-dependency-policy)). It has no
+worker, so that first draw waits, and it does not advertise raw-stream
+support. Its compute verifier returns the same `Nv2aXVsOut` layout to the
+framework comparison. NVIDIA and AMD fixtures cover a known MOV program, 72
+random programs against the CPU interpreter, non-finite primitive rejection,
+and readback.
+
+**A known difference from the CPU path (2026-12-30, unchanged).** After a vertex
+program, the framework's CPU `transform_vertex` replaces a w of +0 or +infinity
+with 1, and starts w at 1 if the program never writes it. Both GPU renderers
+replace only +0, and start w at 0, which then becomes 1 as well. So a triangle
+with a w of +infinity is drawn by the CPU, while the GPU renderers drop it. The
+framework's comment says that such a w comes from already transformed 2D and
+movie quads whose reciprocal w is 0, and that xemu draws them. Whether this game
+has any is unknown ([NEXTSTEPS](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)).
 
 Fixed-function batches are still transformed by the executor on the CPU
 before D3D11 receives them. The executor also rejects primitive types below
@@ -1834,7 +1865,8 @@ D3D11 path reads falls into one of four classes:
 | `RECOMP_GPU_ANISO` | Works with `RECOMP_GPU_MIPS=1`; otherwise inactive | 8x on eligible mipped samplers, with linear mip filtering as on D3D11 (F-V3, 2026-12-14). Startup then requires `samplerAnisotropy`, and a device without it is rejected with that reason. Alone, it logs that it is inactive. Oblique mip-probe fixture; invalid values fail closed. |
 | `RECOMP_GPU_TEX_DECODE` | Fails closed | Vulkan decodes textures on the CPU, which unset or `0` describes. |
 | `RECOMP_GPU_DEPTH_TEXTURE`, `RECOMP_GPU_STENCIL_ALIAS` | Fails closed | Experimental and D3D11-only. |
-| `RECOMP_GPU_PSCACHE` | Ignored | Shaders are SPIR-V compiled at build time; there is no `VkPipelineCache` persistence. Each pipeline creation is logged as a `[GPU-Vulkan-PIPELINE]` event with its flip and time (F-V3 step 3). |
+| `RECOMP_VULKAN_FIXED_SHADERS` | Vulkan only, on by default | `0` uses the interpreting shaders, for comparison: pixels then cost 100 times as much or more. Invalid values fail closed. |
+| `RECOMP_GPU_PSCACHE` | Ignored | Vulkan compiles no HLSL while the game runs, so there is nothing to cache. There is no `VkPipelineCache` persistence, but drivers keep their own. Each pipeline creation is logged as a `[GPU-Vulkan-PIPELINE]` event with its flip and time (F-V3 step 3). |
 | `RECOMP_GPU_DIRECT_PRESENT` | Ignored | `RECOMP_VULKAN_PRESENT` selects Vulkan presentation. |
 
 The successful fixture startup runs with the values a launcher sends for

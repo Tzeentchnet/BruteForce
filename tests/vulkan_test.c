@@ -8,6 +8,7 @@
 
 #include "kernel.h"
 #include "nv2a_backend.h"
+#include "nv2a_vsh_interp.h"
 #include "xbox_memory_layout.h"
 #include "gpu/vulkan_backend.h"
 #include "gpu/vulkan_present.h"
@@ -2190,11 +2191,18 @@ static int run_native_tests(const char *xbe_path)
 
 /* F-V1: each option the Direct3D 11 backend reads either works on Vulkan,
  * fails startup when requested, or is validated and ignored with a log
- * line. These probes stop before the loader, so they need no device. */
+ * line. These probes stop before the loader, so they need no device. The
+ * option gets back the value this run was started with. */
 static int expect_invalid_option(const char *name, const char *value)
 {
     BruteforceRendererStartupResult result;
+    const char *current = getenv(name);
+    char previous[64] = "";
     int ok;
+    if (current && strcpy_s(previous, sizeof previous, current) != 0) {
+        fprintf(stderr, "FAIL: %s is too long to keep\n", name);
+        return 0;
+    }
     if (_putenv_s(name, value) != 0) {
         fprintf(stderr, "FAIL: set %s=%s\n", name, value);
         return 0;
@@ -2208,7 +2216,7 @@ static int expect_invalid_option(const char *name, const char *value)
         fprintf(stderr, "FAIL: %s=%s should stop Vulkan startup at options;"
                         " got status %d at %s: %s\n",
                 name, value, (int)result.status, result.stage, result.reason);
-    _putenv_s(name, "");
+    _putenv_s(name, previous);
     return ok;
 }
 
@@ -2233,6 +2241,8 @@ static int run_option_matrix_tests(void)
               "an inapplicable Vulkan option rejects invalid values");
     CHECK(expect_invalid_option("RECOMP_GPU_ANISO", "invalid"),
           "an invalid anisotropy value fails before Vulkan startup");
+    CHECK(expect_invalid_option("RECOMP_VULKAN_FIXED_SHADERS", "invalid"),
+          "an invalid shader option fails before startup");
     CHECK(expect_invalid_option("RECOMP_GPU_ZPASS", "fast"),
           "an unknown visibility mode fails before Vulkan startup");
     return 1;
@@ -2583,6 +2593,772 @@ static int run_present_filter_failure_test(void)
     return 1;
 }
 
+static double cost_ms(void)
+{
+    LARGE_INTEGER now, frequency;
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    return (double)now.QuadPart * 1000.0 / (double)frequency.QuadPart;
+}
+
+static uint32_t s_random = 0x2545F491u;
+
+static uint32_t random_bits(void)
+{
+    s_random ^= s_random << 13;
+    s_random ^= s_random >> 17;
+    s_random ^= s_random << 5;
+    return s_random;
+}
+
+static float random_unit(void)
+{
+    return (float)(random_bits() >> 8) / 16777216.0f;
+}
+
+/* A state of the register combiners with every input, mapping, output scale
+ * and destination that the hardware has. */
+static void random_combiner(Nv2aCombiner *combiner)
+{
+    static const uint8_t destinations[] = { 0, 4, 5, 8, 9, 10, 11, 12, 12, 13 };
+    static const uint8_t scales[] = { 0x00, 0x08, 0x10, 0x18, 0x20, 0x30 };
+    unsigned stage, i;
+
+    memset(combiner, 0, sizeof *combiner);
+    combiner->control = 1u + random_bits() % 8u;
+    combiner->control |= (random_bits() % 4u ? 1u << 8 : 0) | (random_bits() & 0x11000u);
+    for (stage = 0; stage < 8; ++stage) {
+        uint32_t words[2];
+        combiner->color_icw[stage] = random_bits();
+        combiner->alpha_icw[stage] = random_bits();
+        for (i = 0; i < 2; ++i) {
+            words[i] = (uint32_t)destinations[random_bits() % sizeof destinations] |
+                       (uint32_t)destinations[random_bits() % sizeof destinations] << 4 |
+                       (uint32_t)destinations[random_bits() % sizeof destinations] << 8 |
+                       (uint32_t)scales[random_bits() % sizeof scales] << 12 |
+                       (random_bits() & (i ? 0x4000u : 0xC7000u));
+        }
+        combiner->color_ocw[stage] = words[0];
+        combiner->alpha_ocw[stage] = words[1];
+        combiner->factor0[stage] = random_bits();
+        combiner->factor1[stage] = random_bits();
+    }
+    if (random_bits() & 3u) {
+        combiner->final0 = random_bits();
+        combiner->final1 = random_bits();
+    }
+    combiner->final_c0 = random_bits();
+    combiner->final_c1 = random_bits();
+}
+
+/*
+ * Draws random states with the pixel shader made for each state, then with the
+ * one that interprets them all, and evaluates the same pixels with the CPU's
+ * combiners. Each state fills one cell of a grid; colours run across the cell
+ * and each texel covers one pixel.
+ */
+static int run_pixel_state_test(void)
+{
+    enum { CELL = 16, SIDE = 8, STATES = SIDE * SIDE, ROUNDS = 3, SIZE = CELL * SIDE };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x100000;
+    const uint32_t texture_va = XBOX_CONTIG_BASE + 0x200000;
+    static uint32_t drawn[2][SIZE * SIZE];
+    static struct {
+        Nv2aCombiner combiner;
+        float d0[3][4], d1[3][4], tc[3][4], fogc[4], fog[3];
+        uint32_t clip_modes, alpha_func, alpha_ref;
+        int alpha_test, window;
+    } cells[STATES], *cell;
+    const uint32_t background = 0xFF204060u;
+    unsigned worst[2] = { 0, 0 }, off_by_one[2] = { 0, 0 }, wrong[2] = { 0, 0 };
+    unsigned round, i, k, form, x, y, total = 0, kept = 0, pipelines[2];
+    uint32_t *texels, *pixels;
+    Nv2aRenderState state = default_state();
+    Nv2aSurface surface;
+    Nv2aXVertex quad[6];
+    Nv2aXBatch batch;
+
+    texels = (uint32_t *)((uintptr_t)texture_va + xbox_GetMemoryOffset());
+    pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
+    for (i = 0; i < 4 * CELL * CELL; ++i)
+        texels[i] = random_bits();
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIZE;
+    surface.pitch = SIZE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    set_clear_rect(0, 0, SIZE, SIZE);
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &state;
+    for (k = 0; k < 4; ++k) {
+        Nv2aTexture *texture = &batch.tex[k];
+        texture->offset = texture_va + k * CELL * CELL * 4;
+        texture->width = texture->height = CELL;
+        texture->pitch = CELL * 4;
+        texture->color = 0x12;
+        texture->addr_u = texture->addr_v = 1;
+        texture->levels = 1;
+        texture->filter = (1u << 16) | (1u << 24);
+    }
+    bruteforce_vulkan_test_pipeline_stats(&pipelines[0], NULL, NULL);
+    for (round = 0; round < ROUNDS; ++round) {
+        memset(cells, 0, sizeof cells);
+        for (i = 0; i < STATES; ++i) {
+            cell = &cells[i];
+            random_combiner(&cell->combiner);
+            for (k = 0; k < 4; ++k) {
+                static const uint8_t modes[] = { 1, 1, 3, 4, 5, 0 };
+                uint32_t mode = modes[random_bits() % sizeof modes];
+                cell->combiner.stage_program |= mode << (k * 5);
+            }
+            for (k = 0; k < 3; ++k) {
+                unsigned c;
+                for (c = 0; c < 4; ++c) {
+                    cell->d0[k][c] = random_unit();
+                    cell->d1[k][c] = random_unit();
+                    cell->tc[k][c] = random_unit() * 1.5f - 0.25f;
+                }
+                cell->fog[k] = random_unit();
+                cell->fogc[k] = random_unit();
+            }
+            cell->clip_modes = random_bits() & 0xFFFFu;
+            cell->alpha_test = random_bits() % 3u == 0;
+            cell->alpha_func = 0x200u + random_bits() % 8u;
+            cell->alpha_ref = random_bits() & 0xFFu;
+            cell->window = random_bits() % 4u == 0;
+        }
+        for (form = 0; form < 2; ++form) {
+            bruteforce_vulkan_test_fixed_shaders(form == 0);
+            surface.window_clip_enabled = 0;
+            bruteforce_vulkan_test_clear(&surface, &state, 0xF0, background, 0);
+            for (i = 0; i < STATES; ++i) {
+                const float left = (float)(i % SIDE * CELL);
+                const float top = (float)(i / SIDE * CELL);
+                cell = &cells[i];
+                memset(quad, 0, sizeof quad);
+                for (k = 0; k < 6; ++k) {
+                    unsigned corner = "012213"[k] - '0', c, t;
+                    Nv2aXVertex *vertex = &quad[k];
+                    const float u = corner & 1 ? 1.0f : 0.0f;
+                    const float v = corner & 2 ? 1.0f : 0.0f;
+                    vertex->x = left + u * CELL;
+                    vertex->y = top + v * CELL;
+                    vertex->rhw = 1.0f;
+                    for (c = 0; c < 4; ++c) {
+                        vertex->d0[c] = cell->d0[0][c] + u * (cell->d0[1][c] - cell->d0[0][c]) +
+                                        v * (cell->d0[2][c] - cell->d0[0][c]);
+                        vertex->d1[c] = cell->d1[0][c] + u * (cell->d1[1][c] - cell->d1[0][c]) +
+                                        v * (cell->d1[2][c] - cell->d1[0][c]);
+                    }
+                    vertex->fog = cell->fog[0] + u * (cell->fog[1] - cell->fog[0]) +
+                                  v * (cell->fog[2] - cell->fog[0]);
+                    for (t = 0; t < 4; ++t) {
+                        uint32_t mode = (cell->combiner.stage_program >> (t * 5)) & 0x1Fu;
+                        for (c = 0; c < 4; ++c)
+                            vertex->tc[t][c] =
+                                cell->tc[0][c] + u * (cell->tc[1][c] - cell->tc[0][c]) +
+                                v * (cell->tc[2][c] - cell->tc[0][c]);
+                        if (mode == 1 || mode == 3) {
+                            vertex->tc[t][0] = u * CELL;
+                            vertex->tc[t][1] = v * CELL;
+                            vertex->tc[t][2] = 0.0f;
+                            vertex->tc[t][3] = 1.0f;
+                        }
+                    }
+                }
+                for (k = 0; k < 4; ++k) {
+                    uint32_t mode = (cell->combiner.stage_program >> (k * 5)) & 0x1Fu;
+                    batch.tex_valid[k] = mode == 1 || mode == 3;
+                }
+                memcpy(batch.fogc, cell->fogc, sizeof batch.fogc);
+                batch.rc = &cell->combiner;
+                batch.clip_plane_mode = cell->clip_modes;
+                state.alpha_test_enable = cell->alpha_test;
+                state.alpha_func = cell->alpha_func;
+                state.alpha_ref = cell->alpha_ref;
+                surface.window_clip_enabled = cell->window;
+                memset(&surface.window_clip, 0, sizeof surface.window_clip);
+                if (cell->window) {     /* all but the cell's left quarter */
+                    uint32_t x0 = (uint32_t)left + CELL / 4;
+                    uint32_t x1 = (uint32_t)left + CELL - 1;
+                    for (k = 0; k < NV2A_WINDOW_CLIP_COUNT; ++k) {
+                        nv2a_window_clip_write(&surface.window_clip, 0, k, x0 | x1 << 16);
+                        nv2a_window_clip_write(&surface.window_clip, 1, k, (SIZE - 1) << 16);
+                    }
+                }
+                bruteforce_vulkan_test_xdraw(&surface, &batch);
+            }
+            CHECK(bruteforce_vulkan_test_readback(color_va), "read back random states");
+            memcpy(drawn[form], pixels, sizeof drawn[form]);
+        }
+        for (y = 0; y < SIZE; ++y)
+            for (x = 0; x < SIZE; ++x) {
+                const unsigned cx = x % CELL, cy = y % CELL;
+                const float u = (cx + 0.5f) / CELL, v = (cy + 0.5f) / CELL;
+                float v0[4], v1[4], fog[4], t[4][4], out[4];
+                uint32_t expected = 0;
+                int visible = 1, value;
+                unsigned c;
+                cell = &cells[y / CELL * SIDE + x / CELL];
+                for (c = 0; c < 4; ++c) {
+                    v0[c] = cell->d0[0][c] + u * (cell->d0[1][c] - cell->d0[0][c]) +
+                            v * (cell->d0[2][c] - cell->d0[0][c]);
+                    v1[c] = cell->d1[0][c] + u * (cell->d1[1][c] - cell->d1[0][c]) +
+                            v * (cell->d1[2][c] - cell->d1[0][c]);
+                    fog[c] = cell->fogc[c];
+                }
+                fog[3] = cell->fog[0] + u * (cell->fog[1] - cell->fog[0]) +
+                         v * (cell->fog[2] - cell->fog[0]);
+                for (k = 0; k < 4; ++k) {
+                    uint32_t mode = (cell->combiner.stage_program >> (k * 5)) & 0x1Fu;
+                    for (c = 0; c < 4; ++c) {
+                        float tc = cell->tc[0][c] + u * (cell->tc[1][c] - cell->tc[0][c]) +
+                                   v * (cell->tc[2][c] - cell->tc[0][c]);
+                        t[k][c] = mode == 0 && c == 3 ? 1.0f : 0.0f;
+                        if (mode == 4)
+                            t[k][c] = tc < 0.0f ? 0.0f : tc > 1.0f ? 1.0f : tc;
+                        if (mode == 5 &&
+                            ((cell->clip_modes >> (k * 4 + c)) & 1u ? tc >= 0.0f : tc < 0.0f))
+                            visible = 0;
+                    }
+                    if (mode == 1 || mode == 3)
+                        nv2a_rc_unpack(texels[k * CELL * CELL + cy * CELL + cx], t[k]);
+                }
+                nv2a_rc_eval(&cell->combiner, v0, v1, fog, t, out);
+                value = (int)(out[3] * 255.0f + 0.5f);
+                if (cell->alpha_test) {
+                    int reference = (int)cell->alpha_ref;
+                    uint32_t function = cell->alpha_func - 0x200u;
+                    int sign = value < reference ? 1 : value == reference ? 2 : 4;
+                    if (!(function & (uint32_t)sign))
+                        visible = 0;
+                }
+                if (cell->window && cx < CELL / 4)
+                    visible = 0;
+                for (c = 0; c < 3; ++c)
+                    expected |= (uint32_t)(out[c] * 255.0f + 0.5f) << (16 - c * 8);
+                expected |= (uint32_t)value << 24;
+                if (!visible)
+                    expected = background;
+                kept += visible != 0;
+                ++total;
+                for (form = 0; form < 2; ++form) {
+                    unsigned difference = 0;
+                    /* This mux mode tests the lowest bit of an 8-bit value,
+                     * which the CPU may round the other way. */
+                    if (form == 0 && !(cell->combiner.control & 0x100u))
+                        continue;
+                    for (c = 0; c < 4; ++c) {
+                        int a = (drawn[form][y * SIZE + x] >> (c * 8)) & 0xFF;
+                        int b = ((form ? drawn[0][y * SIZE + x] : expected) >> (c * 8)) & 0xFF;
+                        unsigned d = (unsigned)abs(a - b);
+                        if (d > difference)
+                            difference = d;
+                    }
+                    if (difference > worst[form])
+                        worst[form] = difference;
+                    off_by_one[form] += difference == 1;
+                    wrong[form] += difference > 1;
+                }
+            }
+    }
+    bruteforce_vulkan_test_fixed_shaders(1);
+    bruteforce_vulkan_test_pipeline_stats(&pipelines[1], NULL, NULL);
+    printf("%u pixel states, %u of %u pixels visible, %u pipelines\n",
+           (unsigned)(STATES * ROUNDS), kept, total, pipelines[1] - pipelines[0]);
+    for (form = 0; form < 2; ++form)
+        printf("  %-42s %u pixels off by one, %u by more, at most %u\n",
+               form ? "interpreter against fixed shaders:" : "fixed shaders against the CPU:",
+               off_by_one[form], wrong[form], worst[form]);
+    fflush(stdout);
+    CHECK(kept > total / 4, "random states leave pixels to compare");
+    /* A value on the edge of an alpha test or a mux may fall either way. */
+    CHECK(wrong[0] <= total / 1000u, "fixed shaders draw what the CPU's combiners give");
+    CHECK(wrong[1] <= total / 1000u, "fixed shaders draw what the interpreter does");
+    CHECK(pipelines[1] - pipelines[0] > STATES * ROUNDS * 3 / 4,
+          "each state gets a pixel shader of its own");
+    return 1;
+}
+
+/* An instruction with random operands. With `exact`, only operations that every
+ * IEEE machine rounds alike; otherwise the reciprocals, powers and logarithms
+ * too, on operands read straight from an input. */
+static void random_instruction(uint32_t words[4], int exact)
+{
+    static const uint8_t outputs[] = { 3, 4, 5, 9, 10, 11, 12 };
+    uint32_t mac = random_bits() % 14u;
+    uint32_t ilu = exact ? random_bits() % 2u : 1u + random_bits() % 7u;
+    uint32_t kinds[3], i;
+
+    for (i = 0; i < 3; ++i)             /* temporary, input, constant */
+        kinds[i] = 1u + random_bits() % 3u;
+    if (!exact) {
+        mac = 0;
+        kinds[2] = 2;
+    }
+    words[0] = 0;
+    words[1] = ilu << 25 | mac << 21 | (random_bits() % 192u) << 13 |
+               (random_bits() % 6u) << 9 | (random_bits() & 0x1FFu);
+    words[2] = (random_bits() % 13u) << 28 | kinds[0] << 26 |
+               (random_bits() & 0x1FFu) << 17 | (random_bits() % 13u) << 13 |
+               kinds[1] << 11 | (random_bits() & 0x7FFu);
+    words[3] = (random_bits() & 3u) << 30 | kinds[2] << 28 |
+               (random_bits() & 0xFu) << 24 | (random_bits() % 13u) << 20 |
+               (random_bits() & 0xFu) << 16 | (random_bits() & 0xFu) << 12 |
+               1u << 11 | (uint32_t)outputs[random_bits() % sizeof outputs] << 3 |
+               (random_bits() & 6u);
+}
+
+static float cpu_fog_factor(uint32_t mode, const float parameters[2], float depth)
+{
+    const float x = parameters[0], y = parameters[1];
+    float value;
+    if (mode == 0x800 || mode == 0x802)
+        value = x + exp2f(depth * y * 16.0f) - 1.5f;
+    else if (mode == 0x801 || mode == 0x803)
+        value = x + exp2f(-depth * depth * y * y * 32.0f) - 1.5f;
+    else
+        value = x + depth * y - 1.0f;
+    if (mode >= 0x802 && mode <= 0x804)
+        value = fabsf(value);
+    if (isnan(value))
+        value = 1.0f;
+    return value < 0.0f ? 0.0f : value > 1.0f ? 1.0f : value;
+}
+
+/* How far apart two results are, relative to their size; 0 for two that are
+ * both infinite or both not a number. */
+static float result_error(float expected, float actual)
+{
+    float size = fabsf(expected) > 1.0f ? fabsf(expected) : 1.0f;
+    if (isnan(expected) || isnan(actual))
+        return isnan(expected) && isnan(actual) ? 0.0f : INFINITY;
+    if (expected == actual)
+        return 0.0f;
+    return isinf(expected) || isinf(actual) ? INFINITY
+                                            : fabsf(expected - actual) / size;
+}
+
+/*
+ * Runs random vertex programs as shaders of their own and through the shader
+ * that interprets them. Their outputs are compared with the CPU's interpreter,
+ * and their pictures with each other.
+ */
+static int run_vertex_program_test(void)
+{
+    enum { PROGRAMS = 72, VERTICES = 36, INPUTS = 6, SIZE = 128 };
+    static const uint32_t fog_modes[] = { 0, 0x2601, 0x800, 0x801, 0x802, 0x803, 0x804 };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x100000;
+    static float constants[192][4], inputs[VERTICES][INPUTS][4];
+    static uint32_t drawn[2][SIZE * SIZE];
+    static const uint32_t place[4] = {      /* oPos = v0 */
+        0, (1u << 21) | 0x1Bu, 2u << 26, (0xFu << 12) | (1u << 11)
+    };
+    uint32_t program[40][4], indices[VERTICES], *pixels;
+    Nv2aXVsOut out[2][VERTICES];
+    Nv2aRenderState state = default_state();
+    Nv2aSurface surface;
+    Nv2aXVsBatch batch;
+    float worst[2] = { 0.0f, 0.0f }, worst_other[2] = { 0.0f, 0.0f };
+    unsigned values = 0, different = 0, covered = 0, changed = 0;
+    unsigned pipelines[2], i, j, k, c, form;
+
+    pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIZE;
+    surface.pitch = SIZE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    set_clear_rect(0, 0, SIZE, SIZE);
+    memset(&batch, 0, sizeof batch);
+    batch.xb.state = &state;
+    batch.xb.near_clip = 1;
+    batch.xb.near_z = 0.0f;
+    batch.program = program;
+    batch.consts = constants;
+    batch.inputs = inputs[0][0];
+    batch.input_mask = (1u << INPUTS) - 1u;
+    batch.ninputs = INPUTS;
+    batch.nverts = VERTICES;
+    batch.indices = indices;
+    batch.nindices = VERTICES;
+    batch.aa[0] = batch.aa[1] = 1.0f;
+    for (i = 0; i < VERTICES; ++i)
+        indices[i] = VERTICES - 1 - i;
+    bruteforce_vulkan_test_pipeline_stats(&pipelines[0], NULL, NULL);
+    nv2a_vsh_set_start_slot(0);
+    for (i = 0; i < PROGRAMS; ++i) {
+        const int exact = i % 3u != 0;
+        const unsigned length = exact ? 2u + random_bits() % 38u : 2u + random_bits() % 6u;
+        for (j = 0; j < 192; ++j) {
+            for (c = 0; c < 4; ++c)
+                constants[j][c] = random_unit() * 3.0f - 1.5f;
+            nv2a_vsh_set_constant(j, constants[j]);
+        }
+        for (j = 0; j < VERTICES; ++j) {
+            for (k = 0; k < INPUTS; ++k)
+                for (c = 0; c < 4; ++c)
+                    inputs[j][k][c] = random_bits() % 16u ? random_unit() * 4.0f - 2.0f : 0.0f;
+            inputs[j][0][0] = random_unit() * SIZE;
+            inputs[j][0][1] = random_unit() * SIZE;
+            inputs[j][0][2] = random_unit() * 1000.0f - 100.0f;
+            inputs[j][0][3] = random_bits() % 8u ? 0.5f + random_unit() : 0.0f;
+        }
+        for (j = 0; j < length; ++j)
+            random_instruction(program[j], exact);
+        /* The random part may read oPos but not move it. */
+        memcpy(program[0], place, sizeof place);
+        program[length - 1][3] |= 1u;                           /* FINAL */
+        for (j = 0; j < length; ++j)
+            nv2a_vsh_set_instruction(j, program[j]);
+        batch.ninstr = length;
+        batch.fog_mode = fog_modes[i % 7u];
+        batch.fog_enable = batch.fog_mode != 0;
+        batch.fog_param[0] = 1.0f + random_unit();
+        batch.fog_param[1] = random_unit() * 0.25f - 0.125f;
+        for (form = 0; form < 2; ++form) {
+            bruteforce_vulkan_test_fixed_shaders(form == 0);
+            bruteforce_vulkan_test_clear(&surface, &state, 0xF0, 0xFF000000, 0);
+            CHECK(bruteforce_vulkan_test_draw_vsh(&surface, &batch), "draw a random program");
+            CHECK(bruteforce_vulkan_test_vsh_readback(out[form], VERTICES),
+                  "read back a random program's outputs");
+            CHECK(bruteforce_vulkan_test_readback(color_va), "read back its picture");
+            memcpy(drawn[form], pixels, sizeof drawn[form]);
+        }
+        for (j = 0; j < SIZE * SIZE; ++j) {
+            unsigned difference = 0;
+            for (c = 0; c < 4; ++c) {
+                int a = (drawn[0][j] >> (c * 8)) & 0xFF, b = (drawn[1][j] >> (c * 8)) & 0xFF;
+                if ((unsigned)abs(a - b) > difference)
+                    difference = (unsigned)abs(a - b);
+            }
+            covered += drawn[0][j] != 0xFF000000u;
+            changed += difference > 1;
+        }
+        for (j = 0; j < VERTICES; ++j) {
+            Nv2aVshOutput expected;
+            float reference[8][4], fog;
+            CHECK(nv2a_vsh_run((const float (*)[4])inputs[j], &expected), "run it on the CPU");
+            fog = batch.fog_enable
+                ? cpu_fog_factor(batch.fog_mode, batch.fog_param, expected.fog[0]) : 1.0f;
+            memcpy(reference[0], expected.pos, sizeof reference[0]);
+            if (reference[0][3] == 0.0f && !signbit(reference[0][3]))
+                reference[0][3] = 1.0f;
+            memcpy(reference[1], expected.d0, sizeof reference[1]);
+            memcpy(reference[2], expected.d1, sizeof reference[2]);
+            memcpy(reference[4], expected.tex, 4 * sizeof reference[4]);
+            reference[3][0] = fog;
+            for (form = 0; form < 2; ++form) {
+                const float (*row)[4] = (const float (*)[4])&out[form][j];
+                /* Without a w there is no way back from clip space. */
+                for (k = reference[0][3] != 0.0f ? 0 : 1; k < 8; ++k)
+                    for (c = 0; c < (k == 3 ? 1u : 4u); ++c) {
+                        float error = result_error(reference[k][c], row[k][c]);
+                        /* oPos passes through the screen and back; the fog
+                         * unit has an exponential of its own. */
+                        float *most = exact && k != 0 && k != 3 ? &worst[form]
+                                                                : &worst_other[form];
+                        if (error > *most)
+                            *most = error;
+                        values += form == 0;
+                        different += form == 0 && error > 0.0f;
+                    }
+            }
+        }
+    }
+    bruteforce_vulkan_test_fixed_shaders(1);
+    bruteforce_vulkan_test_pipeline_stats(&pipelines[1], NULL, NULL);
+    /* The last program again, as a new one that the driver refuses. */
+    batch.fog_mode = 0x802;
+    CHECK(_putenv_s("BRUTEFORCE_VULKAN_TEST_FAIL", "fixed-pipeline") == 0,
+          "refuse shaders made for one state");
+    for (form = 0; form < 2; ++form) {
+        bruteforce_vulkan_test_clear(&surface, &state, 0xF0, 0xFF000000, 0);
+        CHECK(bruteforce_vulkan_test_draw_vsh(&surface, &batch), "draw it all the same");
+        CHECK(bruteforce_vulkan_test_readback(color_va), "read back its picture");
+        CHECK(memcmp(drawn[1], pixels, sizeof drawn[1]) == 0,
+              "a refused shader leaves the picture to the interpreters");
+        CHECK(_putenv_s("BRUTEFORCE_VULKAN_TEST_FAIL", "") == 0, "stop refusing shaders");
+    }
+    bruteforce_vulkan_test_fixed_shaders(1);
+    printf("%u vertex programs, %u outputs, %u unlike the CPU's; %u pipelines\n",
+           (unsigned)PROGRAMS, values, different, pipelines[1] - pipelines[0]);
+    for (form = 0; form < 2; ++form)
+        printf("  %-28s largest error %.3g with exact operations, %.3g with the others\n",
+               form ? "interpreted:" : "translated:", worst[form], worst_other[form]);
+    printf("  %u pixels drawn, %u unlike the interpreter's by more than one\n",
+           covered, changed);
+    fflush(stdout);
+    CHECK(pipelines[1] - pipelines[0] >= PROGRAMS, "each program gets a shader of its own");
+    CHECK(worst[0] == 0.0f, "translated programs round as the CPU does");
+    CHECK(worst_other[0] < 1e-3f, "translated programs approximate as the CPU does");
+    CHECK(covered > PROGRAMS * 1000u && changed < covered / 1000u,
+          "translated and interpreted programs draw the same pictures");
+    return 1;
+}
+
+/* The shaders made for one draw state at a time, against the ones that
+ * interpret any state and against the CPU. */
+static int run_shader_tests(const char *xbe_path)
+{
+    BruteforceRendererStartupResult result;
+    if (!initialize_memory(xbe_path))
+        return 0;
+    CHECK(_putenv_s("RECOMP_GPU_VSH_VERIFY", "1") == 0,
+          "keep each batch for its vertex outputs");
+    result = bruteforce_vulkan_install(NULL);
+    if (result.status == BRUTEFORCE_RENDERER_STARTUP_UNAVAILABLE)
+        return 77;
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
+    CHECK(run_vertex_program_test(), "run random vertex programs");
+    CHECK(run_pixel_state_test(), "draw random pixel states");
+    CHECK(bruteforce_vulkan_test_validation_errors() == 0,
+          "fixed shaders pass Vulkan validation");
+    bruteforce_vulkan_shutdown();
+    xbox_MemoryLayoutShutdown();
+    puts("Vulkan shaders per draw state and vertex program: ok");
+    return 1;
+}
+
+/* Milliseconds per draw: the fastest of three rounds with the wait for the GPU,
+ * less the same readback after a single draw. A round is kept well below the two
+ * seconds after which Windows resets a GPU. */
+static double cost_of_draws(const Nv2aSurface *surface, const Nv2aXBatch *batch,
+                            const Nv2aBatch *base, const Nv2aXVsBatch *program,
+                            unsigned count)
+{
+    double best[2] = { 1e9, 1e9 };
+    unsigned round, i, pass;
+    for (round = 0; round < 4; ++round)
+        for (pass = 0; pass < 2; ++pass) {
+            unsigned draws = round && pass ? count : 1;
+            double started = cost_ms(), elapsed;
+            for (i = 0; i < draws; ++i) {
+                if (program) {
+                    if (!bruteforce_vulkan_test_draw_vsh(surface, program))
+                        return -1.0;
+                } else if (batch)
+                    bruteforce_vulkan_test_xdraw(surface, batch);
+                else
+                    bruteforce_vulkan_test_draw(surface, base);
+            }
+            if (!bruteforce_vulkan_test_readback(surface->color_va))
+                return -1.0;
+            elapsed = cost_ms() - started;
+            if (round == 1 && !pass && elapsed * count > 400.0)
+                count = elapsed > 200.0 ? 2 : (unsigned)(400.0 / elapsed);
+            if (round && elapsed < best[pass])      /* the first one warms up */
+                best[pass] = elapsed;
+        }
+    return (best[1] - best[0]) / (count - 1);
+}
+
+/*
+ * --cost: what a draw costs the GPU, apart from any title. Small quads show the
+ * fixed cost of a draw, and quads that fill the picture the cost of its pixels.
+ * It prints times and checks nothing about them.
+ */
+/* A grid of vertices that each run a vertex program of the given length, all
+ * of them inside a few pixels. */
+static int measure_vertex_programs(const Nv2aSurface *surface,
+                                   const Nv2aRenderState *state,
+                                   const Nv2aCombiner *combiner)
+{
+    enum { SIDE = 100, VERTICES = SIDE * SIDE };
+    static const unsigned lengths[] = { 4, 16, 48, 128 };
+    static uint32_t program[136][4];
+    static float constants[192][4];
+    static float inputs[VERTICES][2][4];
+    static uint32_t indices[(SIDE - 1) * (SIDE - 1) * 6];
+    static const uint32_t moves[2][4] = {
+        { 0, (1u << 21) | 0x1Bu | (3u << 9), 2u << 26,
+          (0xFu << 12) | (1u << 11) | (3u << 3) },
+        { 0, (1u << 21) | 0x1Bu, 2u << 26,
+          (0xFu << 12) | (1u << 11) | 1u },
+    };
+    Nv2aXVsBatch batch;
+    unsigned i, x, y, count = 0;
+
+    for (y = 0; y < SIDE; ++y)
+        for (x = 0; x < SIDE; ++x) {
+            float *input = inputs[y * SIDE + x][0];
+            input[0] = 8.0f + 8.0f * x / SIDE;
+            input[1] = 8.0f + 8.0f * y / SIDE;
+            input[2] = 1000.0f;
+            input[3] = 1.0f;
+            input[4] = input[5] = input[6] = input[7] = 0.5f;
+            if (x + 1 < SIDE && y + 1 < SIDE) {
+                static const unsigned corners[6] = { 0, 1, SIDE, SIDE, 1, SIDE + 1 };
+                for (i = 0; i < 6; ++i)
+                    indices[count++] = y * SIDE + x + corners[i];
+            }
+        }
+    memset(&batch, 0, sizeof batch);
+    batch.xb.state = state;
+    batch.xb.rc = combiner;
+    batch.program = program;
+    batch.consts = constants;
+    batch.inputs = inputs[0][0];
+    batch.input_mask = (1u << 0) | (1u << 3);
+    batch.ninputs = 2;
+    batch.nverts = VERTICES;
+    batch.indices = indices;
+    batch.nindices = count;
+    batch.aa[0] = batch.aa[1] = 1.0f;
+    printf("meshes of %u vertices and %u triangles in a few pixels\n",
+           (unsigned)VERTICES, count / 3);
+    for (i = 0; i < sizeof lengths / sizeof lengths[0]; ++i) {
+        char name[40];
+        double ms;
+        for (x = 0; x + 2 < lengths[i]; ++x) {      /* r1 = r1 * c[x] + r1 */
+            program[x][0] = 0;
+            program[x][1] = 4u << 21 | (x % 96) << 13 | 0x1Bu;
+            program[x][2] = 1u << 28 | 1u << 26 | 0x1Bu << 17 | 3u << 11 | 0x1Bu << 2;
+            program[x][3] = 1u << 30 | 1u << 28 | 0xFu << 24 | 1u << 20;
+        }
+        memcpy(program[lengths[i] - 2], moves, sizeof moves);
+        batch.ninstr = lengths[i];
+        ms = cost_of_draws(surface, NULL, NULL, &batch, 20);
+        CHECK(ms > -1.0, "measure vertex programs");
+        snprintf(name, sizeof name, "%u instructions", lengths[i]);
+        printf("  %-32s %9.2f us per draw, %8.3f ns per vertex\n", name,
+               ms * 1e3, ms * 1e6 / VERTICES);
+    }
+    return 1;
+}
+
+static int run_cost_measurement(const char *xbe_path)
+{
+    enum { WIDTH = 640, HEIGHT = 480, TEXELS = 256 };
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x100000;
+    const uint32_t depth_va = XBOX_CONTIG_BASE + 0x300000;
+    const uint32_t texture_va = XBOX_CONTIG_BASE + 0x500000;
+    static const struct { const char *name; unsigned stages, textures; } setups[] = {
+        { "default combiner, no texture", 0, 0 },
+        { "1 combiner stage, 1 texture", 1, 1 },
+        { "2 combiner stages, 2 textures", 2, 2 },
+        { "4 combiner stages, 3 textures", 4, 3 },
+        { "8 combiner stages, 4 textures", 8, 4 },
+    };
+    BruteforceRendererStartupResult result;
+    Nv2aRenderState state = default_state();
+    Nv2aSurface surface;
+    Nv2aXVertex quad[6];
+    Nv2aVertex base_quad[6];
+    Nv2aXBatch batch;
+    Nv2aBatch base;
+    Nv2aCombiner combiner;
+    uint32_t *texels, pw = 0, ph = 0;
+    double pixels;
+    unsigned i, stage, size;
+
+    if (!initialize_memory(xbe_path))
+        return 0;
+    result = bruteforce_vulkan_install(NULL);
+    if (result.status == BRUTEFORCE_RENDERER_STARTUP_UNAVAILABLE)
+        return 77;
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
+    texels = (uint32_t *)((uintptr_t)texture_va + xbox_GetMemoryOffset());
+    for (i = 0; i < TEXELS * TEXELS; ++i)
+        texels[i] = 0xFF000000u | (i * 2654435761u >> 8);
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = WIDTH;
+    surface.height = HEIGHT;
+    surface.pitch = WIDTH * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    state.zeta_va = depth_va;
+    state.depth_test_enable = 1;
+    state.depth_write = 1;
+    state.depth_func = 0x203;                       /* less or equal */
+    set_clear_rect(0, 0, 0x1000, 0x1000);
+    bruteforce_vulkan_test_clear(&surface, &state, 0xF3, 0xFF000000, 0xFFFFFF00);
+    CHECK(bruteforce_vulkan_test_surface_size(color_va, &pw, &ph), "find the drawn size");
+    pixels = (double)pw * ph;
+    printf("cost of draws into %ux%u pixels with depth\n", pw, ph);
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &state;
+    batch.rc = &combiner;
+    for (stage = 0; stage < 4; ++stage) {
+        Nv2aTexture *texture = &batch.tex[stage];
+        texture->offset = texture_va;
+        texture->width = texture->height = TEXELS;
+        texture->pitch = TEXELS * 4;
+        texture->color = 0x12;
+        texture->addr_u = texture->addr_v = 1;
+        texture->levels = 1;
+        texture->filter = (2u << 16) | (2u << 24);
+        batch.tex_normalized[stage] = 1;
+    }
+    memset(&base, 0, sizeof base);
+    base.vertices = base_quad;
+    base.count = 6;
+    base.state = &state;
+    for (size = 0; size < 2; ++size) {
+        const float right = size ? (float)WIDTH : 2.0f;
+        const float bottom = size ? (float)HEIGHT : 2.0f;
+        const unsigned count = size ? 50 : 1000;
+        double ms;
+        make_quad(base_quad, 0.0f, 0.0f, right, bottom, 1000.0f, 0xFF808080u);
+        memset(quad, 0, sizeof quad);
+        for (i = 0; i < 6; ++i) {
+            unsigned corner = "012213"[i] - '0';
+            quad[i].x = corner & 1 ? right : 0.0f;
+            quad[i].y = corner & 2 ? bottom : 0.0f;
+            quad[i].z = 1000.0f;
+            quad[i].rhw = 1.0f;
+            quad[i].fog = 1.0f;
+            quad[i].d0[0] = quad[i].d0[1] = quad[i].d0[2] = quad[i].d0[3] = 0.5f;
+            for (stage = 0; stage < 4; ++stage) {
+                quad[i].tc[stage][0] = corner & 1 ? 4.0f : 0.0f;
+                quad[i].tc[stage][1] = corner & 2 ? 3.0f : 0.0f;
+                quad[i].tc[stage][3] = 1.0f;
+            }
+        }
+        puts(size ? "quads over the whole picture" : "quads of 2x2 guest pixels");
+        ms = cost_of_draws(&surface, NULL, &base, NULL, count);
+        CHECK(ms > -1.0, "measure plain draws");
+        printf("  %-32s %9.2f us per draw", "plain shader", ms * 1e3);
+        printf(size ? ", %8.3f ns per pixel\n" : "\n", ms * 1e6 / pixels);
+        for (i = 0; i < sizeof setups / sizeof setups[0]; ++i) {
+            memset(&combiner, 0, sizeof combiner);
+            combiner.control = setups[i].stages ? setups[i].stages : 1;
+            for (stage = 0; stage < 4; ++stage) {
+                batch.tex_valid[stage] = stage < setups[i].textures;
+                if (stage < setups[i].textures)
+                    combiner.stage_program |= 1u << (stage * 5);
+            }
+            for (stage = 0; stage < combiner.control; ++stage) {
+                /* r0 = previous * texture (or diffuse) + diffuse * half */
+                uint32_t texture = setups[i].textures
+                                 ? 8u + stage % setups[i].textures : 4u;
+                uint32_t previous = stage ? 0xCu : 4u;
+                combiner.color_icw[stage] = previous << 24 | texture << 16 | 0x0400u | 0x24u;
+                combiner.alpha_icw[stage] = (0x10u | previous) << 24 | (0x10u | texture) << 16;
+                combiner.color_ocw[stage] = 0xCu << 8;
+                combiner.alpha_ocw[stage] = 0xCu << 8;
+            }
+            ms = cost_of_draws(&surface, &batch, NULL, NULL, count);
+            CHECK(ms > -1.0, "measure combiner draws");
+            printf("  %-32s %9.2f us per draw", setups[i].name, ms * 1e3);
+            printf(size ? ", %8.3f ns per pixel\n" : "\n", ms * 1e6 / pixels);
+        }
+    }
+    if (!measure_vertex_programs(&surface, &state, NULL))
+        return 0;
+    fflush(stdout);
+    bruteforce_vulkan_shutdown();
+    xbox_MemoryLayoutShutdown();
+    return 1;
+}
+
 static int run_tests(const char *xbe_path)
 {
     BruteforceRendererStartupResult result;
@@ -2791,6 +3567,7 @@ static int run_tests(const char *xbe_path)
           "run scaled Vulkan fixture");
     CHECK(run_child(xbe_path, "native", "--native", "native-scale"),
           "run native-scale Vulkan fixture");
+    CHECK(run_child(xbe_path, "", "--shaders", "shader"), "run Vulkan shader fixture");
     CHECK(_putenv_s("RECOMP_GPU_SCALE_RATIO", "2") == 0 &&
           _putenv_s("RECOMP_GPU_MIPS", "1") == 0 &&
           _putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "auto") == 0,
@@ -2835,8 +3612,13 @@ int main(int argc, char **argv)
         result = run_ratio_tests(argv[1]);
     else if (argc == 3 && strcmp(argv[2], "--time") == 0)
         result = run_frame_time_tests(argv[1]);
+    else if (argc == 3 && strcmp(argv[2], "--shaders") == 0)
+        result = run_shader_tests(argv[1]);
+    else if (argc == 3 && strcmp(argv[2], "--cost") == 0)
+        result = run_cost_measurement(argv[1]);
     else if (argc != 2) {
-        fprintf(stderr, "usage: vulkan_test <synthetic.xbe> [--scaled|--native|--ratio|--time]\n");
+        fprintf(stderr, "usage: vulkan_test <synthetic.xbe>"
+                        " [--scaled|--native|--ratio|--time|--shaders|--cost]\n");
         return 2;
     } else
         result = run_tests(argv[1]);

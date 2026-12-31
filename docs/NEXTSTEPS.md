@@ -681,15 +681,23 @@ changes slightly. Every new option is off by default.
      1080 and 1440 lines. Here the GPU is the limit, and a lower size saves
      nearly in proportion to its pixels
      ([FINDINGS](FINDINGS.md#a-fifth-radeon-launch-1-to-2-flips-per-second-limited-by-pixels)).
-   - **First, make Vulkan's pixels cheaper on slow GPUs.** 1 to 2 flips per
-     second is not playable at any size, and upscaling cannot fix that.
-     Measure the two suspects separately with a synthetic scene on the
-     Radeon, without launching the game: the pixel shader that interprets the
-     combiners, and one render pass per draw. Then fix what costs most, keep
-     the pictures identical, and measure one launch. D3D11 on the same GPU
-     would show how much is Vulkan's own; today D3D11 uses the default
-     adapter only. The tester's ROG Ally is another slower GPU. Each launch
-     needs approval.
+   - **First, confirm the faster Vulkan shaders in the game.** The cause of 1
+     to 2 flips per second is found and fixed in synthetic scenes: the renderer
+     interpreted combiners and vertex programs
+     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 19). One launch on the
+     Radeon is needed, with the four sizes twice and scripted play. Check three
+     things: the time per flip, how long shader creation stops the game on the
+     first visit (`[GPU-Vulkan-PIPELINE]` lines), and the picture. If the stops
+     are bothersome, first make the clipping step of the vertex shaders cheaper
+     to create. If the CPU is the limit, look at the texture checks of small
+     draws. D3D11 on the same GPU would show how much is Vulkan's own; today
+     D3D11 uses the default adapter only. The tester's ROG Ally is another
+     slower GPU. Each launch needs approval.
+   - Decide about vertices with w = +infinity. The CPU path draws them at w = 1,
+     and both GPU renderers drop their triangles
+     ([RENDERING](RENDERING.md#vertex-processing-and-pixel-combiners)). Count
+     them in a launch made for another reason, then change both renderers
+     together if the game has any.
    - Consider not drawing a refresh that would show the same picture again, on
      both renderers. On a slow GPU that may save more than a lower render size.
      Measure the cost of a repeated refresh first.
@@ -1314,7 +1322,7 @@ for live backend switching is outside this workstream.
    behind `RECOMP_GPU=vulkan`. CPU-transformed extended batches add four
    2D/cube texture stages, up to eight general combiners, the final combiner,
    alpha test and precise visibility reports. Eligible `draw_vsh` batches
-   execute a static NV2A interpreter from gathered inputs; compute readback
+   run on the GPU from gathered inputs, each program in its own shader; compute readback
    verifies its executor-format outputs. `RECOMP_GPU_MIPS=1` additionally
    exposes supplied swizzled, P8 and BC 2D/cube chains with programmed
    filtering, clamps and bias; aliases remain level zero. NVIDIA and AMD

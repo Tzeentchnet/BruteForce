@@ -399,11 +399,68 @@ results: `analysis\bench\20261230-play-radeon-window-3`.
   the Vulkan renderer: one pixel shader interprets the register combiners for
   every pixel, and every draw begins and ends its own render pass. Neither has
   been measured separately. D3D11 compiles a shader for each combiner setup and
-  has not been measured on this GPU.
+  has not been measured on this GPU. The first suspect was the cause
+  ([next section](#2026-12-30-why-vulkan-was-slow-two-shader-interpreters)).
 - **The game slows down below 10 flips per second (observed).** The opening
   lasts 32 seconds at 13 flips per second or more. In slower launches it took at
   least 314 flips, whatever the time: 214 seconds here. Counting each flip as at
   most 0.1 seconds gives 31.5 to 32.2 seconds for nearly all launches.
+
+### 2026-12-30 Why Vulkan was slow: two shader interpreters
+
+**Synthetic scenes only; no game launch has used the fix yet.** The Vulkan
+renderer had one shader that interpreted the register combiners for every pixel,
+and one that interpreted the NV2A vertex program for every vertex. It now makes
+a shader for each combiner state and each program
+([RENDERING](RENDERING.md#shader-and-dependency-policy)). The table is GPU time
+from `bruteforce_vulkan_test --cost` at 1280x960 with a depth buffer, Release,
+one run per GPU and version, with nothing else using the GPU.
+
+| | Radeon before | Radeon after | RTX 5070 before | RTX 5070 after |
+|---|---|---|---|---|
+| **Per pixel, ns** | | | | |
+| Plain shader, for comparison | 0.075 | 0.072 | 0.007 | 0.005 |
+| Default combiner, no texture | 35.3 | 0.098 | 2.12 | 0.005 |
+| 1 combiner stage, 1 texture | 35.3 | 0.195 | 1.99 | 0.017 |
+| 2 stages, 2 textures | 67.0 | 0.292 | 3.03 | 0.030 |
+| 4 stages, 3 textures | 130.2 | 0.455 | 4.75 | 0.042 |
+| 8 stages, 4 textures | 257.3 | 0.696 | 8.25 | 0.056 |
+| **Per vertex, ns** | | | | |
+| 4 instructions | 133 | 57 | 30 | 10 |
+| 16 instructions | 304 | 44 | 14 | 5.8 |
+| 48 instructions | 835 | 47 | 41 | 6.3 |
+| 128 instructions | 2,153 | 45 | 47 | 6.3 |
+
+- **The pixel interpreter was the main cost (observed).** On the Radeon the
+  simplest combiner cost 35 ns per pixel, 470 times a plain shader. It now costs
+  0.1 ns. The other suspect, one render pass per draw, costs about 2
+  microseconds, or 3 ms for the 1,609 draws of the game's still view.
+- **The vertex interpreter explains the rest (inferred).** The straight line
+  through the last launch had 99 ms that did not depend on the size. Its 132,000
+  vertices at the measured 0.3 to 0.8 microseconds make 40 to 110 ms.
+- **What to expect in the game (a prediction, not measured).** Scaling the last
+  launch by these figures gives about 10 to 15 ms of GPU time at 720 lines
+  instead of 881. In that launch, about 30 ms of each flip was not spent waiting
+  for the GPU, so the CPU would then be the limit.
+- **First use costs time.** On the Radeon, a new combiner state takes 32 to
+  50 ms and a new vertex program 86 to 110 ms, of which about 65 ms is the shared
+  clipping step. On the RTX 5070 they take 21 to 30 ms and 5 to 14 ms. A shader
+  that the driver has seen before, even in an earlier launch, takes 0.1 to
+  0.3 ms. The last launch had 30 pipelines, so a first visit to a scene could
+  stop the game for a few seconds in all on the Radeon.
+- **The picture is the same (observed).** For 192 random combiner states, the
+  new pixels equal the interpreter's in every pixel, and differ from the CPU
+  combiners by at most 1/255. For 72 random vertex programs, exact operations
+  match the CPU bit for bit, and the others within 6e-6. The full Vulkan fixture
+  passes with either kind of shader on both GPUs, without validation errors.
+- **The old vertex interpreter had an error on the Radeon.** Fog modes `0x801`
+  and `0x803` came out up to 0.92 wrong with this driver, on a scale of 0 to 1.
+  The translated programs are right. Whether the game uses those modes with such
+  values is unknown.
+- **Small textured draws are still slow for their size.** A quad of 2x2 guest
+  pixels takes 14 to 61 microseconds per draw with 1 to 4 textures, on both
+  GPUs. The likely reason is the CPU's check of each texture for changes; this
+  has not been verified.
 
 ### The screens before the tutorial, by draw count
 

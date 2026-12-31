@@ -106,7 +106,8 @@ same frame, enlarged.
 - **On the title screen on Vulkan (observed).** In the second Radeon launch
   ([below](#the-radeon-again-showing-the-picture-takes-most-of-its-time)), all
   38,700 presents counted on the title screen were scaled frames, 28,644 of
-  them repeats. Vulkan gameplay has not been run with the fix.
+  them repeats. In play, the sixth launch showed the same
+  ([below](#a-sixth-radeon-launch-35-to-63-flips-per-second)).
 - **Still open.** Nobody has reviewed the picture on screen.
 
 **The Radeon run (one launch, no result for U1).** Executable `557e44fc…`,
@@ -408,8 +409,8 @@ results: `analysis\bench\20261230-play-radeon-window-3`.
 
 ### 2026-12-30 Why Vulkan was slow: two shader interpreters
 
-**Synthetic scenes only; no game launch has used the fix yet.** The Vulkan
-renderer had one shader that interpreted the register combiners for every pixel,
+**Synthetic scenes; the [next section](#a-sixth-radeon-launch-35-to-63-flips-per-second)
+has the game.** The Vulkan renderer had one shader that interpreted the register combiners for every pixel,
 and one that interpreted the NV2A vertex program for every vertex. It now makes
 a shader for each combiner state and each program
 ([RENDERING](RENDERING.md#shader-and-dependency-policy)). The table is GPU time
@@ -438,8 +439,8 @@ one run per GPU and version, with nothing else using the GPU.
 - **The vertex interpreter explains the rest (inferred).** The straight line
   through the last launch had 99 ms that did not depend on the size. Its 132,000
   vertices at the measured 0.3 to 0.8 microseconds make 40 to 110 ms.
-- **What to expect in the game (a prediction, not measured).** Scaling the last
-  launch by these figures gives about 10 to 15 ms of GPU time at 720 lines
+- **What to expect in the game (a prediction, since confirmed).** Scaling the
+  last launch by these figures gives about 10 to 15 ms of GPU time at 720 lines
   instead of 881. In that launch, about 30 ms of each flip was not spent waiting
   for the GPU, so the CPU would then be the limit.
 - **First use costs time.** On the Radeon, a new combiner state takes 32 to
@@ -461,6 +462,60 @@ one run per GPU and version, with nothing else using the GPU.
   pixels takes 14 to 61 microseconds per draw with 1 to 4 textures, on both
   GPUs. The likely reason is the CPU's check of each texture for changes; this
   has not been verified.
+
+### A sixth Radeon launch: 35 to 63 flips per second
+
+**One launch with the new shaders, on the same settings as the fifth.** Commit
+`ba2fd9b` (executable `b0f48a91e069`), generation `20261230-033017-f6343b67`,
+Vulkan on the integrated Radeon, a 960x720 window, with sound. It finished the
+menus, the still view, four render sizes and the scripted play. Local results:
+`analysis\bench\20261230-play-radeon-window-4`.
+
+| Still view, lines drawn | GPU per flip before | GPU per flip now | Flip interval before | Flip interval now |
+|---|---|---|---|---|
+| 1440 | 3,201 ms | 15.3 ms | about 3,200 ms | 28.7 ms |
+| 1080 | 1,864 ms | 13.9 ms | about 1,860 ms | 27.1 ms |
+| 720 (the window) | 881 ms | 10.7 ms | about 880 ms | 27.1 ms |
+| 480 | 433 ms | 10.8 ms | about 430 ms | 26.6 ms |
+
+- **The game is playable on this GPU (observed).** The still view runs at 35 to
+  38 flips per second. Forty seconds of scripted play ran at 63 flips per second
+  with 7.0 ms of GPU time per flip, a median interval of 15.1 ms and a 99th
+  percentile of 28.4 ms. Every one of these flips changed the picture, but no
+  labels were reviewed, so this is not a count of distinct world frames.
+- **The GPU no longer limits it at any size (observed).** The GPU was busy 39 to
+  53% of the time in the still view, and the renderer waited for it 0.5 to 1.4 ms
+  per flip. From 480 to 1440 lines, the interval changes by 2 ms. As on the RTX
+  5070, a lower render size does not raise the frame rate.
+- **480 lines cost no less than 720.** 480 lines must be enlarged to the window
+  with FSR 1, and 720 need no filter. That is the likely reason (inferred).
+- **Shader creation stopped the game when the tutorial loaded.** 69 pipelines
+  took 7.8 seconds in all. The first two tutorial frames took 5.3 seconds, of
+  which 4.8 were 33 creations. Two later stops lasted 0.7 and 1.0 seconds, and
+  during play there was one of 0.14 seconds. Three more flips in play took 116 to
+  132 ms, for an unknown reason. A later launch should be quicker,
+  because the driver keeps the shaders; that is measured only in the synthetic
+  test.
+- **Another program used the same GPU for part of the run.** It took 70 to 91%
+  of the GPU from about 71 to 97 seconds after the first flip, and flips of 100
+  to 290 ms fell in that time. It was very likely a GPU test of another project
+  on this PC: that test ran on the Radeon and ended in the same second as the
+  load (inferred from the times, not from a process list). The table uses
+  only the last two passes over the sizes, 27 or 28 flips per size, when nothing else
+  used the GPU. The scripted play was undisturbed too.
+- **The GPU's clock was low.** It averaged 1,000 to 1,170 MHz in those passes and
+  930 MHz in play, out of 2,200. At full clock the times would be lower.
+- **The picture looks right.** Four pictures of the window show the tutorial
+  panel, the ground, plants, the player and the HUD without visible errors. They were
+  not compared with the CPU renderer frame by frame.
+- **The repeated-refresh fix holds in play on Vulkan.** No refresh showed the
+  640x480 copy in the last 15,300 presents, which cover the whole tutorial.
+- **The benchmark rejected this comparison at first.** Vulkan changes size
+  during the last flip of a step and redraws its picture then, which the
+  benchmark took for a new scene. It now leaves that flip out, and the table was
+  computed from the recorded log
+  ([bench.py](../tools/bench.py), `scale_step_metrics`). At 1 flip per second
+  the fifth launch was stopped before this showed.
 
 ### The screens before the tutorial, by draw count
 

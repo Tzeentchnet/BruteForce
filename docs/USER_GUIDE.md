@@ -919,8 +919,10 @@ capture when diagnosing the opening route.
 
 Vulkan makes a shader for each vertex program and each combination of pixel
 operations when the game first draws with it. The first draw waits for it: about
-30 to 110 ms each on an integrated Radeon and 5 to 30 ms on an RTX 5070. The
-graphics driver keeps them on disk, so later launches are quicker.
+30 to 150 ms each on an integrated Radeon and 5 to 30 ms on an RTX 5070. The
+first time the tutorial loads on that Radeon, this stops the game for about 5
+seconds. The graphics driver keeps the shaders on disk, so later launches should
+be quicker.
 `RECOMP_VULKAN_FIXED_SHADERS=0` goes back to the older shaders that interpret
 the game's programs for every vertex and pixel. Those are much slower and only
 useful for comparison. The startup line shows `shaders=per-state` or

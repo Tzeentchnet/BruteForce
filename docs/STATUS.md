@@ -118,24 +118,22 @@ North American executable.
   tutorial scene, an RTX 5070 needed 5.0 ms per frame at 720, 960 and 1440
   lines and 5.1 ms at 2160, while each frame took 30 ms because of the CPU
   ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)). A slow GPU
-  is the opposite. An integrated Radeon with Vulkan needed 433 ms per frame at
-  480 lines and 881 ms at 720, about 1 to 2 frames per second, which is not
-  playable
-  ([FINDINGS](FINDINGS.md#a-fifth-radeon-launch-1-to-2-flips-per-second-limited-by-pixels)).
-  **Vulkan's cause is fixed, but not yet timed in the game (2026-12-30).** The
-  renderer interpreted the game's pixel and vertex operations for every pixel
-  and vertex. It now makes a shader for each. In synthetic scenes the Radeon
-  draws pixels 180 to 370 times faster and vertices 2 to 48 times faster, with
-  the same picture
-  ([FINDINGS](FINDINGS.md#2026-12-30-why-vulkan-was-slow-two-shader-interpreters)).
+  used to be the opposite: an integrated Radeon with Vulkan managed 1 to 2 frames
+  per second. **Fixed 2026-12-30, confirmed in the game.** The renderer
+  interpreted the game's pixel and vertex operations for every pixel and vertex,
+  and now makes a shader for each. The same Radeon runs the still scene at 35 to
+  38 flips per second from 480 to 1440 lines, and scripted play at 63. The CPU is
+  the limit there too. The first time the tutorial loads, making the shaders
+  stops the game for about 5 seconds
+  ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)).
   D3D11 has not been timed on a slow GPU.
-  **Fixed 2026-12-30, confirmed in the game on D3D11:** at any resolution above
+  **Fixed 2026-12-30, confirmed in the game:** at any resolution above
   480p, both hardware renderers showed each frame at that resolution for one
   screen refresh, then its 640x480 copy until the next frame. In a synthetic
   test at 30 frames per second on a 143 Hz screen, the scaled picture is now on
   screen for all refreshes instead of 21% of them. In the tutorial at the 4K
-  preset it was on screen for all of the 6,000 refreshes checked. The Vulkan
-  fix is tested synthetically and on the title screen, and how visible the
+  preset it was on screen for all of the 6,000 refreshes checked. On Vulkan,
+  it was on screen for all 15,300 refreshes of a tutorial run. How visible the
   defect was has not been reviewed. Vulkan could also quit when a movie ended
   and the tutorial began, at any resolution above 480p; that is fixed
   (2026-12-30), and the game has passed that point on AMD

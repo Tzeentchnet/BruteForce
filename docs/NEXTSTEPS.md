@@ -637,9 +637,9 @@ artifacts that the fixtures do not cover, and G5 is recorded.
 ### B-U. Better FSR 1, then FSR 3.1 and FSR 4.1.2 (planned 2026-12-30)
 
 **Status (2026-12-30):** U2 is done. U3 is implemented and captured in one
-retail run, but unreviewed. U1 has its table for one fast GPU, where a lower
-render size saves nothing measurable; a slower GPU is still to be measured.
-Nothing else here is implemented. This section
+retail run, but unreviewed. U1 has its table for a fast and a slow GPU. A lower
+render size does not raise the frame rate on either, because the CPU is the
+limit. Nothing else here is implemented. This section
 improves the FSR 1 path that item 11 built, then adds temporal upscaling: FSR
 3.1 for any capable GPU, and FSR 4.1.2 for supported AMD GPUs, including the
 handhelds and laptops that run its lightweight ("Lite") model. The design,
@@ -675,35 +675,31 @@ changes slightly. Every new option is off by default.
      RTX 5070 is done: 5.0 ms per flip at 720, 960 and 1440 lines, 5.1 ms at
      2160, and a 30 ms flip interval at each, because the CPU is the limit
      ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
-     This PC's integrated Radeon is a slower one, through Vulkan
-     (`RECOMP_VULKAN_DEVICE`). Its fifth launch reached the tutorial and
-     recorded one pass: 433, 881, 1,864 and 3,201 ms per flip at 480, 720,
-     1080 and 1440 lines. Here the GPU is the limit, and a lower size saves
-     nearly in proportion to its pixels
-     ([FINDINGS](FINDINGS.md#a-fifth-radeon-launch-1-to-2-flips-per-second-limited-by-pixels)).
-   - **First, confirm the faster Vulkan shaders in the game.** The cause of 1
-     to 2 flips per second is found and fixed in synthetic scenes: the renderer
-     interpreted combiners and vertex programs
-     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 19). One launch on the
-     Radeon is needed, with the four sizes twice and scripted play. Check three
-     things: the time per flip, how long shader creation stops the game on the
-     first visit (`[GPU-Vulkan-PIPELINE]` lines), and the picture. If the stops
-     are bothersome, first make the clipping step of the vertex shaders cheaper
-     to create. If the CPU is the limit, look at the texture checks of small
-     draws. D3D11 on the same GPU would show how much is Vulkan's own; today
-     D3D11 uses the default adapter only. The tester's ROG Ally is another
-     slower GPU. Each launch needs approval.
+     This PC's integrated Radeon is done too, through Vulkan
+     (`RECOMP_VULKAN_DEVICE`), after its shaders were fixed
+     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 19): 10.8, 10.7, 13.9
+     and 15.3 ms per flip at 480, 720, 1080 and 1440 lines, and a flip interval
+     of 27 to 29 ms at each. The CPU is the limit here as well
+     ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)).
+     The tester's ROG Ally would be a third GPU.
+   - Shorten the stop when the tutorial first loads on the Radeon: 33 new
+     shaders took 4.8 seconds. Two ways: make the clipping step of the vertex
+     shaders cheaper to create, or create several at once on other threads.
+     First check in a second launch that the driver's cache removes the stop.
+   - The CPU now limits the frame rate on both GPUs. For Vulkan, look at the
+     texture checks of small draws first
+     ([FINDINGS](FINDINGS.md#2026-12-30-why-vulkan-was-slow-two-shader-interpreters)).
    - Decide about vertices with w = +infinity. The CPU path draws them at w = 1,
      and both GPU renderers drop their triangles
      ([RENDERING](RENDERING.md#vertex-processing-and-pixel-combiners)). Count
      them in a launch made for another reason, then change both renderers
      together if the game has any.
    - Consider not drawing a refresh that would show the same picture again, on
-     both renderers. On a slow GPU that may save more than a lower render size.
-     Measure the cost of a repeated refresh first.
+     both renderers. Measure the cost of a repeated refresh first. With the CPU
+     as the limit, it would mostly save power.
    - Have the user review the picture with the repeated-refresh fix
-     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17). The D3D11
-     counters confirm the fix in play, and Vulkan's on the title screen only.
+     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17). The
+     counters confirm the fix in play on both renderers.
      Review U3 only with the fix in place, because the defect hid part of
      its effect. Then measure again: timings made before the fix include an
      extra upload and filter pass per repeated refresh.
@@ -712,7 +708,9 @@ changes slightly. Every new option is off by default.
    If the game is limited by the CPU at every size, upscaling is an
    image-quality feature only, and the user decides whether U6 onward is
    still worth it. One launch per GPU is enough if nothing else uses the GPU.
-   *Met on the RTX 5070 only: the CPU is the limit at every size.* AMD's own
+   *Met on two GPUs, an RTX 5070 and an integrated Radeon with two compute
+   units: the CPU is the limit at every size, up to 1440 lines on the Radeon.
+   The decision on U6 onward is now open.* AMD's own
    times for the lightweight model are 2.5 ms on a Ryzen Z2 Extreme and 5.6 ms
    on a Z2 A at 1920x1080, so on a handheld a lower render size must save more
    than that before FSR 4 can raise the frame rate.

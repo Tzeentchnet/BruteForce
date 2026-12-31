@@ -734,7 +734,8 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     presents, all in the tutorial after the first input. An earlier one
     stalled while the tutorial loaded, as two runs from before the fix did
     ([FINDINGS](FINDINGS.md#2026-12-30-the-tutorial-load-stall-again-at-12-raster-threads)).
-    On Vulkan the fix has been seen working on the title screen, not in play.
+    On Vulkan, all 15,300 presents of a tutorial run were scaled frames
+    ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)).
 18. **Vulkan no longer stops when a movie ends at a scaled size (2026-12-30;
     synthetic, and in the game on AMD).** Enlarging a picture that the CPU drew uses a descriptor set
     that the batch limit did not count, so the first tutorial frame after a
@@ -745,7 +746,7 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     ([FINDINGS](FINDINGS.md#a-fourth-radeon-launch-vulkan-ran-out-of-descriptor-sets-fixed)).
     In the next launch on the Radeon, the game went on into the tutorial.
 19. **Vulkan makes a shader for each draw state instead of interpreting it
-    (2026-12-30; synthetic only).** On the integrated Radeon the game ran at 1 to
+    (2026-12-30; synthetic, and in the game on AMD).** On the integrated Radeon the game ran at 1 to
     2 flips per second, because one shader interpreted the combiners for every
     pixel and another the vertex program for every vertex. The combiner shader is
     now specialised for each state when its pipeline is made, and
@@ -758,8 +759,12 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
       and vertex programs with the CPU and with the interpreters. It passes on
       NVIDIA and AMD with validation.
     - *Reference kept:* `RECOMP_VULKAN_FIXED_SHADERS=0` interprets as before.
-    - *Remaining:* one launch on the Radeon
-      ([FINDINGS](FINDINGS.md#2026-12-30-why-vulkan-was-slow-two-shader-interpreters)).
+    - *In the game:* one launch on the Radeon ran the still view at 35 to 38 flips
+      per second at every render size, and scripted play at 63. GPU time at 720
+      lines fell from 881 to 10.7 ms per flip
+      ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)).
+    - *Remaining:* shader creation stops the game for about 5 seconds when the
+      tutorial first loads on this GPU.
 
 ## C. Game audio
 

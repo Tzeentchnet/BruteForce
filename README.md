@@ -82,6 +82,11 @@ limits.
   choose a lower resolution.
   Direct3D 11 is the renderer to use; Vulkan is experimental.
 
+![The Graphics settings: renderer, internal resolution, vertex programs, texture decoding, shader cache, visibility reports, and mipmaps with anisotropic filtering, each with a short explanation](docs/images/settings.png)
+
+*The default graphics settings in the project's own launcher. RecompLauncher
+offers the same ones on the game's page.*
+
 The picture is always 4:3, with black bars in a wider window. Widescreen isn't
 available yet.
 

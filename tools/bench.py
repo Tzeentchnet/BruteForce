@@ -602,7 +602,8 @@ def scale_step_metrics(rows, gpu_rows, start, end, steps):
 
     Each stretch of one size is a pass; its first SCALE_STEP_SETTLE flips are
     left out, and so is the first pass, which may have begun before the steps
-    did. Every size counts the same number of passes, in the order they ran, so
+    did. Its last flip is left out too where another size follows: Vulkan
+    changes size during that flip, which redraws its picture. Every size counts the same number of passes, in the order they ran, so
     that slow changes in the clock or in other programs affect all alike. The
     comparison stops where the picture changes within a pass: the scene moved on.
     """
@@ -615,17 +616,17 @@ def scale_step_metrics(rows, gpu_rows, start, end, steps):
         over = i == len(gpu_rows) or gpu_rows[i]["t"] > rows[end - 1]["t"]
         if not over and gpu_rows[i]["scale"] == gpu_rows[begin]["scale"]:
             continue
-        settled = begin + SCALE_STEP_SETTLE
-        if begin != first and i - settled >= SCALE_STEP_MIN_ROWS:
+        settled, last = begin + SCALE_STEP_SETTLE, i if over else i - 1
+        if begin != first and last - settled >= SCALE_STEP_MIN_ROWS:
             # A flip's GPU row follows its statistics row.
-            flips = [bisect.bisect_right(times, row["t"]) - 1 for row in gpu_rows[settled:i]]
+            flips = [bisect.bisect_right(times, row["t"]) - 1 for row in gpu_rows[settled:last]]
             if any(changed(rows, flip)[0] for flip in flips):
                 moved, still_flips = True, flips[0] - start
                 break
-            window = gpu_rows[settled:i]
+            window = gpu_rows[settled:last]
             passes.append({
                 "scale": gpu_rows[begin]["scale"], "rows": window,
-                "seconds": gpu_rows[i - 1]["t"] - gpu_rows[settled - 1]["t"],
+                "seconds": gpu_rows[last - 1]["t"] - gpu_rows[settled - 1]["t"],
                 "draws": [rows[flip]["draws"] for flip in flips],
             })
         if over:

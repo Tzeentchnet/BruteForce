@@ -23,6 +23,7 @@ class SimulatedGame:
     moves_after = None              # flips of the still scene before it changes
     lowest = 1.0
     other_programs = 0.0            # share of the GPU
+    resizes_in_flip = False         # as Vulkan does: a step's last flip already shows the next size
 
     def __init__(self, env):
         self.env = env
@@ -48,17 +49,18 @@ class SimulatedGame:
             # The menus are over 80 s after the first flip.
             t = 1_000_000 + (0 if self.flips == 1 else 80_000_000) + self.flips * 10_000
             still = self.moves_after is None or self.flips < self.moves_after
-            picture = f"{int(self.scale * 1000) if still else 10_000 + self.flips:016x}"
-            self.pending.append(f"{self.flips},{t},1600,130000,{picture},"
-                                f"{int(picture != self.hash)},c\n")
-            self.hash = picture
-            gpu.append(f"{self.flips},{t + 1000},{500 + 1000 * self.scale ** 2:.1f},1.0,"
-                       f"{10_000 * self.other_programs:.1f},2000.0,2000,{self.scale:.4f}\n")
-            ratio = 1.0
+            drawn, ratio = self.scale, 1.0
             if self.gate.exists():
                 ratio = self.ratios[self.stepped // self.step_flips % len(self.ratios)]
                 self.stepped += 1
             self.scale = max(FULL / ratio, self.lowest)
+            shown = self.scale if self.resizes_in_flip else drawn
+            picture = f"{int(shown * 1000) if still else 10_000 + self.flips:016x}"
+            self.pending.append(f"{self.flips},{t},1600,130000,{picture},"
+                                f"{int(picture != self.hash)},c\n")
+            self.hash = picture
+            gpu.append(f"{self.flips},{t + 1000},{500 + 1000 * drawn ** 2:.1f},1.0,"
+                       f"{10_000 * self.other_programs:.1f},2000.0,2000,{drawn:.4f}\n")
         with self.gpu.open("a") as stream:
             stream.writelines(gpu)
         with self.frames.open("a") as stream:
@@ -90,7 +92,8 @@ def game(monkeypatch, tmp_path):
     monkeypatch.setattr(bench_control, "shutdown_process", shutdown)
     monkeypatch.setattr(bench.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(bench.time, "sleep", sleep)
-    for name, value in (("moves_after", None), ("lowest", 1.0), ("other_programs", 0.0)):
+    for name, value in (("moves_after", None), ("lowest", 1.0), ("other_programs", 0.0),
+                        ("resizes_in_flip", False)):
         monkeypatch.setattr(SimulatedGame, name, value)
     return started
 
@@ -114,7 +117,7 @@ def test_one_launch_compares_every_render_size(tmp_path, game, capsys):
         assert size["gpu_ms_per_flip"] == pytest.approx(0.5 + size["scale"] ** 2, abs=0.002)
         assert size["flip_ms"] == 10.0 and size["draws_per_frame"] == 1600
         assert size["flips"] == steps["passes_per_size"] * (
-            bench.SCALE_STEP_FLIPS - bench.SCALE_STEP_SETTLE)
+            bench.SCALE_STEP_FLIPS - bench.SCALE_STEP_SETTLE - 1)
         assert len(size["gpu_ms_per_flip_passes"]) == steps["passes_per_size"]
     assert steps["reference_lines"] == 1440
     assert steps["sizes"][0]["gpu_time_vs_reference"] == 1.0
@@ -154,6 +157,16 @@ def test_play_follows_the_comparison_at_the_configured_size(tmp_path, game):
     assert not process.gate.exists()
     sent = [event["input"] for event in result["input_events"] if event["kind"] == "script"]
     assert sent == [line for _, line in bench.MOVEMENT_INPUT]
+
+
+def test_a_picture_redrawn_in_the_last_flip_of_a_step_is_no_new_scene(tmp_path, game, monkeypatch):
+    monkeypatch.setattr(SimulatedGame, "resizes_in_flip", True)
+    result = run(tmp_path)
+    assert not result.get("error")
+    steps = result["scale_steps"]
+    assert steps["scene_changed_after_flips"] is None
+    assert steps["passes_per_size"] >= bench.SCALE_STEP_ROUNDS
+    assert steps["sizes"][0]["gpu_ms_per_flip"] == pytest.approx(9.5, abs=0.002)
 
 
 def test_steps_after_the_scene_changes_are_left_out(tmp_path, game, monkeypatch):

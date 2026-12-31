@@ -1317,7 +1317,8 @@ benchmark run. The picture then changes sharpness every 20 frames
 (`--scale-step-flips`) while the benchmark goes through all sizes about three
 times (`--scale-step-rounds`). It prints, for each size, the GPU time per
 frame, the spread between rounds, and the time relative to the full window
-size. The first 5 frames after each change are left out. If the view starts
+size. The first 5 frames after each change, and the last one before the next, are
+left out. If the view starts
 moving, later frames are left out too, and the run fails if fewer than two
 rounds remain. Every size must draw the same scene for a fair comparison, so
 this only works with a still view. The default menu script is timed; on a slow

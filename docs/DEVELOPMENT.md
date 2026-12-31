@@ -98,8 +98,25 @@ size, the tab, the row, and optionally settings, `plain` for a plain background,
 build\smoke\Release\bruteforce_menu_test.exe --picture build\menu.bmp 1280 800 0 0 plain
 ```
 
-The README's picture is made with this command. The test does not cover the
-menu over the running game, a real controller, or touch.
+The README's picture is made with this command. The pictures in
+`docs\images\ui`, for [SETTINGS](SETTINGS.md), are made the same way with
+`keyboard plain`, at 1280x960 or, for the two of Keys & buttons, 1280x1024:
+
+| Picture | Tab, row and options |
+| --- | --- |
+| `menu-game` | `0 0` |
+| `menu-controls` | `1 0` |
+| `menu-keys-1`, `menu-keys-2` | `2 0`, `2 23` |
+| `menu-advanced` | `3 0` |
+| `menu-change-key` | `2 0`, with `capture` |
+| `menu-restart` | `0 9`, with `language=fr close` |
+
+The `launcher-*` pictures are the launcher window's own drawing (`PrintWindow`)
+with the default settings and, except for Keys & buttons, high enough to show the
+whole tab. None of them contain game content.
+
+The test does not cover the menu over the running game, a real controller, or
+touch.
 
 To validate `recomplauncher.json` itself, check it against the published
 schema at <https://recomplauncher.com/schema/recomplauncher.json> with any

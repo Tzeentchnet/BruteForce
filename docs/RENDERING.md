@@ -1638,13 +1638,13 @@ frames; the scaled GPU final pass owns its reconstruction, on D3D11 and on
 Vulkan alike. None of these controls
 adds widescreen or unlocks the title's frame rate. Presentation VSync and
 the optional guest flip-pacing mechanism are distinct. See
-[USER_GUIDE.md](./USER_GUIDE.md#launcher) for current controls and
+[SETTINGS.md](./SETTINGS.md) for current controls and
 [PERFPLAN.md](./PERFPLAN.md) for unimplemented on-demand readback and pacing
 work.
 
 ### Options menu and live changes
 
-The [options menu](USER_GUIDE.md#options-menu-in-the-game) is a picture that the
+The [options menu](SETTINGS.md#options-menu-in-the-game) is a picture that the
 window thread lays over the finished frame. That thread shows every renderer's
 frames and presents on every refresh, so the menu works the same way over all of
 them and keeps responding when the game makes no new frames. Through the window
@@ -1919,7 +1919,7 @@ before the Vulkan loader and so run without a device. Since F-V4
 (2026-12-14) both launchers offer Vulkan as an experimental renderer: they
 disable the fails-closed and ignored options for it, with the reason shown,
 and send them as `0`, so a launcher start never reaches those classes. See
-the [user guide](USER_GUIDE.md#vulkan-in-the-launchers). Each option the
+the [settings guide](SETTINGS.md#vulkan-in-the-launchers). Each option the
 D3D11 path reads falls into one of four classes:
 
 - **Works:** honoured by the Vulkan backend.

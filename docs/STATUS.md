@@ -223,7 +223,7 @@ North American executable.
   game ran, and the menu's Quit game closed the game. After that run, Restore all
   defaults, Restart game and Quit game became buttons below the options. A real
   controller, a handheld, touch and restarting from the menu have not been tried
-  ([USER_GUIDE](USER_GUIDE.md#options-menu-in-the-game)).
+  ([SETTINGS](SETTINGS.md#options-menu-in-the-game)).
 - Controls can be remapped in both launchers and in the new menu. Keyboard keys
   and mouse buttons, up to four per control, go to the game through selected
   upstream PR #405 (`RECOMP_KEY_*`); a retail run confirmed the game applies

@@ -72,7 +72,7 @@ controller, to open the options menu. The window, resolution, upscaling, VSync
 and controls change at once; for the rest, the menu offers to restart the game.
 The game keeps running behind the menu, so pause it first. The same options are
 on the game's page in RecompLauncher, and the
-[user guide](docs/USER_GUIDE.md#launcher) explains every one.
+[settings guide](docs/SETTINGS.md) explains every one, with pictures.
 
 ![The options menu's Game tab: graphics preset, resolution, upscaling, FSR 1 sharpness, texture filtering, VSync, window mode, window size and renderer; below them, buttons to restore all defaults, restart the game and quit it, and an explanation of the selected option](docs/images/settings.png)
 
@@ -103,8 +103,10 @@ follow [Manual setup](docs/USER_GUIDE.md#manual-setup) in the user guide.
 
 - [Status](docs/STATUS.md): what works, what is experimental, and what
   remains open.
-- [User guide](docs/USER_GUIDE.md): manual setup, supported versions, launcher
-  settings, controls, runtime options, captures, and diagnostics.
+- [Settings](docs/SETTINGS.md): every option and control, with pictures, and the
+  options menu in the game.
+- [User guide](docs/USER_GUIDE.md): manual setup, supported versions, saves,
+  runtime options, captures, and diagnostics.
 - [Development and tests](docs/DEVELOPMENT.md): synthetic fixtures and
   validation commands.
 - [Current findings](docs/FINDINGS.md): observed runtime behavior,

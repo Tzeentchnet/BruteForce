@@ -24,6 +24,9 @@ status. Update them in the same change as the work, not afterward:
   CPU/GPU reference behavior, presentation, scaling, and widescreen design.
 - `docs/PERFPLAN.md`: the performance plan, its gates, and phase status. Mark
   a phase's progress there, and record its measurements in FINDINGS.
+- `docs/SETTINGS.md`: every player option, the options menu and the settings
+  file. Its pictures in `docs/images/ui` follow the options; remake them as
+  `docs/DEVELOPMENT.md` describes when the tabs change.
 - `docs/USER_GUIDE.md`: detailed user-facing build, launcher, runtime,
   diagnostic, and benchmark instructions.
 - `docs/DEVELOPMENT.md`: synthetic test and developer validation commands.

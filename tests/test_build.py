@@ -1334,7 +1334,7 @@ def test_vulkan_present_shaders_use_hlsl_2018_and_the_fsr1_headers():
     entries = {entry for _, entry, _ in compile_vulkan_shaders.PRESENT_SHADERS}
     assert entries == {"present_vs", "present_box_ps", "present_catmull_ps",
                        "present_easu_ps", "present_rcas_ps"}
-    base = {entry for _, entry, _ in compile_vulkan_shaders.SHADERS}
+    base = {shader[1] for shader in compile_vulkan_shaders.SHADERS}
     assert not entries & base
 
 

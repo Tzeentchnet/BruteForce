@@ -45,10 +45,6 @@ been checked and networking isn't supported. See the
 
 Your disc's files, the built game, saves and logs stay on your PC.
 
-> [!NOTE]
-> European discs, and disc images that no ISO tool has modified, need a
-> release newer than `v0.1.5`.
-
 **After an update**, press **Set Up Again** if the game says its build is out
 of date. It reuses the files from your disc.
 
@@ -57,15 +53,23 @@ of date. It reuses the files from your disc.
 - **"Missing: ..."** Install the tool it names, close and reopen
   RecompLauncher, and set the game up again.
 - **"Unsupported executable"** The disc image is a different version of the
-  game. The message shows which region and version it found.
-- **Black screen when the game starts** Set **Visibility reports** (under
-  Advanced) to **Synchronous** in the game's settings. This fixed it for one
-  player.
+  game. The message shows which region and version it found. Releases up to
+  `v0.1.5` also refuse European discs and some North American images that work
+  now, so update first.
+- **Black screen when the game starts** On the game's page in RecompLauncher, set
+  **Visibility reports** to **Synchronous**. It is one of the advanced options.
+  This fixed it for one player.
 - **Anything else** [Open an issue](https://github.com/Tzeentchnet/BruteForce/issues)
   and attach the log. A failed build step names its log file; the game's own
   log is in the data folder's `logs` folder.
 
 ## Settings
+
+> [!NOTE]
+> The options menu in the game and the graphics presets are newer than the
+> latest release, `v0.1.7`, and will be in the next one. In `v0.1.7`, change the
+> options on the game's page in RecompLauncher before you press **Play**; some
+> have other names there.
 
 Press **Escape** in the game, or hold **RB** and press **Start** on a
 controller, to open the options menu. The window, resolution, upscaling, VSync
@@ -87,7 +91,7 @@ screen.*
 - **Controls:** keyboard and mouse play, optional mouse aim (off by default)
   and the sticks. The keyboard, mouse and a controller all play as player 1.
 - **Keys & buttons:** the key and controller button for each action. Remapping
-  hasn't been tried with a real controller yet.
+  and the options menu haven't been tried with a real controller yet.
 - **Advanced:** options for finding out what causes a problem. Leave these as
   they are otherwise.
 
@@ -127,7 +131,7 @@ follow [Manual setup](docs/USER_GUIDE.md#manual-setup) in the user guide.
 ## Local and proprietary data
 
 Do not commit or redistribute disc images, extracted assets, generated game
-code, saves, screenshots, captures, profiles, or runtime logs. The repository
+code, saves, screenshots of the game, captures, profiles, or runtime logs. The repository
 documents fingerprints and structural observations without including game
 content.
 

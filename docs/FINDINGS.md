@@ -13,8 +13,8 @@ in [UPSTREAM.md](./UPSTREAM.md).
 ## 2026-12-31 Zooming stopped the game on Vulkan, and the first draw census
 
 **Pressing the right mouse button (zoom) closed the game on Vulkan. The renderer
-stopped itself; that is fixed, but not yet tried in the game.** Observed in one
-launch, reviewed by the user: commit `19ee886`, generation
+stopped itself; that is fixed, and a second launch zoomed for 4,375 frames without
+stopping.** Observed in one launch, reviewed by the user: commit `19ee886`, generation
 `20261230-230818-9602b677`, RTX 5070, driver 621.40, 4.5x with the FSR 1 filter in
 a 960x720 window, sound on, started with `"Brute Force.cmd" --play`. It lasted 110
 seconds. The user found everything before that point fine: the movies, the menus
@@ -23,20 +23,29 @@ and the start of the tutorial.
 - The last line of the log is `depth surface 803DC000 changed layout during
   bring-up; safe migration is not implemented`. `0x803DC000` is the scene's depth
   buffer. The next picture used it with another size or format, and the Vulkan
-  renderer stopped at any such change. The log does not say which, so the size
-  that zooming draws at is not known.
+  renderer stopped at any such change. Most likely it was the 80x60 picture that the
+  second launch recorded while zoomed; the log of the first does not name it.
 - D3D11 keeps one depth texture for each address. A smaller picture uses its
   corner, and a larger one enlarges it.
 - The same kind of stop existed for color buffers, for a dirty color buffer whose
   memory was freed, and for a texture that covers a drawn picture in another
   layout. None of these has been seen in the game. All four now continue; the rules
   are in [RENDERING](RENDERING.md#vulkan-surfaces-that-change-layout).
-- *Evidence for the fix:* synthetic only. The Vulkan fixture's layout test stops
+- *Synthetic evidence for the fix:* the Vulkan fixture's layout test stops
   the committed renderer with the same line, and passes with the fix at 1x and 2x on
   the RTX 5070 and the integrated Radeon, with core and synchronization
   validation.
+- *Second launch, with the fix* (commit `af90590`, otherwise the same): 296 seconds,
+  including a restart from the menu, and a normal exit through Quit game. From
+  second 40 to 160 of the recording the field of view was at times 15 degrees instead
+  of 28, and in 4,375 frames the 80x60 picture was drawn. No depth buffer had to grow, no
+  color buffer changed its layout, and the log has no errors. The window went to 3440x1440
+  fullscreen and back. The user reviewed it: the zoomed picture looked right, and there
+  were no other visual issues.
+- *Not tested by it:* FSR 1 and Sharper textures on the game's picture. Both act only
+  when the picture is enlarged, and 4.5x (2880x2160) is larger than either window size.
 
-**In that session 99.3% of the solid world's pixels could be matched with the frame
+**In the first session 99.3% of the solid world's pixels could be matched with the frame
 before.** This is the first run of the draw census
 ([USER_GUIDE](USER_GUIDE.md#counting-draws-that-can-be-matched)): 4,180 frames over
 37 seconds, from the briefing's fly-over to the start of Basic Controls. The
@@ -59,6 +68,12 @@ recorder itself slows the game, so its frame rate says nothing about Vulkan's.
   the harder part.
 - *Not covered:* combat, explosions, other characters close by, other missions,
   zooming, and anything the user did not reach in 37 seconds.
+- **The second session gives 98.7%** over 27,274 frames in 232 seconds of the
+  tutorial, zooming included. 923 frames (3.4%) had less than 90% of their solid
+  pixels matched, most of them between seconds 60 and 80 and between 90 and 120. Blended
+  draws covered the screen 7.4 times, and only 36% of their pixels were matched. The search
+  took 0.32 ms in the middle and 0.62 ms at the 95th percentile. Only the tutorial level
+  was loaded, so missions are still not covered.
 
 The camera log of the same session sampled every 47th projection. In the
 briefing's 1.8768:1 shots the field of view ranged from 20.5 to 28.0 degrees. In the 4:3
@@ -1169,8 +1184,9 @@ not support, and an AMD Radeon integrated GPU whose support is unknown. No
 lightweight-model device is available here. The contributor's RX 9070 XT would
 run the full FP8 model, so that path could be tested if they are willing.
 
-**The tester's ROG Ally (user, 2026-12-30; exact model not yet known).** Four
-handhelds share that name, and only two have a chip on AMD's lightweight list:
+**The tester's ROG Ally has a Ryzen Z1 Extreme (user, 2026-12-31), which is not on
+AMD's list for the lightweight model.** Four handhelds share the name, and only two
+have a chip on that list:
 
 | Model | Chip | On AMD's 4.1.2 list |
 | --- | --- | --- |
@@ -1186,7 +1202,7 @@ and a
 [Notebookcheck review](https://www.notebookcheck.net/Slower-than-the-Steam-Deck-OLED-Asus-ROG-Xbox-Ally-handheld-review.1143681.0.html)
 (search extracts, 2026-12-30). AMD's documents do not mention the Z1, so it is
 unlisted, not shown to fail; only the DLL's version query on the device would
-settle it. A Z1 device can still test FSR 1, the render-size comparison and,
+settle it. The tester's device can still test FSR 1, the render-size comparison and,
 later, FSR 3.1.
 
 **Not established:** which Vulkan features the DLL really needs (AMD's sample

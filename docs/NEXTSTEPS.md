@@ -647,8 +647,8 @@ artifacts that the fixtures do not cover, and G5 is recorded.
 retail run and now a switch in both menus, but unreviewed. U1 has its table for a
 fast and a slow GPU. A lower render size does not raise the frame rate on either,
 because the CPU is the limit. The user decided to go on with U6 onward (decision 5).
-U6's census and U9's probe exist and pass synthetic tests. The census has one short
-game run and needs one with combat; the probe needs a GPU that is offered FSR
+U6's census and U9's probe exist and pass synthetic tests. The census has two
+runs of the tutorial and needs one with combat in a mission; the probe needs a GPU that is offered FSR
 4.1.2. Nothing else here is implemented. This section
 improves the FSR 1 path that item 11 built, then adds temporal upscaling: FSR
 3.1 for any capable GPU, and FSR 4.1.2 for supported AMD GPUs, including the
@@ -776,14 +776,14 @@ changes slightly. Every new option is off by default.
 
 **Temporal foundation, on Vulkan.**
 
-6. **U6: Draw-matching census, a go/no-go step.** *Tool done 2026-12-31; one short
-   run, without combat* ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 26,
-   [USER_GUIDE](USER_GUIDE.md#counting-draws-that-can-be-matched)). In 37 seconds of the
-   briefing and Basic Controls the hash matched 99.3% of the solid world's pixels
-   at 0.22 ms a frame, so it looks strong and fast enough without a framework
-   change. Blended draws covered the screen 3.3 times and matched 61%
+6. **U6: Draw-matching census, a go/no-go step.** *Tool done 2026-12-31; two
+   runs of the tutorial, no missions* ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 26,
+   [USER_GUIDE](USER_GUIDE.md#counting-draws-that-can-be-matched)). The hash matched 99.3%
+   and 98.7% of the solid world's pixels at 0.22 and 0.32 ms a frame, so it looks strong
+   and fast enough without a framework change. Blended draws covered the screen 3.3 and
+   7.4 times, with 61% and 36% of their pixels matched
    ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
-   Combat and the user's decision are still open. Count how many world draws,
+   Combat in a mission and the user's decision are still open. Count how many world draws,
    and how much of the screen, can be matched to the same draw one frame
    earlier. Start with a hash of the program, indices and object-space
    inputs, which needs no framework change. Record which world batches are
@@ -817,7 +817,8 @@ changes slightly. Every new option is off by default.
    (2026-12-31;* [COMPLETED](COMPLETED.md#b-internal-upscaling) *item 25).* On both
    GPUs of this PC the DLL offers FSR 3.1.6 and 2.3.4, not 4.1.2
    ([FINDINGS](FINDINGS.md#2026-12-31-what-amds-fsr-library-offers-on-this-pc)).
-   *Next:* the tester runs it on the ROG Ally
+   *Next:* the tester runs it on the ROG Ally, whose Ryzen Z1 Extreme AMD does not
+   list, so expect 3.1.6
    ([USER_GUIDE](USER_GUIDE.md#testing-amds-fsr-library-on-another-pc)). Only if
    it reports 4.1.2 there can the lightweight model be tested in the game.
    Then load the DLL from a folder the tester names, accept only the pinned
@@ -849,13 +850,13 @@ frames it accumulates.
    question: the executable links the GPL-2.0-or-later DSP, and FSR 4 has no
    public source.
 2. **FSR 3.1 and FSR 4 are Vulkan-only.** D3D11 keeps FSR 1.
-3. **One of the project's users will test the lightweight model, on a ROG
-   Ally.** Still to record: which model. The ROG Xbox Ally (Ryzen Z2 A) and
-   ROG Xbox Ally X (Ryzen AI Z2 Extreme) are on AMD's list. The ROG Ally and
-   ROG Ally X have a Ryzen Z1, which is not
+3. **One of the project's users will test on a ROG Ally with a Ryzen Z1
+   Extreme (user, 2026-12-31).** That chip is not on AMD's list for the lightweight
+   model. The ROG Xbox Ally (Ryzen Z2 A) and ROG Xbox Ally X (Ryzen AI Z2 Extreme) are
    ([FINDINGS](FINDINGS.md#2026-12-30-fsr-1-fsr-31-and-fsr-412-feasibility-source-review)).
-   With a Z1, U9's probe can still show what the DLL offers, but the
-   lightweight model would need another tester.
+   U9's probe on the tester's device will show what the DLL offers there. If that
+   is not 4.1.2, the lightweight model needs another tester, and this device
+   tests FSR 3.1 (U8) instead.
 4. **The FSR 1 work (U1 to U5) runs beside the Vulkan work (F-V).** U6 onward
    keeps the order above.
 5. **U6 onward goes ahead (user, 2026-12-31).** The user asked for more FSR
@@ -1106,8 +1107,8 @@ These are synthetic results, not a title comparison.
   **Settled 2026-12-12 (user decision):** speed 8 (0.2° per count) is the
   launchers' default, and with mouse aim on the left button fires and the
   right button zooms. Open:
-  - check in a retail run that the clicks fire and zoom (on 2026-12-31 a right
-    click zoomed, or began to, and stopped the Vulkan renderer; that is fixed);
+  - check in a retail run that the clicks fire and zoom (the right button zooms:
+    2026-12-31, user report and camera log; firing is not confirmed);
   - decide whether a zoomed weapon should slow the mouse as it slows the
     stick (the hook adds after the game's zoom scaling at `0x00133F47`), and
     whether mouse aim should default on;
@@ -1528,8 +1529,10 @@ Steps, in order:
    Movies, menus and the start of the tutorial looked right with sound on, then
    zooming closed the game. That stop is fixed and tested
    ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 6).
-   Still to be reviewed: zooming, more of Basic Controls, fullscreen, a resize and the
-   filters besides FSR 1. Close F6's open
+   A second run the same day lasted five minutes with no errors and covered zooming,
+   fullscreen and a restart from the menu; the user saw no visual issues. Not
+   covered yet: a resize, and FSR 1 on an enlarged picture, which needs a
+   resolution below the window's. Close F6's open
    physical fullscreen and audio-on movie review, the F7 DPI check under
    patch 0060, and the movement-phase rise in no-exact-source CPU
    presentations, using bounded counters. Mandatory readback, PFB, semaphore and flip
@@ -1603,8 +1606,8 @@ Steps, in order:
    same-generation A/B/A campaign of D3D11, Vulkan and D3D11 with matched
    scripted input. Report distinct world frames, the generation, thread
    count, options and run count. At three game runs this fits the campaign
-   limit; any repeat needs approval. *Gate:* Vulkan meets the threshold the
-   user sets before the campaign.
+   limit; any repeat needs approval. *Gate:* Vulkan's distinct world frames are
+   within 10% of D3D11's, moving and stationary (user decision, 2026-12-31).
 7. **F-V7: Promote the label and the documentation.** The label is still there:
    F-V2, F-V4, F-V5 and F-V6 each need the game to run. Drop the Experimental
    label, rewrite the user guide's Vulkan section as a supported renderer
@@ -1623,8 +1626,6 @@ supported, non-default renderer.
 
 Decisions needed before the gated steps:
 
-- the F-V6 performance threshold (for example, distinct world frames within
-  10% of D3D11 in movement and stationary);
 - whether F-V4 may expose Vulkan as Experimental before F-V5 passes (the
   plan assumes yes, to gain field reports); and
 - whether F-V takes priority over A2, E and B in the order below (the plan

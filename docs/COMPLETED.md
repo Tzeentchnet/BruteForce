@@ -859,7 +859,7 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
       ([FINDINGS](FINDINGS.md#2026-12-31-what-amds-fsr-library-offers-on-this-pc)).
     - *Remaining:* a GPU that is offered FSR 4.1.2.
 
-26. **The draw-matching census can be recorded (2026-12-31; one short game run).** The first
+26. **The draw-matching census can be recorded (2026-12-31; two game runs).** The first
     part of U6. `RECOMP_GPU_DRAW_CENSUS=<file>` makes the Vulkan renderer hash
     each vertex-program draw and look for it in the previous frame
     ([draw_census.c](../src/gpu/draw_census.c)). `tools/draw_census.py` sums the
@@ -868,8 +868,8 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
       `tests\test_draw_census.py`; draws and their pixels on NVIDIA and AMD in the
       Vulkan fixture's `--census` child, with both visibility modes and
       synchronization validation.
-    - *First run:* 37 seconds of the briefing and Basic Controls; 99.3% of the solid
-      world's pixels were matched
+    - *First runs:* 99.3% of the solid world's pixels were matched in 37 seconds of the
+      briefing and Basic Controls, and 98.7% in 232 seconds of the tutorial with zooming
       ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
     - *Remaining:* combat, and the user's decision, which U6's gate needs.
 
@@ -1442,7 +1442,7 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
      RTX 5070 and the integrated Radeon with core and synchronization validation.
    - *Remaining:* F-V2's gate, the run reviewed by the operator, is still open.
 6. **Vulkan no longer stops when a surface changes its layout (2026-12-31;
-   synthetic).** In F-V2's first reviewed run, zooming closed the game: it uses the
+   one game run).** In F-V2's first reviewed run, zooming closed the game: it uses the
    scene's depth buffer for a picture of another layout, and the renderer gave up. Depth
    and color buffers now adapt, and freed memory and textures that overlap a
    drawn picture no longer stop the game either
@@ -1451,7 +1451,8 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
    - *Checked:* `run_layout_change_test` in the Vulkan fixture, at 1x and 2x on the
      RTX 5070 and the integrated Radeon with core and synchronization validation.
      The renderer before the fix stops in it with the game's message.
-   - *Remaining:* zooming in the game.
+   - *In the game:* a second session zoomed for 4,375 frames without stopping, and
+     the user found no visual issues in it.
 
 ## G. Asset formats
 

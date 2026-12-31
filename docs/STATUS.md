@@ -68,12 +68,13 @@ North American executable.
   tests; the launcher's play command has also started the game on Vulkan, but
   the launchers' windows have not. In the first reviewed session (2026-12-31) the
   movies, menus and the start of the tutorial looked right, and then zooming closed the
-  game. The cause is fixed and tested, but zooming has not been tried again in the
-  game ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
+  game. That is fixed: a second session of five minutes zoomed, went to
+  fullscreen and back, restarted from the menu and quit normally, without errors, and
+  the user saw no visual issues ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
   **Vulkan is still marked experimental.** What is left before that
-  can go is a complete reviewed session, a comparison of matched frames
-  with Direct3D 11 and the CPU renderer, and a speed comparison. Direct3D 11
-  remains the default.
+  can go is a reviewed window resize and enlarged picture, a comparison of matched frames
+  with Direct3D 11 and the CPU renderer, and a speed comparison, where Vulkan must come
+  within 10% of Direct3D 11 (user decision, 2026-12-31). Direct3D 11 remains the default.
 - A Vulkan-first default with D3D12 startup fallback remains the gated design
   direction. D3D12 and production `auto` selection are not implemented, and
   D3D11 remains selectable through both parity gates.
@@ -183,7 +184,8 @@ North American executable.
   ([NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)).
   A small test program (2026-12-31) shows what that file offers on a PC, without
   the game. On the RTX 5070 and the integrated Radeon here it offers and runs
-  FSR 3.1.6 and 2.3.4, not 4.1.2; a ROG Ally has not been tried
+  FSR 3.1.6 and 2.3.4, not 4.1.2. The tester's ROG Ally
+  has a Ryzen Z1 Extreme, which AMD does not list for FSR 4.1.2; it has not been tried
   ([FINDINGS](FINDINGS.md#2026-12-31-what-amds-fsr-library-offers-on-this-pc)).
   By user decision (2026-12-11) both
   launchers now turn mipmaps on by default (Texture filtering), with 8x

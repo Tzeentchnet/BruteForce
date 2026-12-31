@@ -910,8 +910,8 @@ The Vulkan fixture's `run_layout_change_test` binds one address with several
 layouts, at 1x and 2x: a smaller and a taller picture with the scene's depth
 buffer, 16-bit depth at the address of 24-bit depth, a color buffer that becomes taller,
 gets another pitch or another pixel size, textures that cover a drawn picture, and
-memory that is freed and given out again. The sizes are made up; which ones
-the game uses when zooming is not known.
+memory that is freed and given out again. The sizes are made up. In the game,
+zooming adds an 80x60 picture.
 
 `tests\test_fsr_probe.py` covers `bruteforce_fsr_probe`, the program that tries
 AMD's FSR library, with a stand-in library (`tests\fsr_fake.c`) that offers nothing,

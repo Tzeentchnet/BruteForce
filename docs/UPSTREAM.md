@@ -3795,9 +3795,9 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     frames for the same purpose; its code was not read.
     *Before filing:* measure the hash approach first (NEXTSTEPS B-U6). The
     title-side census for it exists since 2026-12-31
-    (`RECOMP_GPU_DRAW_CENSUS`). Its first run, 37 seconds without combat, matched
-    99.3% of the solid world's pixels at 0.22 ms a frame. If the hash
-    is good enough in combat too, drop this item. Otherwise prepare the patch and fixture,
+    (`RECOMP_GPU_DRAW_CENSUS`). Its first runs, 37 and 232 seconds of the tutorial,
+    matched 99.3% and 98.7% of the solid world's pixels at 0.22 and 0.32 ms a frame. If the
+    hash is good enough in a mission too, drop this item. Otherwise prepare the patch and fixture,
     and request explicit user approval before any issue, pull request or
     comment.
     *Status:* planned; not patched or filed.

@@ -332,10 +332,15 @@ North American executable.
   visibility avoids (#8), and a character standing
   waist-deep in a hillside (#10).
 - Heavy depth-of-field blur (#9) has a likely cause: the Direct3D 11 and Vulkan renderers give the
-  effect old memory instead of depth. Not tested yet.
-- **The sound stays off if Windows loses the audio device while the game runs**, until the game is
-  restarted. Seen in two sessions; not fixed yet
-  ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
+  effect old memory instead of depth. Not fixed yet.
+- With **Depth/stencil aliases** on, the upper-left quarter of the zoomed picture was blurred. The cause is
+  fixed, and tests show it; the game has not been checked yet. A dark character and an odd square of rock
+  in a cutscene with the same option are not explained
+  ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)). The option is off by default.
+- **Sound that stayed off after Windows lost the audio device should now come back by itself.** Seen in
+  two sessions; the fix passes its tests, but has not been tried in the game with a real device change
+  ([FINDINGS](FINDINGS.md#2026-12-31-the-sound-comes-back-after-windows-loses-the-audio-device)). A game started without any audio
+  device still has no sound until it is restarted.
 - The pinned framework is now xboxrecomp v0.19.0 (rebased 2026-12-11). Its
   clean patch replay, framework tests, synthetic fixtures and regeneration
   pass. Discovery matches the v0.18 generation exactly. Bounded one-core,

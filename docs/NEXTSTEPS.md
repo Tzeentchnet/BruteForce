@@ -4,22 +4,26 @@ The rendering architecture is in [RENDERING.md](RENDERING.md),
 the performance plan is in [PERFPLAN.md](PERFPLAN.md), measured
 results are in [FINDINGS.md](FINDINGS.md), and framework work is
 tracked in [UPSTREAM.md](UPSTREAM.md). The current framework pin is xboxrecomp
-v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 60 local patches
+v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 62 local patches
 and two selected upstream pull requests: open PR #405 (keyboard rebinding)
 and open PR #406 (mouse-layer fixes, aim-only mode and smoothing, three
 commits). Its reconstructed tree is
-`74c3765a37f194cb7815f3c747c68f39fc5d1ac5`: the rebase's tree
+`4440f8b133173143d70e0849791a47c9c89d5640`: the rebase's tree
 `9575e4dbf5a410d0553bb2a40f35268203062118` plus patches 0053 (CPU clear
 rectangle), 0054 (EEPROM defaults comment), 0055 (controller remapping),
 0056-0058 (mouse aim), 0059 (the presenter's FSR 1), 0060 (a
 DPI-aware framebuffer window), 0061 (null handles in a wait-any), 0062
 (repeated refreshes keep the shared frame), 0063 (the host error behind a
 failed file read or write), 0064 (a counter that moves when an allocation
-changes), 0065 (the staged walk reports its position before every command) and
+changes), 0065 (the staged walk reports its position before every command),
 0066 (a window overlay, with options that change while the game runs),
-with presenter-capture fixture stubs added to 0052 and 0057. 0059-0066 change
+0067 (the audio output opens again after the device is lost) and 0068 (no depth is
+written while the depth test is off),
+with presenter-capture fixture stubs added to 0052 and 0057. 0059-0068 change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0066 was
+regeneration. The tree before 0068 was
+`555a11b6461a9b78ba9b1b5a10328e39d801e9f1`, before 0067
+`74c3765a37f194cb7815f3c747c68f39fc5d1ac5`, before 0066
 `c38022a4422f733c54aa4170f873bf18416a4a95`, before 0065
 `f0bde6502d82b0725af58e706743e0075c4ccb8e`, before 0064
 `01be0658a16d5f33d2bb93b05fb32dfdf1c82830`, before 0063
@@ -878,11 +882,10 @@ long-session acceptance remain open. The user's gameplay listening pass found
 the fixed Simple path improved but not fully correct; the remaining symptom
 was not characterized before the user deferred further audio work.
 
-**Sound does not return after the audio device is lost (found 2026-12-31).** Reopen the output
-when XAudio2 reports a lost device or the device stops taking sound, retry until one is
-there, and log both ([UPSTREAM](UPSTREAM.md) item 72,
-[FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
-Not started.
+**Sound does not return after the audio device is lost (found 2026-12-31).** Fixed in framework patch
+0067 and tested outside the game ([FINDINGS](FINDINGS.md#2026-12-31-the-sound-comes-back-after-windows-loses-the-audio-device),
+[UPSTREAM](UPSTREAM.md) item 72). *Gate:* in one game session, change or restart the audio device; the
+sound returns, and the log names the loss and the return.
 
 **Remaining validation**
 
@@ -950,9 +953,12 @@ From the 2026-12-26 review of the open issues:
   `DMA_GET` late and can lose the same wake-up. Fix it before using it again.
 - **Black screen with asynchronous visibility (#8).** Synchronous fixed it
   for the player. Next: ask for a log and the GPU model.
-- **Depth-of-field blur (#9).** Likely cause found 2026-12-31: the GPU renderers read old
-  memory instead of depth. Zooming in the tutorial shows the same effect, so it can be
-  tested there (F-V3 step 6). The player also asks for a way to turn it off.
+- **Depth-of-field blur (#9).** Likely cause found 2026-12-31: by default the GPU renderers read old
+  memory instead of depth. Zooming in the tutorial uses the same effect, so it can be
+  tested there (F-V3 step 6). A second fault, which blurred the upper-left quarter when the
+  depth was read correctly, is fixed
+  ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)). The player also asks for a way to
+  turn the effect off.
 - **Character waist-deep in a hillside (#10).** Needs the level and place, to
   tell a port defect from the original game's behaviour.
 
@@ -1012,7 +1018,10 @@ is their observation until checked here:
   with every setting: in the vignette after Brutus is freed no characters
   appear and the heat-vision effect shows nothing; with the aliases on, the
   vision-mode demonstration also had missing square blocks. The aliases
-  stay default-off.
+  stay default-off. On 2026-12-31 the user saw a very dark character and an odd square of rock
+  behind it in a cutscene with the aliases on, and neither with them off. Look at that scene again
+  with [patch 0068](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture): wrongly written depth
+  may or may not be the cause.
 - **Rescue Brutus depth of field.** Check whether the "and Brutus" cutscene
   shot goes dark on D3D11: it reads the depth buffer as colour format `0x12`,
   which the stencil alias does not cover. Static check done 2026-12-15: the
@@ -1567,13 +1576,17 @@ Steps, in order:
    5. Depth-texture and packed-stencil aliases stay unsupported on Vulkan
       while they are experimental on D3D11. The launchers disable them for
       Vulkan, and explicit variables fail closed. Step 6 may need one exception.
-   6. **Depth read as color for depth of field (new, 2026-12-31).** The zoom looked a
-      little blurry. The game blurs it on purpose, but Vulkan probably feeds the blur old
+   6. **Depth read as color for depth of field (2026-12-31).** The zoom looked a
+      little blurry. The game blurs it on purpose, but Vulkan feeds the blur old
       memory instead of depth, and so does D3D11 by default
       ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
-      First compare the zoomed picture with the CPU renderer. If that confirms it, let
+      A session with D3D11's aliases on confirmed that the zoom reads depth this way, and showed
+      a second fault, now fixed: the blur's own passes overwrote a quarter of that depth
+      ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)).
+      *Next:* confirm that fix in the game. Then let
       Vulkan sample its tracked depth for format `0x12` at any resolution, as the CPU
-      renderer does, then do the same for D3D11. That may settle #9.
+      renderer does, and test the whole sequence of the zoom there. Then do the same for D3D11
+      without the experimental option. That may settle #9.
 4. **F-V4: Launcher integration (exposed as experimental first; code and
    tests done 2026-12-14, manual launches open).** Both launchers offer
    **Vulkan (experimental)**, labelled so until F-V7. Each setting now lists

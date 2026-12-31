@@ -1584,6 +1584,56 @@ static int scene_stencil_color_texture(const char *out_path, int program)
     return 1;
 }
 
+/* Brute Force's zoom: the picture is copied into a surface half the size with
+ * the depth test off, the depth mask still on and the scene's depth buffer
+ * still bound, and a full-size pass then reads that depth as colour. The copy
+ * must not change it: with the test off nothing is written. */
+static int scene_depth_test_off(const char *out_path, int program)
+{
+    static const Pos full[4] = {{0, 0, 0, 1}, {64, 0, 0, 1},
+                                 {64, 64, 0, 1}, {0, 64, 0, 1}};
+    static const Pos small_[4] = {{0, 0, 0, 1}, {32, 0, 0, 1},
+                                   {32, 32, 0, 1}, {0, 32, 0, 1}};
+    static const uint32_t white[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
+    static const float uv[4][2] = {{0, 0}, {64, 0}, {64, 64}, {0, 64}};
+    uint32_t b = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t copy = xbox_ContiguousAlloc(B_SIZE * B_SIZE, 4096);
+    uint32_t z = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    FILE *f = fopen(out_path, "wb");
+    unsigned pass;
+
+    REQUIRE(b && copy && z && vb && f, "initialize depth-test-off fixture");
+    identity_matrix();
+    if (program)
+        load_program();
+    surface(b, B_SIZE, z);
+    clear(0xF3, 0xFF000000u, 0xC0408000u);
+    method(0x035C, 1);                               /* DEPTH_MASK on throughout */
+    for (pass = 0; pass < 2; ++pass) {
+        /* The copy: test off, then, as a control, on with ALWAYS. */
+        method(0x030C, pass);
+        method(0x0354, 0x207);
+        combiners(0);
+        method(0x0200, B_SIZE / 2 << 16);
+        method(0x0204, B_SIZE / 2 << 16);
+        method(0x020C, (B_SIZE / 2 * 4) | (B_SIZE * 4) << 16);
+        method(0x0210, copy - XBOX_CONTIG_BASE);
+        draw(8, small_, white, uv, 4, vb);
+        /* The depth, as the blur reads it. */
+        method(0x030C, 0);
+        surface(b, B_SIZE, z);
+        combiners(1);
+        texture_linear_stage(0, z, B_SIZE, B_SIZE, B_SIZE * 4, 0x12);
+        draw(8, full, white, uv, 4, vb);
+        REQUIRE(save_frame(f, b), "save depth-test-off frame");
+        method(0x1B0C, 0);
+    }
+    REQUIRE(fclose(f) == 0, "close depth-test-off frames");
+    puts("depth-test-off frames 2");
+    return 1;
+}
+
 static int scene_depth_ownership(const char *out_path, int program)
 {
     static const Pos full[4] = {{0, 0, 0, 1}, {64, 0, 0, 1},
@@ -5062,8 +5112,15 @@ static int test_pipeline_stencil(int program)
     method(0x035C, 1);
     draw(8, full, white, uv, 4, vb);
     REQUIRE(bruteforce_d3d11_test_pipeline(color, depth, &after) &&
+            after.depth_revision == before.depth_revision,
+            "a draw with the depth test off is read-only, mask or not");
+    method(0x030C, 1);
+    method(0x0354, 0x207);
+    draw(8, full, white, uv, 4, vb);
+    REQUIRE(bruteforce_d3d11_test_pipeline(color, depth, &after) &&
             after.depth_revision == before.depth_revision + 1,
             "depth-writing draw advances revision");
+    method(0x030C, 0);
     clear_rect(20, 20, 18, 19);
     clear(3, 0, 0);
     REQUIRE(bruteforce_d3d11_test_pipeline(color, depth, &before) &&
@@ -5363,6 +5420,8 @@ int main(int argc, char **argv)
                                                      strstr(argv[2], "vertical") != NULL) :
         strstr(argv[2], "clip") ? !scene_window_clip(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "glare") ? !scene_glare_threshold(argv[3], strstr(argv[2], "vsh") != NULL) :
+        strstr(argv[2], "stencil-test-off") ?
+        !scene_depth_test_off(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "stencil-color") ?
         !scene_stencil_color_texture(argv[3], strstr(argv[2], "vsh") != NULL) :
         strstr(argv[2], "stencil") ? !scene_stencil_texture(

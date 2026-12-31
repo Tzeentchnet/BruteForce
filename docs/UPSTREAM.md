@@ -45,7 +45,7 @@ A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
 and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patches
-0062 to 0066 have since changed the tree; see NEXTSTEPS.)
+0062 to 0068 have since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -3963,7 +3963,7 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     run of the game used the overlay with a keyboard and mouse. Not filed.
 
 72. **Open the audio output again after the device is lost.**
-    *Problem:* the Windows XAudio2 backend (`src/apu/apu_xaudio2.c`) opens the default
+    *Problem:* upstream's Windows XAudio2 backend (`src/apu/apu_xaudio2.c`) opens the default
     device once in `xa2_init`. It passes no `IXAudio2EngineCallback`, so it never learns of
     `OnCriticalError`, after which XAudio2 needs a new engine. The queue then stays full.
     `pace_watch_stall` in `apu_core.c` notices, logs it once and drops every later
@@ -3972,19 +3972,56 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     device change in Windows' log, and stayed silent until the game was closed
     ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
     The missing callback and the missing retry are from the source; the error code was not logged.
-    *Change:* none yet. Register the callback, and let the frame thread close and open the
-    output again after a critical error or a long stall, with a pause between tries. The host
-    clock already paces the APU meanwhile. Log the loss and the return. As a plain bug
-    fix it needs no switch.
-    *Tests:* none yet. A fixture needs a way to inject the lost device and a failing reopen, as
-    merged #31 does for failures at startup.
+    *Change:* [0067-reopen-lost-audio-device.patch](../patches/xboxrecomp/0067-reopen-lost-audio-device.patch),
+    in the backend only. It registers the callback. `xa2_queued_samples`, which the frame thread
+    already calls for pacing, also checks that queued sound plays; after a critical error or one second
+    without progress the output is lost. A helper thread closes it and tries to open a new one once a
+    second, because those calls can block and the frame thread holds the APU lock. Meanwhile the queue
+    reads as full, so the existing stall rule lets the host clock pace the APU. `xa2_samples_played`
+    goes on counting over the outputs. `xa2_shutdown` waits up to two seconds for the helper. The loss
+    and the return are logged. As a plain bug fix it has no switch.
+    *Tests:* `tests/xaudio2` has new cases for a critical error, failing tries, a stall without an error,
+    what is not a stall, a slow device, and shutdown at each stage. Each of 16 deliberately broken versions
+    of the change fails them or hangs. The unchanged `apu_monitor`, `apu_lifecycle` and `apu_mmio_detach` fixtures pass. A
+    local probe with the real XAudio2, playing silence, came back after an injected error and after a
+    stopped engine ([FINDINGS](FINDINGS.md#2026-12-31-the-sound-comes-back-after-windows-loses-the-audio-device)).
     *Overlap:* checked 2026-12-31 in the titles of the newest 500 pull requests and issues. None
     covers a device lost while running. Merged
     [#31](https://github.com/sp00nznet/xboxrecomp/pull/31) handles startup failures and
-    rejected buffers. Whether the SDL2 backend for other systems recovers was not checked.
-    *Before filing:* write and test the change, check the SDL2 backend, and request explicit user
-    approval before any issue, pull request or comment.
-    *Status:* recorded only. No local patch.
+    rejected buffers. The SDL2 backend (`apu_sdl2.c`) also opens its device once and does not
+    handle a removed device; whether SDL2 recovers by itself was not checked.
+    *Before filing:* confirm it in the game with a real device change, search upstream again, and request
+    explicit user approval before any issue, pull request or comment.
+    *Status:* local framework patch; tested outside the game only. Not filed.
+
+73. **Write no depth while the depth test is off.**
+    *Problem:* the CPU rasterizer in `nv2a_pb_exec.c` writes depth whenever `DEPTH_MASK` is on, even
+    with `DEPTH_TEST_ENABLE` at 0, and `current_render_state` passes the bare mask to
+    a GPU back end. Direct3D 8 keeps `ZWRITEENABLE` on when a title turns `ZENABLE` off, so a
+    full-screen pass over a depth buffer that is still bound destroys the scene's depth.
+    *Evidence:* Brute Force's depth of field copies the picture into 320x240 and
+    160x120 surfaces with the 640x480 depth buffer bound, and then reads that depth to decide how much
+    to blur. The upper-left quarter came out blurred, exactly to the middle of the screen
+    ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)). That was seen with this
+    project's D3D11 back end, which followed the same mask; in a test the CPU
+    rasterizer lost the same quarter (1,024 of 4,096 pixels). OpenGL, Vulkan and Direct3D 11
+    write no depth with the test off, and xemu relies on that. No test on a real
+    console was found that shows it directly.
+    *Change:* [0068-no-depth-writes-without-the-test.patch](../patches/xboxrecomp/0068-no-depth-writes-without-the-test.patch).
+    The CPU rasterizer takes the depth buffer only while the test is on, and
+    `Nv2aRenderState.depth_write` is 0 while it is off. A title that wants to write without comparing still
+    can, with the test on and `ALWAYS`. As a plain bug fix it has no switch.
+    *Tests:* the new `tests/nv2a_depth_test_off` runs the sequence of the zoom, a pass over the
+    whole surface, a test that always passes, and the state that a back end receives. It fails six checks on
+    the framework without the patch. The other `nv2a` fixtures that draw pass unchanged.
+    *Overlap:* checked 2026-12-31 in the titles of the newest 500 pull requests and issues. None covers it, and
+    upstream `main` has the same lines. Merged
+    [#374](https://github.com/sp00nznet/xboxrecomp/pull/374) (depth read as color) is what
+    makes the fault visible. Open [#462](https://github.com/sp00nznet/xboxrecomp/pull/462) and
+    [#411](https://github.com/sp00nznet/xboxrecomp/pull/411) are near it.
+    *Before filing:* confirm it in the game, look for a console test once more, search upstream again, and request
+    explicit user approval before any issue, pull request or comment.
+    *Status:* local framework patch. Not filed.
 
 ### Open upstream work to select or coordinate with
 

@@ -1,0 +1,299 @@
+diff --git a/src/kernel/nv2a_backend.h b/src/kernel/nv2a_backend.h
+index adbdda7..43e67da 100644
+--- a/src/kernel/nv2a_backend.h
++++ b/src/kernel/nv2a_backend.h
+@@ -83,6 +83,8 @@ typedef struct {
+ typedef struct {
+     uint32_t blend_enable, blend_src, blend_dst, blend_eq, blend_color;
+     uint32_t alpha_test_enable, alpha_func, alpha_ref;   /* ref 0..255 */
++    /* depth_write: DEPTH_MASK, and 0 while the depth test is off -- the
++     * title may leave the mask on, but no depth is written then. */
+     uint32_t depth_test_enable, depth_func, depth_write;
+     uint32_t color_mask;
+     uint32_t cull_enable, cull_face, front_face;
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 42fe8c9..93b1379 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -1040,7 +1040,7 @@ static void current_render_state(Nv2aRenderState *r)
+     r->alpha_ref         = s_gpu.alpha_ref;
+     r->depth_test_enable = s_gpu.depth_test;
+     r->depth_func        = s_gpu.depth_func;
+-    r->depth_write       = s_gpu.depth_mask;
++    r->depth_write       = s_gpu.depth_test && s_gpu.depth_mask;
+     r->color_mask        = s_gpu.color_mask;
+     r->cull_enable       = s_reg[0x0308 / 4];        /* SET_CULL_FACE_ENABLE */
+     r->cull_face         = s_reg[0x039C / 4];        /* SET_CULL_FACE */
+@@ -3923,7 +3923,10 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+         GPU_AUDIT(nv2a_gpu_audit_rejection(NV2A_AUDIT_SURFACE_REFUSED));
+         return;
+     }
+-    if (s_gpu.depth_test || s_gpu.depth_mask)
++    /* Without the depth test nothing is written either, whatever DEPTH_MASK
++     * says. Titles rely on it: D3D leaves ZWRITEENABLE on when a full-screen
++     * pass turns ZENABLE off, and the depth buffer is still bound. */
++    if (s_gpu.depth_test)
+         T.zb = zbuf_current(1);
+     if (tex_size_from_format(s_gpu.texs[0].color)) {
+         su = (float)s_gpu.texs[0].width;
+diff --git a/tests/nv2a_depth_test_off/CMakeLists.txt b/tests/nv2a_depth_test_off/CMakeLists.txt
+new file mode 100644
+index 0000000..204e381
+--- /dev/null
++++ b/tests/nv2a_depth_test_off/CMakeLists.txt
+@@ -0,0 +1,18 @@
++cmake_minimum_required(VERSION 3.20)
++project(nv2a_depth_test_off_regression C)
++enable_testing()
++add_executable(nv2a-depth-test-off-test depth_test_off_test.c
++    ../../src/kernel/nv2a_pb_exec.c
++    ../../src/kernel/nv2a_frame_stats.c
++    ../../src/kernel/nv2a_census.c
++    ../../src/kernel/nv2a_gpu_audit.c
++    ../../src/kernel/nv2a_vsh_interp.c
++    ../../src/kernel/nv2a_combiner.c
++    ../../src/kernel/nv2a_flip_hold.c)
++target_include_directories(nv2a-depth-test-off-test PRIVATE ../../src/kernel ../../src)
++if(MSVC)
++    target_compile_definitions(nv2a-depth-test-off-test PRIVATE _CRT_SECURE_NO_WARNINGS)
++elseif(NOT WIN32)
++    target_link_libraries(nv2a-depth-test-off-test PRIVATE m pthread)
++endif()
++add_test(NAME nv2a-depth-test-off COMMAND nv2a-depth-test-off-test)
+diff --git a/tests/nv2a_depth_test_off/depth_test_off_test.c b/tests/nv2a_depth_test_off/depth_test_off_test.c
+new file mode 100644
+index 0000000..68a6d01
+--- /dev/null
++++ b/tests/nv2a_depth_test_off/depth_test_off_test.c
+@@ -0,0 +1,231 @@
++/* With the depth test off nothing is written to the depth buffer, even
++ * while DEPTH_MASK is on.
++ *
++ * D3D keeps ZWRITEENABLE when a pass turns ZENABLE off, so a full-screen
++ * pass usually runs with DEPTH_TEST_ENABLE 0 and DEPTH_MASK 1 over the
++ * scene's depth buffer. Brute Force's zoom does that: it copies the picture
++ * into a surface half the size, still with the scene's depth buffer bound,
++ * and then blurs by that depth. Writing depth in the copy replaced the upper
++ * left quarter, and only that quarter was blurred. Checked here:
++ *
++ *   - on the executor's CPU path, a copy into a quarter-size surface with
++ *     the test off leaves the depth of the whole surface as it was;
++ *   - with the test on, ALWAYS writes depth, and a mask of 0 keeps it;
++ *   - a back end is told depth_write 0 while the test is off, and the mask
++ *     otherwise, for draws and clears.
++ */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "nv2a_backend.h"
++
++#define W 64
++#define H 64
++#define COLOR_AT  0x10000u
++#define SMALL_AT  0x18000u          /* the half-size copy */
++#define ZETA_AT   0x20000u
++#define POS_AT    0x40000u
++#define DIFF_AT   0x42000u
++#define MEM_BYTES 0x50000u
++static uint8_t s_mem[MEM_BYTES];
++
++/* ---- what the executor expects the runtime to provide ------------------ */
++ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
++uint32_t g_xbox_image_lo, g_xbox_image_hi;
++uint32_t g_xbox_stack_base, g_xbox_stack_size;
++uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
++/* Memory model 2 is off here. */
++int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { (void)pa; (void)va; return 0; }
++int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
++void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
++uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
++int nv2a_pb_dma_walk(void) { return 1; }
++void xbox_FramebufferWindowStart(void) {}
++void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
++void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++#if defined(_WIN32)
++struct RecompPresentTag;
++void xbox_FramebufferWindowPresentTagged(uint32_t va, uint32_t pitch,
++                                         const struct RecompPresentTag *tag)
++{ (void)va; (void)pitch; (void)tag; }
++#endif
++/* The local software trap (RECOMP_PGRAPH_IRQ): never raised here. */
++int xbox_Nv2aGraphSoftwareTrap(uint32_t subch, uint32_t method, uint32_t data)
++{ (void)subch; (void)method; (void)data; return 0; }
++void xbox_Nv2aFrameCounterFlip(void) {}
++int nv2a_pb_scan_in_call(void) { return 0; }
++uint32_t xbox_VblankCount(void) { return 0; }
++uint64_t xbox_HostNowNs(void) { return 0; }
++uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
++void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
++void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
++int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
++int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
++volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
++
++extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
++static void m(uint32_t method, uint32_t param) { nv2a_pb_exec_method(0, method, param); }
++static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
++static void mf(uint32_t method, float f) { m(method, f2u(f)); }
++
++static int s_fail;
++#define CHECK(cond, ...) do { if (!(cond)) { s_fail++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
++
++#define SCENE    0xFF2674A1u
++#define WHITE    0xFFFFFFFFu
++#define ZFAR     0xFFFFFF00u        /* D24S8: depth 0xFFFFFF, stencil 0 */
++#define MID      8388608.0f
++
++/* A linear A8R8G8B8 / Z24S8 surface of w x h. The depth buffer is the
++ * scene's for both, with the scene's pitch. */
++static void surface(uint32_t color, uint32_t w, uint32_t h)
++{
++    m(0x0208, 0x0028u);                           /* SET_SURFACE_FORMAT */
++    m(0x0200, w << 16);                           /* SET_SURFACE_CLIP_HORIZONTAL */
++    m(0x0204, h << 16);                           /* SET_SURFACE_CLIP_VERTICAL */
++    m(0x020C, ((W * 4u) << 16) | (w * 4u));       /* SET_SURFACE_PITCH: zeta, colour */
++    m(0x0210, color);                             /* SET_SURFACE_COLOR_OFFSET */
++    m(0x0214, ZETA_AT);                           /* SET_SURFACE_ZETA_OFFSET */
++}
++
++static uint32_t px(uint32_t x, uint32_t y)
++{
++    uint32_t p;
++    memcpy(&p, s_mem + COLOR_AT + 4u * (y * W + x), 4);
++    return p;
++}
++
++static void clear(uint32_t argb, uint32_t zs)
++{
++    m(0x1D90, argb);                              /* SET_COLOR_CLEAR_VALUE */
++    m(0x1D8C, zs);                                /* SET_ZSTENCIL_CLEAR_VALUE */
++    m(0x1D94, 0xF3);                              /* CLEAR_SURFACE */
++}
++
++/* The whole surface as one white triangle at depth z. */
++static void draw(float z, uint32_t test, uint32_t func, uint32_t mask)
++{
++    const float c[3][2] = { {0, 0}, {4096, 0}, {0, 4096} };
++    uint32_t i, white = WHITE;
++
++    for (i = 0; i < 3; i++) {
++        float p[3] = { c[i][0], c[i][1], z };
++        memcpy(s_mem + POS_AT + 12u * i, p, 12);
++        memcpy(s_mem + DIFF_AT + 4u * i, &white, 4);
++    }
++    m(0x0358, 0x01010101u);                       /* SET_COLOR_MASK: all */
++    m(0x030C, test);                              /* DEPTH_TEST_ENABLE */
++    m(0x0354, func);                              /* DEPTH_FUNC */
++    m(0x035C, mask);                              /* DEPTH_MASK */
++    m(0x17FC, 5);                                 /* BEGIN_END: triangles */
++    m(0x1810, 2u << 24);                          /* DRAW_ARRAYS: 3 from 0 */
++    m(0x17FC, 0);
++}
++
++/* Pixels of the scene that a LEQUAL draw at mid depth reaches: those whose
++ * depth is still the clear's. Colour first, so that only this draw is seen. */
++static uint32_t reached(uint32_t x0, uint32_t x1, uint32_t y0, uint32_t y1)
++{
++    uint32_t x, y, n = 0, scene = SCENE;
++
++    surface(COLOR_AT, W, H);
++    for (x = 0; x < W * H; x++)
++        memcpy(s_mem + COLOR_AT + 4u * x, &scene, 4);
++    draw(MID, 1, 0x203, 0);
++    for (y = y0; y < y1; y++)
++        for (x = x0; x < x1; x++)
++            n += px(x, y) == WHITE;
++    return n;
++}
++
++static void test_cpu(void)
++{
++    uint32_t n, white;
++
++    surface(COLOR_AT, W, H);
++    clear(SCENE, ZFAR);
++    surface(SMALL_AT, W / 2, H / 2);
++    draw(0.0f, 0, 0x207, 1);                      /* the copy: test off, mask on */
++    memcpy(&white, s_mem + SMALL_AT, 4);
++    CHECK(white == WHITE, "the copy itself is drawn: %08X", white);
++    n = reached(0, W, 0, H);
++    CHECK(n == W * H, "test off, mask on: %u of %u pixels keep their depth", n, W * H);
++
++    surface(COLOR_AT, W, H);
++    clear(SCENE, ZFAR);
++    draw(0.0f, 0, 0x203, 1);                      /* full size, any function */
++    n = reached(0, W, 0, H);
++    CHECK(n == W * H, "test off at full size: %u of %u pixels keep their depth", n, W * H);
++
++    draw(0.0f, 1, 0x207, 0);                      /* test on, mask off */
++    n = reached(0, W, 0, H);
++    CHECK(n == W * H, "test on, mask off: %u of %u pixels keep their depth", n, W * H);
++
++    surface(SMALL_AT, W / 2, H / 2);
++    draw(0.0f, 1, 0x207, 1);                      /* both on: this one writes */
++    n = reached(0, W / 2, 0, H / 2);
++    CHECK(n == 0, "test and mask on: %u pixels of the quarter were not written", n);
++    n = reached(0, W, 0, H);
++    CHECK(n == W * H * 3 / 4, "test and mask on: %u of %u other pixels keep their depth",
++          n, W * H * 3 / 4);
++}
++
++static uint32_t s_seen_test, s_seen_write;
++static void on_clear(const Nv2aSurface *s, const Nv2aRenderState *rs, uint32_t flags,
++                     uint32_t argb, uint32_t zstencil)
++{
++    (void)s; (void)flags; (void)argb; (void)zstencil;
++    s_seen_test = rs->depth_test_enable; s_seen_write = rs->depth_write;
++}
++static void on_draw(const Nv2aSurface *s, const Nv2aBatch *b)
++{
++    (void)s;
++    s_seen_test = b->state->depth_test_enable; s_seen_write = b->state->depth_write;
++}
++
++static void test_backend(void)
++{
++    static const Nv2aBackend backend = { on_clear, on_draw, NULL };
++    uint32_t test, mask;
++
++    nv2a_backend_register(&backend);
++    surface(COLOR_AT, W, H);
++    for (test = 0; test < 2; test++)
++        for (mask = 0; mask < 2; mask++) {
++            s_seen_test = s_seen_write = 99;
++            draw(0.0f, test, 0x207, mask);
++            CHECK(s_seen_test == test && s_seen_write == (test & mask),
++                  "draw, test %u mask %u: the back end sees %u and %u",
++                  test, mask, s_seen_test, s_seen_write);
++            s_seen_test = s_seen_write = 99;
++            clear(SCENE, ZFAR);
++            CHECK(s_seen_test == test && s_seen_write == (test & mask),
++                  "clear, test %u mask %u: the back end sees %u and %u",
++                  test, mask, s_seen_test, s_seen_write);
++        }
++    nv2a_backend_register(NULL);
++}
++
++int main(void)
++{
++    static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
++    int x;
++#ifdef _WIN32
++    _putenv("RECOMP_RASTER_THREADS=1");
++#else
++    setenv("RECOMP_RASTER_THREADS", "1", 1);
++#endif
++    for (x = 0; x < 16; x++) mf(0x0680 + 4 * x, I[x]);
++    m(0x1E94, 0);
++    m(0x1720, POS_AT);  m(0x1760, 2 | (3 << 4) | (12 << 8));
++    m(0x172C, DIFF_AT); m(0x176C, 0 | (4 << 4) | (4 << 8));
++    m(0x1E60, 0); m(0x1E70, 0); m(0x0288, 4u); m(0x028C, 0x20u << 8);
++
++    test_cpu();
++    test_backend();
++    printf("%s (%d failure%s)\n", s_fail ? "FAILED" : "passed", s_fail, s_fail == 1 ? "" : "s");
++    return s_fail != 0;
++}

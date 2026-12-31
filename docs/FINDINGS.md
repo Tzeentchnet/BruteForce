@@ -10,6 +10,88 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 The blurred quarter of the zoomed picture
+
+**With Depth/stencil aliases on, the upper-left quarter of the zoomed picture was blurred. Our renderers
+wrote depth during passes that have the depth test off. Fixed for the CPU renderer (patch 0068) and Direct3D 11,
+and tested; not yet checked in the game.** Retail executable, commit `c621fdd`, generation
+`20261230-230818-9602b677`, RTX 5070, Direct3D 11 at 480p.
+
+*Observed.* The user zoomed in the tutorial with the option on and then with it off, in two sessions:
+
+- On: the upper-left quarter is much more blurred than the rest, near and far alike. Its edges run exactly
+  through the crosshair. The user reports no such fault with the option off.
+- On, in a cutscene: a character is very dark, and an odd square of rock texture stands behind it. The user did
+  not see this with the option off either. **It is not explained**, and may have another cause.
+- The log of the first session has no rejected depth texture, and 6 render-to-texture samples per flip while
+  zoomed. So the zoom does read the depth buffer as color, which had been a hypothesis.
+
+*Cause.* The game's depth of field works in three steps:
+
+1. It copies the 640x480 picture into surfaces of 320x240 and 160x120. The 640x480 depth buffer stays bound.
+2. It reads that depth buffer as a color texture (format `0x12`).
+3. It lays the blurred copies over the picture, more strongly where the depth says so.
+
+For step 1 the game turns `ZENABLE` off and never touches `ZWRITEENABLE`, which Direct3D 8 leaves on
+(static, `0x000E52D0` and the state objects at `0x4069D8`). The console therefore gets `DEPTH_TEST_ENABLE` 0 with `DEPTH_MASK` 1.
+The framework's CPU renderer and our Direct3D 11 renderer took the mask alone and wrote the copy's own
+depth into the first 320x240 pixels of the buffer: one quarter of the screen. Step 2 then read it.
+
+| Renderer | Wrote depth with the test off | What the blur reads by default |
+| --- | --- | --- |
+| CPU | yes, now fixed | the depth it drew |
+| Direct3D 11 | yes, now fixed | old memory; the real depth with the option on |
+| Vulkan | no, the API does not | old memory |
+
+That is why the option made the fault visible: with it off, nothing read the damaged depth.
+
+*What the console does.* No direct test on a console was found. The evidence is indirect: xemu turns the host's
+depth test off in this case, and OpenGL and Vulkan then write no depth. Without that rule the
+original game would also show the quarter.
+
+| Test | Before | After |
+| --- | --- | --- |
+| Framework fixture `nv2a_depth_test_off`, CPU | 6 checks fail; 3,072 of 4,096 pixels keep their depth | passes |
+| The zoom's sequence in `test_d3d11.py`: CPU, WARP (two ways), RTX 5070 | 4 of 4 fail | 4 of 4 pass |
+
+*Still open.* With the option off, which is the default, Direct3D 11 and Vulkan still blur by old memory
+([NEXTSTEPS](NEXTSTEPS.md), F-V3 step 6).
+
+## 2026-12-31 The sound comes back after Windows loses the audio device
+
+**The framework now opens the audio output again after it is lost (patch 0067). Tested with stand-ins
+for XAudio2 and with the real one, not yet in the game or with a real device change.** The
+[fourth Vulkan session](#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)
+has the evidence for the problem.
+
+What counts as lost:
+
+- XAudio2 reports a critical error. It then needs a new engine
+  ([Microsoft](https://learn.microsoft.com/windows/win32/api/xaudio2/nf-xaudio2-ixaudio2enginecallback-oncriticalerror)).
+- Sound is queued and none of it plays for one second. The default device goes through Windows' virtual
+  client, which moves to another device by itself and reports no error, so this check is needed as well.
+  An empty queue, a pause or a sleeping computer does not count. A device that is slow to start gets
+  twice the time after each failed start, up to 16 seconds.
+
+What happens then:
+
+- A helper thread closes the old output and tries once a second until a device opens. The game does not
+  wait for it: the APU runs by the computer's clock and its sound is dropped, as before.
+- The log says why the device was lost, and how long it took to open again. The next session with a lost
+  device will therefore show which of the two checks noticed it; the old log could not.
+
+| Test | Result |
+| --- | --- |
+| `xaudio2` fixture with stand-ins | passes; each of 16 deliberately broken versions fails it or hangs |
+| Real XAudio2 playing silence, error injected | open again; 47,520 samples played in the next second, no underrun |
+| Real XAudio2, engine stopped so that nothing plays | noticed after one second, open again; 47,520 samples in the next second |
+| Shutdown while the output is lost | 16 ms |
+
+- In the runs with the real XAudio2 no reading of the queue took more than 0.05 ms, so the APU thread did
+  not wait for the reopening.
+- *Not covered:* a game started without any audio device still gets no sound until it is restarted. The SDL2
+  output for other systems also opens its device once; whether SDL2 itself recovers was not checked.
+
 ## 2026-12-31 A fourth Vulkan session: the filters, a blurry zoom, and sound that stops
 
 Commit `9dca463`, generation `20261230-230818-9602b677`, RTX 5070, 3440x1440
@@ -37,12 +119,13 @@ wrong parts of the picture.** The blur itself is the game's:
   Vulkan has no case for it and reads guest memory, where its depth is never written,
   without a message. Direct3D 11 does the same unless **Depth/stencil aliases** is on, which
   works only at 480p.
-- *Hypothesis, not tested:* the amount of blur then comes from old memory instead of the distance, so
+- *Confirmed later that day:* the zoom does read that texture. A Direct3D 11 session with the option on
+  [showed it](#2026-12-31-the-blurred-quarter-of-the-zoomed-picture), together with a second fault.
+- *Hypothesis:* the amount of blur then comes from old memory instead of the distance, so
   parts that should be sharp are blurred. This would also explain player report #9 ("tends to
-  randomly blur stuff that shouldn't be blurred"). No trace has shown yet that the zoom
-  effect binds that texture.
-- *Test:* zoom at the same spot in the tutorial with the CPU renderer and with Vulkan. If the
-  CPU picture has a sharp part that Vulkan's lacks, the hypothesis holds.
+  randomly blur stuff that shouldn't be blurred").
+- *Test:* zoom at the same spot in the tutorial with Direct3D 11, the option on and that second fault fixed, and
+  with Vulkan. If the first picture has a sharp part that Vulkan's lacks, the hypothesis holds.
 
 **The game's sound does not come back after Windows loses the audio device.** The user heard it stop,
 and suspected another program's test that stops and starts an audio device at the same time. Windows' own
@@ -62,7 +145,8 @@ sound came back.
   no callback for a lost device and never opens it again. Unplugging headphones or a restart of
   Windows' audio service should have the same effect; neither has been tried.
 - That the other program caused both changes is the user's explanation; the Windows log does not
-  name a program. The framework gap is [UPSTREAM](UPSTREAM.md) item 72.
+  name a program. The framework gap is [UPSTREAM](UPSTREAM.md) item 72, and
+  [patch 0067](#2026-12-31-the-sound-comes-back-after-windows-loses-the-audio-device) closes it.
 
 ## 2026-12-31 Single 640x480 frames while playing on Vulkan
 

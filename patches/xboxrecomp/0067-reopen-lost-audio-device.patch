@@ -1,0 +1,742 @@
+diff --git a/src/apu/apu_xaudio2.c b/src/apu/apu_xaudio2.c
+index b1df825..6069891 100644
+--- a/src/apu/apu_xaudio2.c
++++ b/src/apu/apu_xaudio2.c
+@@ -4,6 +4,15 @@
+  * Provides low-latency audio output via XAudio2 (Win7+).
+  * Called from the APU monitor frame to submit mixed samples.
+  * Falls back gracefully if XAudio2 is unavailable.
++ *
++ * A device lost while the title runs is opened again. XAudio2 then has to be
++ * closed and created anew: after a critical error nothing else works, and the
++ * default device's virtual client (XAudio2 2.9) can also just stop taking
++ * sound, without an error. Both are noticed on the frame thread, which goes on
++ * at once; a helper thread closes the old output and tries until a device is
++ * there, because those calls can wait for Windows' audio service. Meanwhile
++ * the queue reads as full, so the APU is paced by the host clock and drops its
++ * periods, as for any device that stops consuming (apu_core.c, pace_stalled).
+  */
+ 
+ #include <stdint.h>
+@@ -78,38 +87,104 @@ static ULONGLONG g_xa2_underrun_logged;
+ static int                     g_xa2_initialized = 0;
+ static int                     g_xa2_frames_written = 0;
+ 
+-int xa2_init(void)
++/* A voice with sound queued that plays none of it for this long is lost.
++ * Each output that is lost before it played anything doubles the time, up
++ * to 16 times, so a device that is slow to start is not closed for ever. */
++#ifndef XA2_STALL_MS
++#define XA2_STALL_MS 1000
++#endif
++/* Pause between two tries to open a device. */
++#ifndef XA2_REOPEN_MS
++#define XA2_REOPEN_MS 1000
++#endif
++/* How long xa2_shutdown waits for a try that is under way. */
++#ifndef XA2_REOPEN_JOIN_MS
++#define XA2_REOPEN_JOIN_MS 2000
++#endif
++#define XA2_LOSS_REPORTS 10
++
++typedef struct {
++    IXAudio2               *xa2;
++    IXAudio2MasteringVoice *master;
++    IXAudio2SourceVoice    *source;
++} Xa2Output;
++
++/* Set by XAudio2's thread, read by the frame thread. */
++static volatile LONG g_xa2_critical;
++/* The helper thread owns g_xa2_spare (first the lost output, then the new
++ * one) until it sets g_xa2_reopened. */
++static Xa2Output     g_xa2_spare;
++static volatile LONG g_xa2_reopened;
++static HANDLE        g_xa2_thread;
++static HANDLE        g_xa2_stop;
++static int           g_xa2_lost;
++static CO_MTA_USAGE_COOKIE g_xa2_mta;
++static unsigned      g_xa2_losses;
++static ULONGLONG     g_xa2_lost_ms;
++/* The stall check: when it was last asked, when the voice last played, when
++ * it last read SamplesPlayed, and what it read. The value is its own: with
++ * g_xa2_played, xa2_samples_played would hide the progress from it. */
++static ULONGLONG     g_xa2_polled_ms;
++static ULONGLONG     g_xa2_moved_ms;
++static ULONGLONG     g_xa2_checked_ms;
++static uint64_t      g_xa2_checked_played;
++static int           g_xa2_stall_ms = XA2_STALL_MS;
++/* SamplesPlayed starts at 0 with each voice: what earlier ones played, and
++ * the last value read from this one. */
++static uint64_t      g_xa2_played_before;
++static uint64_t      g_xa2_played;
++
++static void STDMETHODCALLTYPE xa2_on_pass(IXAudio2EngineCallback *self)
+ {
+-    HRESULT hr;
+-    int com_initialized;
+-    WAVEFORMATEX wfx = { 0 };
++    (void)self;
++}
+ 
+-    if (g_xa2_initialized) return 1;
++/* On XAudio2's thread, where it must not be closed or waited for. */
++static void STDMETHODCALLTYPE xa2_on_critical_error(IXAudio2EngineCallback *self,
++                                                    HRESULT error)
++{
++    (void)self;
++    InterlockedExchange(&g_xa2_critical, (LONG)(error ? error : E_FAIL));
++}
+ 
+-    g_xa2_buf_samples = xa2_env_int("RECOMP_AUDIO_BUF_SAMPLES",
+-                                    XA2_BUF_SAMPLES_DEFAULT,
+-                                    XA2_BUF_SAMPLES_MIN, XA2_BUF_SAMPLES_MAX);
+-    g_xa2_num_bufs = xa2_env_int("RECOMP_AUDIO_BUF_COUNT", XA2_NUM_BUFS_DEFAULT,
+-                                 XA2_NUM_BUFS_MIN, XA2_NUM_BUFS_MAX);
++static IXAudio2EngineCallbackVtbl g_xa2_callback_vtable = {
++    xa2_on_pass, xa2_on_pass, xa2_on_critical_error
++};
++static IXAudio2EngineCallback g_xa2_callback = { &g_xa2_callback_vtable };
+ 
+-    hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+-    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
+-        fprintf(stderr, "[XA2] CoInitializeEx failed: 0x%08lX\n", hr);
+-        return 0;
++static void xa2_close(Xa2Output *out)
++{
++    if (out->source) {
++        IXAudio2SourceVoice_Stop(out->source, 0, XAUDIO2_COMMIT_NOW);
++        IXAudio2SourceVoice_FlushSourceBuffers(out->source);
++        out->source->lpVtbl->DestroyVoice(out->source);
+     }
+-    com_initialized = SUCCEEDED(hr);
++    if (out->master)
++        out->master->lpVtbl->DestroyVoice(out->master);
++    if (out->xa2)
++        IXAudio2_Release(out->xa2);
++    memset(out, 0, sizeof(*out));
++}
++
++/* Opens the default device. On failure `out` holds what was made so far. */
++static int xa2_open(Xa2Output *out, int report)
++{
++    WAVEFORMATEX wfx = { 0 };
++    HRESULT hr;
+ 
+-    hr = XAudio2Create(&g_xa2, 0, XAUDIO2_DEFAULT_PROCESSOR);
+-    if (FAILED(hr) || !g_xa2) {
+-        fprintf(stderr, "[XA2] XAudio2Create failed: 0x%08lX\n", hr);
+-        goto fail;
++    hr = XAudio2Create(&out->xa2, 0, XAUDIO2_DEFAULT_PROCESSOR);
++    if (FAILED(hr) || !out->xa2) {
++        if (report) fprintf(stderr, "[XA2] XAudio2Create failed: 0x%08lX\n", hr);
++        return 0;
+     }
++    /* Without it only the stall check notices a lost device. */
++    IXAudio2_RegisterForCallbacks(out->xa2, &g_xa2_callback);
+ 
+-    hr = IXAudio2_CreateMasteringVoice(g_xa2, &g_xa2_master,
++    hr = IXAudio2_CreateMasteringVoice(out->xa2, &out->master,
+         XA2_CHANNELS, XA2_SAMPLE_RATE, 0, NULL, NULL, 0);
+     if (FAILED(hr)) {
+-        fprintf(stderr, "[XA2] CreateMasteringVoice failed: 0x%08lX\n", hr);
+-        goto fail;
++        if (report) fprintf(stderr, "[XA2] CreateMasteringVoice failed: 0x%08lX\n", hr);
++        return 0;
+     }
+ 
+     wfx.wFormatTag      = WAVE_FORMAT_PCM;
+@@ -119,22 +194,190 @@ int xa2_init(void)
+     wfx.nBlockAlign     = XA2_CHANNELS * 2;
+     wfx.nAvgBytesPerSec = XA2_SAMPLE_RATE * wfx.nBlockAlign;
+ 
+-    hr = IXAudio2_CreateSourceVoice(g_xa2, &g_xa2_source,
++    hr = IXAudio2_CreateSourceVoice(out->xa2, &out->source,
+         &wfx, 0, XAUDIO2_DEFAULT_FREQ_RATIO, NULL, NULL, NULL);
+     if (FAILED(hr)) {
+-        fprintf(stderr, "[XA2] CreateSourceVoice failed: 0x%08lX\n", hr);
+-        goto fail;
++        if (report) fprintf(stderr, "[XA2] CreateSourceVoice failed: 0x%08lX\n", hr);
++        return 0;
+     }
+ 
+-    hr = IXAudio2SourceVoice_Start(g_xa2_source, 0, XAUDIO2_COMMIT_NOW);
++    hr = IXAudio2SourceVoice_Start(out->source, 0, XAUDIO2_COMMIT_NOW);
+     if (FAILED(hr)) {
+-        fprintf(stderr, "[XA2] Start failed: 0x%08lX\n", hr);
+-        goto fail;
++        if (report) fprintf(stderr, "[XA2] Start failed: 0x%08lX\n", hr);
++        return 0;
+     }
++    return 1;
++}
+ 
++/* Makes `out` the output that the frame thread feeds. */
++static void xa2_use(const Xa2Output *out)
++{
++    g_xa2        = out->xa2;
++    g_xa2_master = out->master;
++    g_xa2_source = out->source;
+     g_xa2_next_buf = 0;
+     g_xa2_fill = 0;
++    g_xa2_polled_ms = 0;
++    g_xa2_checked_ms = 0;
++    g_xa2_checked_played = 0;
++    g_xa2_played = 0;
++}
++
++static DWORD WINAPI xa2_reopen_thread(void *arg)
++{
++    int tries = 0;
++
++    (void)arg;
++    /* This thread ends and XAudio2 stays: keep COM's multithreaded apartment. */
++    if (!g_xa2_mta)
++        CoIncrementMTAUsage(&g_xa2_mta);
++    /* The old voice still points at the buffers the new one will use. */
++    xa2_close(&g_xa2_spare);
++    do {
++        InterlockedExchange(&g_xa2_critical, 0);
++        if (xa2_open(&g_xa2_spare, tries++ == 0
++                                   && g_xa2_losses <= XA2_LOSS_REPORTS)) {
++            InterlockedExchange(&g_xa2_reopened, 1);
++            return 0;
++        }
++        xa2_close(&g_xa2_spare);
++    } while (WaitForSingleObject(g_xa2_stop, XA2_REOPEN_MS) == WAIT_TIMEOUT);
++    return 0;
++}
++
++/* Ends the helper. Returns 0 if it still waits for Windows after wait_ms: it
++ * then keeps the output it works on and the event. */
++static int xa2_stop_helper(DWORD wait_ms)
++{
++    if (g_xa2_thread) {
++        SetEvent(g_xa2_stop);
++        if (WaitForSingleObject(g_xa2_thread, wait_ms) != WAIT_OBJECT_0)
++            return 0;
++        CloseHandle(g_xa2_thread);
++        g_xa2_thread = NULL;
++    }
++    xa2_close(&g_xa2_spare);            /* opened, or lost and not replaced */
++    if (g_xa2_stop) {
++        CloseHandle(g_xa2_stop);
++        g_xa2_stop = NULL;
++    }
++    return 1;
++}
++
++static void xa2_lose(HRESULT error)
++{
++    if (g_xa2_losses++ < XA2_LOSS_REPORTS) {
++        char why[64];
++        if (error)
++            snprintf(why, sizeof(why), "XAudio2 error 0x%08lX", (unsigned long)error);
++        else
++            snprintf(why, sizeof(why), "it played nothing for %d ms", g_xa2_stall_ms);
++        fprintf(stderr, "[XA2] audio device lost (%s): opening it again%s\n", why,
++                g_xa2_losses == XA2_LOSS_REPORTS ? " (further reports suppressed)" : "");
++    }
++    g_xa2_spare.xa2    = g_xa2;
++    g_xa2_spare.master = g_xa2_master;
++    g_xa2_spare.source = g_xa2_source;
++    g_xa2 = NULL;
++    g_xa2_master = NULL;
++    g_xa2_source = NULL;
++    if (g_xa2_played == 0 && g_xa2_stall_ms < 16 * XA2_STALL_MS)
++        g_xa2_stall_ms *= 2;
++    g_xa2_played_before += g_xa2_played;
++    g_xa2_played = 0;
++    g_xa2_lost = 1;
++    g_xa2_lost_ms = GetTickCount64();
++}
++
++/* While the output is lost: start the helper, or take over what it opened. */
++static void xa2_recover(void)
++{
++    if (!g_xa2_thread) {
++        if (!g_xa2_stop)
++            g_xa2_stop = CreateEventA(NULL, TRUE, FALSE, NULL);
++        InterlockedExchange(&g_xa2_reopened, 0);
++        if (g_xa2_stop)
++            g_xa2_thread = CreateThread(NULL, 0, xa2_reopen_thread, NULL, 0, NULL);
++        return;                         /* without a thread, tried again */
++    }
++    if (!InterlockedCompareExchange(&g_xa2_reopened, 0, 0))
++        return;
++    CloseHandle(g_xa2_thread);
++    g_xa2_thread = NULL;
++    xa2_use(&g_xa2_spare);
++    memset(&g_xa2_spare, 0, sizeof(g_xa2_spare));
++    g_xa2_dry = 1;                      /* it starts empty: not an underrun */
++    g_xa2_lost = 0;
++    if (g_xa2_losses <= XA2_LOSS_REPORTS)
++        fprintf(stderr, "[XA2] audio device open again after %.1f s\n",
++                (GetTickCount64() - g_xa2_lost_ms) / 1000.0);
++}
++
++/* Whether the voice still plays, asked with each reading of its queue. */
++static void xa2_watch(UINT32 queued)
++{
++    ULONGLONG now = GetTickCount64();
++    LONG error = InterlockedCompareExchange(&g_xa2_critical, 0, 0);
++
++    if (error) {
++        xa2_lose((HRESULT)error);
++        return;
++    }
++    /* Nothing to play, or nobody asked for a while: a pause of the frame
++     * thread or a sleeping host says nothing about the device. */
++    if (queued == 0 || !g_xa2_polled_ms || now - g_xa2_polled_ms > XA2_STALL_MS / 4)
++        g_xa2_moved_ms = now;
++    g_xa2_polled_ms = now;
++    if (now - g_xa2_checked_ms >= XA2_STALL_MS / 10) {
++        XAUDIO2_VOICE_STATE state;
++        g_xa2_checked_ms = now;
++        IXAudio2SourceVoice_GetState(g_xa2_source, &state, 0);
++        if (state.SamplesPlayed != g_xa2_checked_played) {
++            g_xa2_checked_played = g_xa2_played = state.SamplesPlayed;
++            g_xa2_moved_ms = now;
++            g_xa2_stall_ms = XA2_STALL_MS;
++        }
++    }
++    if (now - g_xa2_moved_ms >= (ULONGLONG)g_xa2_stall_ms)
++        xa2_lose(0);
++}
++
++int xa2_init(void)
++{
++    HRESULT hr;
++    int com_initialized;
++    Xa2Output out = { 0 };
++
++    if (g_xa2_initialized) return 1;
++    if (!xa2_stop_helper(0)) return 0;  /* one that outlived xa2_shutdown */
++
++    g_xa2_buf_samples = xa2_env_int("RECOMP_AUDIO_BUF_SAMPLES",
++                                    XA2_BUF_SAMPLES_DEFAULT,
++                                    XA2_BUF_SAMPLES_MIN, XA2_BUF_SAMPLES_MAX);
++    g_xa2_num_bufs = xa2_env_int("RECOMP_AUDIO_BUF_COUNT", XA2_NUM_BUFS_DEFAULT,
++                                 XA2_NUM_BUFS_MIN, XA2_NUM_BUFS_MAX);
++
++    hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
++    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
++        fprintf(stderr, "[XA2] CoInitializeEx failed: 0x%08lX\n", hr);
++        return 0;
++    }
++    com_initialized = SUCCEEDED(hr);
++
++    InterlockedExchange(&g_xa2_critical, 0);
++    if (!xa2_open(&out, 1)) {
++        xa2_close(&out);
++        /* Failed initialization still runs on the COM-initializing thread. */
++        if (com_initialized) CoUninitialize();
++        return 0;
++    }
++
++    xa2_use(&out);
+     g_xa2_dry = 0;
++    g_xa2_lost = 0;
++    g_xa2_losses = 0;
++    g_xa2_stall_ms = XA2_STALL_MS;
++    g_xa2_played_before = 0;
+     g_xa2_initialized = 1;
+     g_xa2_frames_written = 0;
+ 
+@@ -142,30 +385,24 @@ int xa2_init(void)
+             XA2_SAMPLE_RATE, XA2_NUM_BUFS, XA2_BUF_SAMPLES,
+             1000.0 * XA2_NUM_BUFS * XA2_BUF_SAMPLES / XA2_SAMPLE_RATE);
+     return 1;
+-
+-fail:
+-    xa2_shutdown();
+-    /* Failed initialization still runs on the COM-initializing thread. */
+-    if (com_initialized) CoUninitialize();
+-    return 0;
+ }
+ 
+ void xa2_shutdown(void)
+ {
+-    if (g_xa2_source) {
+-        IXAudio2SourceVoice_Stop(g_xa2_source, 0, XAUDIO2_COMMIT_NOW);
+-        IXAudio2SourceVoice_FlushSourceBuffers(g_xa2_source);
+-        g_xa2_source->lpVtbl->DestroyVoice(g_xa2_source);
+-        g_xa2_source = NULL;
+-    }
+-    if (g_xa2_master) {
+-        g_xa2_master->lpVtbl->DestroyVoice(g_xa2_master);
+-        g_xa2_master = NULL;
+-    }
+-    if (g_xa2) {
+-        IXAudio2_Release(g_xa2);
+-        g_xa2 = NULL;
+-    }
++    Xa2Output out;
++
++    if (!xa2_stop_helper(g_xa2_initialized ? XA2_REOPEN_JOIN_MS : 0)
++            && g_xa2_initialized)
++        fprintf(stderr, "[XA2] still opening the audio device: left to end"
++                        " by itself\n");
++    out.xa2    = g_xa2;
++    out.master = g_xa2_master;
++    out.source = g_xa2_source;
++    g_xa2 = NULL;
++    g_xa2_master = NULL;
++    g_xa2_source = NULL;
++    xa2_close(&out);
++    g_xa2_lost = 0;
+ 
+     if (g_xa2_initialized)
+         fprintf(stderr, "[XA2] Shut down (%d frames written)\n", g_xa2_frames_written);
+@@ -235,14 +472,24 @@ int xa2_get_buffer_count(void)
+  * holds plus what is staged in the next one. Also the underrun detector:
+  * the voice running dry after audio has started is one underrun, counted
+  * once per dry spell and reported at most once a second. A drain announced
+- * by xa2_expect_drain (the frame thread pausing) is not one. */
++ * by xa2_expect_drain (the frame thread pausing) is not one.
++ *
++ * A lost device is noticed and replaced here too; until then every buffer
++ * counts as queued. Frame thread only. */
+ int xa2_queued_samples(void)
+ {
+     XAUDIO2_VOICE_STATE state;
+ 
+-    if (!g_xa2_initialized || !g_xa2_source) return 0;
+-    IXAudio2SourceVoice_GetState(g_xa2_source, &state,
+-                                 XAUDIO2_VOICE_NOSAMPLESPLAYED);
++    if (!g_xa2_initialized) return 0;
++    if (g_xa2_lost)
++        xa2_recover();
++    if (!g_xa2_lost) {
++        IXAudio2SourceVoice_GetState(g_xa2_source, &state,
++                                     XAUDIO2_VOICE_NOSAMPLESPLAYED);
++        xa2_watch(state.BuffersQueued);
++    }
++    if (g_xa2_lost)
++        return XA2_NUM_BUFS * XA2_BUF_SAMPLES;
+     if (state.BuffersQueued == 0 && g_xa2_frames_written > 0) {
+         if (!g_xa2_dry) {
+             ULONGLONG now = GetTickCount64();
+@@ -275,9 +522,12 @@ uint64_t xa2_samples_played(void)
+ {
+     XAUDIO2_VOICE_STATE state;
+ 
+-    if (!g_xa2_initialized || !g_xa2_source) return 0;
+-    IXAudio2SourceVoice_GetState(g_xa2_source, &state, 0);
+-    return state.SamplesPlayed;
++    if (!g_xa2_initialized) return 0;
++    if (g_xa2_source) {
++        IXAudio2SourceVoice_GetState(g_xa2_source, &state, 0);
++        g_xa2_played = state.SamplesPlayed;
++    }
++    return g_xa2_played_before + g_xa2_played;
+ }
+ 
+ #else /* !_WIN32: apu_sdl2.c implements the same contract over SDL2 */
+diff --git a/src/apu/apu_xaudio2.h b/src/apu/apu_xaudio2.h
+index 593f1b8..f0200b3 100644
+--- a/src/apu/apu_xaudio2.h
++++ b/src/apu/apu_xaudio2.h
+@@ -33,7 +33,9 @@ int xa2_get_buffer_size(void);
+ int xa2_get_buffer_count(void);
+ 
+ /* Samples handed over and not yet played (queued buffers plus the partly
+- * filled one). Also counts underruns: see xa2_underruns. */
++ * filled one). Also counts underruns: see xa2_underruns. Where the backend
++ * opens a lost device again (XAudio2), this is what does it: until the new
++ * one plays the queue reads as full, count * size. */
+ int xa2_queued_samples(void);
+ 
+ /* The queue is about to drain on purpose (the frame thread is pausing):
+@@ -62,7 +64,8 @@ static inline void xa2_pacing_marks(int buf_samples, int count, int period,
+ /* Times the voice ran dry after audio started ([XA2] underrun x%u). */
+ unsigned xa2_underruns(void);
+ 
+-/* Samples the device has consumed since init: XAudio2's SamplesPlayed, or
++/* Samples the device has consumed since init: XAudio2's SamplesPlayed, added
++ * up over the outputs that a lost device was replaced with, or
+  * on SDL2 everything queued minus what is still queued. Read against the
+  * wall clock this is the host-side starvation measure: while the device
+  * plays, it advances 48000 a second; whatever it falls behind is silence
+diff --git a/tests/xaudio2/test_main.c b/tests/xaudio2/test_main.c
+index bc3d1d3..c665022 100644
+--- a/tests/xaudio2/test_main.c
++++ b/tests/xaudio2/test_main.c
+@@ -26,6 +26,14 @@ static const BYTE *queued[8];
+ static BYTE snapshots[8][4096 * 4];
+ static UINT32 queued_bytes[8], queue_count;
+ static UINT32 max_queue = 3;   /* the buffer count the backend was given */
++static UINT64 samples_played;  /* of the voice that exists now */
++static ULONGLONG fake_ms = 1000;            /* the backend's GetTickCount64 */
++static volatile LONG creates;
++static volatile LONG failing_creates;       /* so many tries fail from now on */
++static HANDLE create_gate;                  /* XAudio2Create waits for it */
++static HANDLE create_entered;
++static IXAudio2EngineCallback *callback;
++static int mta_refs;
+ 
+ #define CHECK(test) do { if (!(test)) { \
+     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #test); failures++; \
+@@ -39,6 +47,15 @@ static HRESULT fake_com_init(void)
+ 
+ static HRESULT fake_create(IXAudio2 **out)
+ {
++    InterlockedIncrement(&creates);
++    if (create_gate) {
++        SetEvent(create_entered);
++        WaitForSingleObject(create_gate, INFINITE);
++    }
++    if (failing_creates > 0) {
++        InterlockedDecrement(&failing_creates);
++        return E_FAIL;
++    }
+     if (SUCCEEDED(create_result)) *out = &engine;
+     return create_result;
+ }
+@@ -66,6 +83,13 @@ static void STDMETHODCALLTYPE destroy_source(IXAudio2SourceVoice *voice)
+     CHECK(voice == &source);
+     source_destroys++;
+     queue_count = 0;
++    samples_played = 0;
++}
++
++static HRESULT fake_register(IXAudio2EngineCallback *cb)
++{
++    callback = cb;
++    return S_OK;
+ }
+ 
+ static void check_queued(void)
+@@ -78,6 +102,7 @@ static void fake_state(XAUDIO2_VOICE_STATE *state)
+ {
+     memset(state, 0, sizeof(*state));
+     state->BuffersQueued = queue_count;
++    state->SamplesPlayed = samples_played;
+ }
+ 
+ static HRESULT fake_submit(const XAUDIO2_BUFFER *buffer)
+@@ -97,6 +122,13 @@ static HRESULT fake_submit(const XAUDIO2_BUFFER *buffer)
+ #define CoInitializeEx(...) fake_com_init()
+ #define CoUninitialize() ((void)--com_refs)
+ #define XAudio2Create(out, ...) fake_create(out)
++#define CoIncrementMTAUsage(cookie) \
++    (*(cookie) = (CO_MTA_USAGE_COOKIE)&mta_refs, mta_refs++, S_OK)
++#define GetTickCount64() fake_ms
++#undef IXAudio2_RegisterForCallbacks
++#define IXAudio2_RegisterForCallbacks(engine, cb) fake_register(cb)
++#define XA2_REOPEN_MS 1
++#define XA2_REOPEN_JOIN_MS 200
+ #undef IXAudio2_CreateMasteringVoice
+ #define IXAudio2_CreateMasteringVoice(engine, out, ...) fake_master(out)
+ #undef IXAudio2_CreateSourceVoice
+@@ -123,6 +155,10 @@ static void put_env(const char *assignment)
+ 
+ static void reset(void)
+ {
++    CHECK(xa2_stop_helper(5000));
++    g_xa2_lost = 0;
++    creates = failing_creates = 0;
++    samples_played = 0;
+     /* Fake resources are static, so even a broken cleanup can be reset. */
+     g_xa2 = NULL;
+     g_xa2_master = NULL;
+@@ -156,6 +192,191 @@ static void check_init_failures(HRESULT com_hr)
+     }
+ }
+ 
++/* The frame thread's poll, ms later. */
++static int poll_after(int ms)
++{
++    fake_ms += ms;
++    return xa2_queued_samples();
++}
++
++/* Polls until the output is back, or two seconds of real time are over. */
++static int wait_reopened(void)
++{
++    for (int i = 0; i < 2000 && g_xa2_lost; i++) {
++        xa2_queued_samples();
++        if (g_xa2_lost) Sleep(1);
++    }
++    return !g_xa2_lost;
++}
++
++/* An output with 2 of its 6 buffers of 512 queued. */
++static void open_and_queue(void)
++{
++    static int16_t block[1024][2];
++    put_env("RECOMP_AUDIO_BUF_SAMPLES=");
++    put_env("RECOMP_AUDIO_BUF_COUNT=");
++    reset();
++    max_queue = 6;
++    CHECK(xa2_init() == 1);
++    memset(block, 5, sizeof(block));
++    CHECK(xa2_submit_samples(&block[0][0], 1024) == 1);
++    CHECK(queue_count == 2 && xa2_queued_samples() == 1024);
++}
++
++/* A device that goes away while the title runs is opened again. */
++static void check_reopen(void)
++{
++    static int16_t block[512][2];
++    enum { FULL = 6 * 512 };
++
++    /* XAudio2 reports a critical error. The poll goes on at once with a full
++     * queue and takes no sound; then the new output plays from its first
++     * buffer. The sizes stay, and the played count goes on. */
++    open_and_queue();
++    samples_played = 700;
++    CHECK(poll_after(100) == 1024 && xa2_samples_played() == 700);
++    CHECK(callback != NULL);
++    put_env("RECOMP_AUDIO_BUF_SAMPLES=256");
++    put_env("RECOMP_AUDIO_BUF_COUNT=3");
++    failing_creates = 3;                    /* no device for a while */
++    callback->lpVtbl->OnCriticalError(callback, (HRESULT)0x88960001);
++    CHECK(xa2_queued_samples() == FULL);
++    CHECK(xa2_is_active());
++    CHECK(xa2_submit_samples(&block[0][0], 512) == 0);
++    CHECK(xa2_samples_played() == 700);
++    CHECK(wait_reopened());
++    CHECK(creates == 5);                    /* the first, 3 failures, the new */
++    CHECK(releases == 1 && master_destroys == 1 && source_destroys == 1);
++    CHECK(com_refs == 1 && mta_refs == 1);
++    CHECK(xa2_get_buffer_size() == 512 && xa2_get_buffer_count() == 6);
++    CHECK(xa2_queued_samples() == 0 && xa2_underruns() == 0);
++    memset(block, 7, sizeof(block));
++    CHECK(xa2_submit_samples(&block[0][0], 512) == 1);
++    CHECK(queue_count == 1 && queued[0] == (const BYTE *)g_xa2_bufs[0]);
++    CHECK(snapshots[0][0] == 7 && snapshots[0][2047] == 7);
++    samples_played = 40;
++    CHECK(xa2_samples_played() == 740);
++    CHECK(xa2_queued_samples() == 512);
++    queue_count = 0;                        /* underruns count as before */
++    xa2_queued_samples();
++    CHECK(xa2_underruns() == 1);
++    xa2_shutdown();
++    CHECK(releases == 2 && master_destroys == 2 && source_destroys == 2);
++
++    /* A later step fails, as without a default device (the mastering voice):
++     * each try closes what it made. */
++    open_and_queue();
++    master_result = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    callback->lpVtbl->OnCriticalError(callback, E_FAIL);
++    xa2_queued_samples();
++    xa2_queued_samples();
++    for (int i = 0; i < 2000 && creates < 4; i++) Sleep(1);
++    CHECK(creates >= 4 && xa2_queued_samples() == FULL);
++    master_result = S_OK;
++    CHECK(wait_reopened());
++    CHECK(releases == creates - 1 && master_destroys == 1 && source_destroys == 1);
++    xa2_shutdown();
++    CHECK(releases == creates && master_destroys == 2);
++
++    /* The virtual client stops without an error: sound is queued and none of
++     * it plays. */
++    open_and_queue();
++    samples_played = 512;
++    for (int t = 0; t < 990; t += 5) poll_after(5);
++    CHECK(!g_xa2_lost);
++    for (int t = 0; t < 200 && !g_xa2_lost; t += 5) poll_after(5);
++    CHECK(g_xa2_lost && xa2_queued_samples() == FULL);
++    CHECK(wait_reopened() && creates == 2 && releases == 1);
++    xa2_shutdown();
++
++    /* No stall: the voice plays, however slowly and whoever else reads the
++     * count; the queue is empty; or nobody polled (a pause, a sleep). */
++    open_and_queue();
++    for (int t = 0; t < 10000; t += 5) {
++        if (t % 500 == 0) samples_played += 480;
++        xa2_samples_played();
++        poll_after(5);
++    }
++    CHECK(!g_xa2_lost);
++    for (int i = 0; i < 20; i++) poll_after(900);
++    CHECK(!g_xa2_lost);
++    poll_after(3600000);
++    CHECK(!g_xa2_lost);
++    queue_count = 0;
++    for (int t = 0; t < 10000; t += 5) poll_after(5);
++    CHECK(!g_xa2_lost && creates == 1);
++    xa2_shutdown();
++
++    /* A device that needs 3 s to start is closed twice, not for ever. */
++    open_and_queue();
++    {
++        int since = 0, opened = 1;
++        memset(block, 3, sizeof(block));
++        for (int t = 0; t < 20000; t += 5) {
++            poll_after(5);
++            if (g_xa2_lost) CHECK(wait_reopened());
++            if (creates != opened) { opened = creates; since = 0; }
++            if (queue_count == 0) xa2_submit_samples(&block[0][0], 512);
++            if ((since += 5) > 3000) samples_played += 240;
++        }
++        CHECK(creates == 3 && !g_xa2_lost);
++    }
++    /* Once it has played, a stall counts after one second again. */
++    for (int t = 0; t < 1200 && !g_xa2_lost; t += 5) poll_after(5);
++    CHECK(g_xa2_lost);
++    CHECK(wait_reopened());
++    xa2_shutdown();
++    CHECK(releases == creates);
++
++    /* Shutdown while no device is there, and with a new output that the frame
++     * thread has not taken: nothing is left, and no try follows. */
++    for (int ready = 0; ready < 2; ready++) {
++        LONG tries;
++        open_and_queue();
++        if (!ready) create_result = E_FAIL;
++        callback->lpVtbl->OnCriticalError(callback, E_FAIL);
++        xa2_queued_samples();
++        xa2_queued_samples();
++        for (int i = 0; i < 2000 && (ready ? !g_xa2_reopened : creates < 3); i++)
++            Sleep(1);
++        CHECK(ready ? g_xa2_reopened : creates >= 3);
++        CHECK(g_xa2_lost && xa2_is_active());
++        xa2_shutdown();
++        tries = creates;
++        CHECK(!xa2_is_active() && !g_xa2_thread && !g_xa2_stop);
++        CHECK(releases == 1 + ready && source_destroys == 1 + ready);
++        CHECK(master_destroys == 1 + ready);
++        CHECK(xa2_queued_samples() == 0);
++        Sleep(20);
++        CHECK(creates == tries);
++        create_result = S_OK;
++        CHECK(xa2_init() == 1 && xa2_queued_samples() == 0);
++        xa2_shutdown();
++    }
++
++    /* A try that Windows holds up does not hold up the shutdown. The next
++     * init waits for its end, and closes what it opened. */
++    open_and_queue();
++    create_gate = CreateEventA(NULL, TRUE, FALSE, NULL);
++    create_entered = CreateEventA(NULL, TRUE, FALSE, NULL);
++    callback->lpVtbl->OnCriticalError(callback, E_FAIL);
++    xa2_queued_samples();
++    xa2_queued_samples();
++    CHECK(WaitForSingleObject(create_entered, 5000) == WAIT_OBJECT_0);
++    xa2_shutdown();
++    CHECK(!xa2_is_active() && g_xa2_thread);
++    CHECK(xa2_init() == 0 && !xa2_is_active());
++    SetEvent(create_gate);
++    CHECK(WaitForSingleObject(g_xa2_thread, 5000) == WAIT_OBJECT_0);
++    CloseHandle(create_gate);
++    CloseHandle(create_entered);
++    create_gate = NULL;
++    CHECK(xa2_init() == 1 && releases == 2 && creates == 3);
++    xa2_shutdown();
++    CHECK(releases == 3 && !g_xa2_thread);
++    max_queue = 8;
++}
++
+ int main(void)
+ {
+     master_vtable.DestroyVoice = destroy_master;
+@@ -385,6 +606,8 @@ int main(void)
+         max_queue = 8;
+     }
+ 
++    check_reopen();
++
+     /* The init line names the sizes (last, since stderr is redirected). */
+     {
+         char line[512] = "";

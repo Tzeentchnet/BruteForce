@@ -547,6 +547,22 @@ cmake --build build\xboxrecomp-nv2a_clear_rect --config Release --parallel 4
 ctest --test-dir build\xboxrecomp-nv2a_clear_rect -C Release --output-on-failure
 ```
 
+`nv2a_depth_test_off` (patch 0068) also uses the CPU path. With `DEPTH_MASK` on and the depth
+test off, a draw must leave the depth buffer alone: over the whole surface, and in a copy to a surface half
+the size with the scene's depth bound, as the game's zoom does. A later draw that reads that
+depth must see the scene's. A test that always passes still writes, and a back end gets
+`depth_write` 0 while the test is off. Without the patch six checks fail. Build it like
+`nv2a_clear_rect`.
+
+`xaudio2` (patch 0067 adds the lost device, Windows) compiles the real XAudio2
+output against stand-ins for Windows' audio calls and its clock, so it needs no
+audio device. An output lost to a critical error or to a stall must be closed
+and opened again, with the same buffer sizes and a played count that goes on.
+Failing tries repeat and leave nothing open. A pause, an empty queue or slow
+playback is not a stall, and a device that needs three seconds to start is
+closed twice, not for ever. Shutdown must work with no device, with a new output
+that nobody has taken yet, and while Windows holds up a try.
+
 `apu_mmio_detach` (patch 0049, Windows) drives the APU register trap with a
 real `CONTEXT`. It checks that an access with no APU is still declined before
 any detach, that a detach times out and leaves the instance allocated while
@@ -608,6 +624,7 @@ $fixtures = @(
   "nv2a_segments",
   "nv2a_raster_batch",
   "nv2a_clear_rect",
+  "nv2a_depth_test_off",
   "nv2a_pb_constants",
   "nv2a_pb_walk"
 )
@@ -1005,7 +1022,7 @@ python -m pytest -q --basetemp build\smoke\pytest-sync tests\test_fence.py `
 
 The pipeline fixture compares every guest frame with elision off/on, forces
 diagnostic and 16-bit readback, exercises queue saturation and failure,
-checks state-aware packed-depth invalidation, rejected overlapping and scaled
+checks state-aware packed-depth invalidation (a draw with the depth test off invalidates nothing), rejected overlapping and scaled
 depth/stencil aliases, scaled guest-range overlap accounting, and synthetic
 guest writes at coherence boundaries, and injects producer and required
 draw-state failures before completion.

@@ -1580,6 +1580,27 @@ def test_packed_depth_alias_tracks_gpu_stencil_and_all_color_channels(mode, tmp_
 
 
 @pytest.mark.parametrize("mode", [
+    "cpu-stencil-test-off",
+    "gpu-stencil-test-off-warp",
+    "gpu-stencil-test-off-vsh-warp",
+    pytest.param("gpu-stencil-test-off-hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+def test_no_depth_is_written_while_the_depth_test_is_off(mode, tmp_path):
+    frames, result = render_frames(mode, tmp_path / "test-off.raw", 2)
+    assert "depth-test-off frames 2" in result.stdout
+    kept, written = (0x40, 0x80, 0x00, 0xC0), (0, 0, 0, 0)
+    for y in range(2, SIZE - 2):
+        for x in range(2, SIZE - 2):
+            quarter = x < SIZE // 2 and y < SIZE // 2
+            for frame, color in enumerate((kept, written if quarter else kept)):
+                actual = rgba_at(frames[frame], x, y)
+                assert max(abs(a - b) for a, b in zip(actual, color)) <= 1, (
+                    mode, frame, x, y, actual, color
+                )
+
+
+@pytest.mark.parametrize("mode", [
     "cpu-stencil-color",
     "gpu-stencil-color-warp",
     "gpu-stencil-color-vsh-warp",

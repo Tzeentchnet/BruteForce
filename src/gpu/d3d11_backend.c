@@ -3803,7 +3803,7 @@ static int depth_state_can_write(const Nv2aRenderState *rs)
     D3D11_COMPARISON_FUNC stencil = rs->stencil_enable ? map_cmp(rs->stencil_func)
                                                        : D3D11_COMPARISON_ALWAYS;
 
-    if (rs->depth_write && stencil != D3D11_COMPARISON_NEVER &&
+    if (rs->depth_test_enable && rs->depth_write && stencil != D3D11_COMPARISON_NEVER &&
         depth != D3D11_COMPARISON_NEVER)
         return 1;
     if (!rs->stencil_enable || !(rs->stencil_write_mask & 0xFF))
@@ -3896,7 +3896,8 @@ static ID3D11BlendState *get_required_blend(const Nv2aRenderState *rs)
 static ID3D11DepthStencilState *get_ds(const Nv2aRenderState *rs, int has_depth)
 {
     uint32_t key[10] = { has_depth && rs->depth_test_enable, rs->depth_func,
-                         has_depth && rs->depth_write, has_depth && rs->stencil_enable,
+                         has_depth && rs->depth_test_enable && rs->depth_write,
+                         has_depth && rs->stencil_enable,
                          rs->stencil_func, rs->stencil_func_mask, rs->stencil_write_mask,
                          rs->stencil_fail, rs->stencil_zfail, rs->stencil_zpass };
     D3D11_DEPTH_STENCIL_DESC dd;
@@ -3912,7 +3913,7 @@ static ID3D11DepthStencilState *get_ds(const Nv2aRenderState *rs, int has_depth)
         return NULL;
     }
     memset(&dd, 0, sizeof dd);
-    dd.DepthEnable = key[0] || key[2] ? TRUE : FALSE;
+    dd.DepthEnable = key[0] ? TRUE : FALSE;     /* off: nothing is written either */
     dd.DepthFunc = key[0] ? map_cmp(rs->depth_func) : D3D11_COMPARISON_ALWAYS;
     dd.DepthWriteMask = key[2] ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
     dd.StencilEnable = key[3] ? TRUE : FALSE;

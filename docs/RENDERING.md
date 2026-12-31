@@ -1407,6 +1407,8 @@ default-D3D11 movement regression remains unresolved; see the
   require initialized depth and stencil planes. A compute shader rebuilds
   filterable depth bytes and stencil alpha, reusing the result until a
   depth/stencil-writing clear or potentially writing draw invalidates it.
+  A draw with the depth test off writes no depth, whatever `DEPTH_MASK` says
+  (patch 0068, [FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)).
   Draw states with no reachable depth/stencil writes do not advance the
   revision. A potentially writing draw can still produce no fragments, so
   this is conservative state-based invalidation, not pixel-level proof.

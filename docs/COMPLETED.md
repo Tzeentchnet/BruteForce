@@ -179,8 +179,10 @@ with 0063 (the host error behind a failed file access)
 `01be0658a16d5f33d2bb93b05fb32dfdf1c82830`, with 0064 (the memory identity
 epoch) `f0bde6502d82b0725af58e706743e0075c4ccb8e`, with 0065 (the staged
 walk reports its position before every command)
-`c38022a4422f733c54aa4170f873bf18416a4a95`, and with 0066 (the window overlay)
-`74c3765a37f194cb7815f3c747c68f39fc5d1ac5`.
+`c38022a4422f733c54aa4170f873bf18416a4a95`, with 0066 (the window overlay)
+`74c3765a37f194cb7815f3c747c68f39fc5d1ac5`, with 0067 (the audio output opens
+again) `555a11b6461a9b78ba9b1b5a10328e39d801e9f1`, and with 0068 (no depth is written
+while the depth test is off) `4440f8b133173143d70e0849791a47c9c89d5640`.
 
 The preceding v0.18.0 pin (`37b61d589168adee3680fabd51805ee81427bf07`, 47
 patches, tree `a4ff697fa73b7b17347f6dc277a8d58bec6afc96`) passed its clean

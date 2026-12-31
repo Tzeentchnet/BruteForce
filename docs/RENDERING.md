@@ -925,6 +925,13 @@ physical pixels per 640x480 guest-screen pixel:
   scale, but never below the console's 480 lines; a picture shorter than 480
   lines is rendered at its own size. It is rejected with any other scale.
   The launchers' Quality, Balanced and Performance use the last three.
+- `RECOMP_GPU_SCALE_STEPS` is a measuring aid for native mode, off by
+  default. While the file named by `RECOMP_GPU_SCALE_STEP_GATE` exists, the
+  flip moves to the next listed ratio every `RECOMP_GPU_SCALE_STEP_FLIPS`
+  flips, and the configured ratio returns when the file goes. A step uses
+  the same transaction as a window resize, but the output picture and the
+  shared frame stay as they are. Ratios below 1 render more lines than the
+  picture has.
 - Numeric values select a fixed scale. Launcher presets are 480p = `1`,
   720p = `1.5`, 1080p = `2.25`, 1440p = `3`, and 2160p = `4.5`.
 - `RECOMP_GPU_OUTPUT=WxH` supplies a diagnostic output bound only in native
@@ -1812,6 +1819,7 @@ D3D11 path reads falls into one of four classes:
 
 | Variable | Vulkan class | Behaviour and pinning test |
 | --- | --- | --- |
+| `RECOMP_GPU_SCALE_STEPS`, `RECOMP_GPU_SCALE_STEP_FLIPS`, `RECOMP_GPU_SCALE_STEP_GATE` | Works with `RECOMP_VULKAN_PRESENT=1`; otherwise no effect | Changes the native ratio every few flips while the gate file exists, for measurement. Ratio child fixture; invalid values, and steps without a gate or native scale, fail closed. |
 | `RECOMP_GPU_SCALE`, `RECOMP_GPU_OUTPUT`, `RECOMP_GPU_SCALE_RATIO` | Works | Fixed and native scales, and native divided by a ratio; native follows the window only with `RECOMP_VULKAN_PRESENT=1`. Scaled, native and ratio child fixtures; invalid values fail closed. |
 | `RECOMP_GPU_UPSCALE`, `RECOMP_GPU_FSR_SHARPNESS` | Works with `RECOMP_VULKAN_PRESENT=1`; otherwise Fallback | The presenter draws scaled native frames with Catmull-Rom or FSR 1, box when reducing (F-V3, 2026-12-14). Without the Vulkan presenter, readback hands guest-sized frames to the framework presenter, and `fsr1` logs that it does not apply. Invalid filters and sharpness fail closed. Filter-choice and WARP comparison fixtures. |
 | `RECOMP_PRESENT_FILTER`, `RECOMP_PRESENT_FSR_SHARPNESS` | Works | Vulkan WSI draws `linear`, `point` and `fsr1` (enlarged frames only), as the D3D11 presenter does. An invalid sharpness fails closed here, where the D3D11 presenter logs it and uses 0.2. Pinned by the presenter's production parser and the filter fixtures. |
@@ -1862,7 +1870,8 @@ and the scene controlled. Full setup and options are in the
   scripted tutorial input. Captures and instrumentation can change timing.
 - `RECOMP_GPU_FRAME_TIME=<file>` writes, per flip on D3D11 and Vulkan, how
   long the GPU's engines ran for this process, how long its graphics engine
-  ran for every other program, and how long the renderer waited for it
+  ran for every other program, how long the renderer waited for it, and the
+  render scale the frame was drawn at
   ([gpu_frame_time.h](../src/gpu/gpu_frame_time.h)). It reads Windows'
   per-process counters (`D3DKMTQueryStatistics`), not timestamp queries. The
   renderer submits a frame in pieces, so a pair of timestamps around it also

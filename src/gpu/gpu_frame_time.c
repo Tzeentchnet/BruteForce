@@ -9,6 +9,7 @@ typedef LONG NTSTATUS;
 #include <d3dkmthk.h>
 
 #include "gpu_frame_time.h"
+#include "render_scale.h"
 #include "platform/host_time.h"
 
 #define MAX_ENGINES 64u
@@ -36,6 +37,7 @@ static unsigned s_engines;
 static uint8_t s_graphics[MAX_ENGINES];     /* engine i is a 3D engine */
 static Sample s_last;
 static uint64_t s_wait_ns, s_flips;
+static float s_drawn_scale;     /* the scale changes only inside a flip */
 static Interval s_report;
 
 int gpu_frame_time_parse(void)
@@ -49,7 +51,8 @@ int gpu_frame_time_parse(void)
         fprintf(stderr, "[GPU-TIME] cannot create the RECOMP_GPU_FRAME_TIME file %s\n", path);
         return 0;
     }
-    fputs("flip,t_us,gpu_us,other_engines_us,other_programs_us,wait_us,clock_mhz\n", s_file);
+    fputs("flip,t_us,gpu_us,other_engines_us,other_programs_us,wait_us,clock_mhz,scale\n",
+          s_file);
     fflush(s_file);
     return 1;
 }
@@ -177,6 +180,7 @@ void gpu_frame_time_open(uint32_t luid_low, int32_t luid_high)
         return;
     }
     s_wait_ns = s_flips = 0;
+    s_drawn_scale = 0.0f;
     memset(&s_report, 0, sizeof s_report);
     s_report.start_ns = xbox_HostNowNs();
     s_measuring = 1;
@@ -221,10 +225,13 @@ void gpu_frame_time_flip(void)
     } else {
         s_report.programs_unknown = 1;
     }
-    fprintf(s_file, "%llu,%llu,%.1f,%.1f,%s,%.1f,%u\n", (unsigned long long)++s_flips,
+    if (s_drawn_scale == 0.0f)
+        s_drawn_scale = gpu_scale_value();
+    fprintf(s_file, "%llu,%llu,%.1f,%.1f,%s,%.1f,%u,%.4f\n", (unsigned long long)++s_flips,
             (unsigned long long)(now / 1000u), (double)graphics / 10.0, (double)engines / 10.0,
-            shared, (double)s_wait_ns / 1000.0, taken.clock_mhz);
+            shared, (double)s_wait_ns / 1000.0, taken.clock_mhz, s_drawn_scale);
     fflush(s_file);
+    s_drawn_scale = gpu_scale_value();
     s_report.flips++;
     s_report.graphics += graphics;
     s_report.engines += engines;

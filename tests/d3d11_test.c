@@ -2894,6 +2894,127 @@ static int test_scale_stale_update(void)
     return 1;
 }
 
+/* Creates or deletes the file that RECOMP_GPU_SCALE_STEP_GATE names. */
+static int open_step_gate(int open)
+{
+    const char *path = getenv("RECOMP_GPU_SCALE_STEP_GATE");
+    FILE *f;
+    if (!path)
+        return 0;
+    if (!open)
+        return DeleteFileA(path) != 0;
+    f = fopen(path, "w");
+    return f && fclose(f) == 0;
+}
+
+/* RECOMP_GPU_SCALE_STEPS: the caller names the gate file. */
+static int test_scale_steps(void)
+{
+    static const char *const invalid[] = {
+        "1", "1,", ",1", "1,,2", "1, 2", " 1,2", "1;2", "1,0.4", "1,4.5", "1,1.5x", "1,nan",
+        "-1,2", "1,1e1", "1,1,1,1,1,1,1,1,1"
+    };
+    static const char *const invalid_flips[] = {
+        "0", "-1", "1.5", "2 ", "x", "100001", "99999999999999999999"
+    };
+    /* Two flips at each of 1440, 720 and 2880 lines, then again from the start. */
+    static const float expected[] = {3.0f, 3.0f, 1.5f, 1.5f, 6.0f, 6.0f, 3.0f};
+    char gate[GPU_SCALE_GATE_CHARS];
+    GpuScaleConfig config, mutated;
+    GpuScaleUpdate update, wrong;
+    unsigned i, epoch;
+
+    REQUIRE(getenv("RECOMP_GPU_SCALE_STEP_GATE") != NULL &&
+            strlen(getenv("RECOMP_GPU_SCALE_STEP_GATE")) < sizeof gate, "the caller names the gate");
+    strcpy(gate, getenv("RECOMP_GPU_SCALE_STEP_GATE"));
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE", "native") == 0 &&
+            _putenv_s("RECOMP_GPU_SCALE_RATIO", "1.5") == 0 &&
+            !gpu_scale_prepare_config(&config), "reject a gate without steps");
+    for (i = 0; i < sizeof invalid / sizeof invalid[0]; ++i) {
+        REQUIRE(_putenv_s("RECOMP_GPU_SCALE_STEPS", invalid[i]) == 0, "set invalid steps");
+        REQUIRE(!gpu_scale_prepare_config(&config) && !gpu_scale_commit_config(&config),
+                invalid[i]);
+    }
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE_STEPS", "1,2,0.5") == 0, "set the steps");
+    for (i = 0; i < sizeof invalid_flips / sizeof invalid_flips[0]; ++i) {
+        REQUIRE(_putenv_s("RECOMP_GPU_SCALE_STEP_FLIPS", invalid_flips[i]) == 0,
+                "set invalid step flips");
+        REQUIRE(!gpu_scale_prepare_config(&config), invalid_flips[i]);
+    }
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE_STEP_FLIPS", "") == 0 &&
+            gpu_scale_prepare_config(&config) && config.step_flips == 30 &&
+            config.step_count == 3, "a step lasts 30 flips by default");
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE_STEP_GATE", "") == 0 &&
+            !gpu_scale_prepare_config(&config) &&
+            _putenv_s("RECOMP_GPU_SCALE_STEP_GATE", gate) == 0, "reject steps without a gate");
+    REQUIRE(_putenv_s("RECOMP_GPU_OUTPUT", "1920x1440") == 0 &&
+            !gpu_scale_prepare_config(&config) &&
+            _putenv_s("RECOMP_GPU_OUTPUT", "") == 0, "reject steps with a fixed output");
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE_RATIO", "") == 0 &&
+            _putenv_s("RECOMP_GPU_SCALE", "3") == 0 && !gpu_scale_prepare_config(&config) &&
+            _putenv_s("RECOMP_GPU_SCALE", "native") == 0 &&
+            _putenv_s("RECOMP_GPU_SCALE_RATIO", "1.5") == 0,
+            "reject steps with a fixed scale");
+
+    REQUIRE(_putenv_s("RECOMP_GPU_SCALE_STEP_FLIPS", "2") == 0 &&
+            gpu_scale_prepare_config(&config), "prepare steps");
+    mutated = config;
+    mutated.step_count = GPU_SCALE_MAX_STEPS + 1;
+    REQUIRE(!gpu_scale_commit_config(&mutated), "reject too many steps in a plan");
+    mutated = config;
+    mutated.steps[1] = 9.0f;
+    REQUIRE(!gpu_scale_commit_config(&mutated), "reject an unsupported step in a plan");
+    mutated = config;
+    mutated.step_flips = 0;
+    REQUIRE(!gpu_scale_commit_config(&mutated), "reject an endless step in a plan");
+    mutated = config;
+    mutated.step_gate[0] = 0;
+    REQUIRE(!gpu_scale_commit_config(&mutated), "reject a plan without a gate");
+    REQUIRE(gpu_scale_commit_config(&config) && gpu_scale_prepare_output(1920, 1440, &update) &&
+            gpu_scale_commit_output(&update) && gpu_scale_value() == 2.0f &&
+            gpu_scale_epoch() == 1, "the configured ratio applies first");
+    gpu_scale_step();
+    REQUIRE(gpu_scale_prepare_output(1920, 1440, &update) && !update.changed,
+            "nothing changes before the gate appears");
+
+    REQUIRE(open_step_gate(1), "create the gate");
+    for (i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
+        epoch = gpu_scale_epoch();
+        gpu_scale_step();
+        REQUIRE(gpu_scale_prepare_output(1920, 1440, &update) &&
+                update.changed == (i % 2 == 0) && update.scale_changed == update.changed,
+                "a new step changes the scale at the same window size");
+        if (update.changed) {
+            wrong = update;
+            wrong.ratio = 1.25f;
+            REQUIRE(!gpu_scale_commit_output(&wrong) && gpu_scale_epoch() == epoch,
+                    "reject a mutated ratio");
+        }
+        REQUIRE(gpu_scale_commit_output(&update) && near_value(gpu_scale_value(), expected[i]) &&
+                gpu_scale_epoch() == epoch + (i % 2 == 0), "commit the step");
+    }
+    /* A window can be resized during a step; 480 lines stay the lowest. */
+    epoch = gpu_scale_epoch();
+    REQUIRE(gpu_scale_prepare_output(640, 480, &update) && gpu_scale_commit_output(&update) &&
+            gpu_scale_value() == 1.0f, "the window size still applies");
+    gpu_scale_step();
+    gpu_scale_step();
+    REQUIRE(gpu_scale_prepare_output(640, 480, &update) && update.changed &&
+            !update.scale_changed && gpu_scale_commit_output(&update) &&
+            gpu_scale_ratio() == 2.0f && gpu_scale_value() == 1.0f &&
+            gpu_scale_epoch() == epoch + 1, "a step held at 480 lines keeps the epoch");
+    REQUIRE(gpu_scale_prepare_output(1920, 1440, &update) && gpu_scale_commit_output(&update) &&
+            gpu_scale_value() == 1.5f, "the larger window takes the current step");
+
+    REQUIRE(open_step_gate(0), "remove the gate");
+    gpu_scale_step();
+    REQUIRE(gpu_scale_prepare_output(1920, 1440, &update) && update.scale_changed &&
+            gpu_scale_commit_output(&update) && gpu_scale_value() == 2.0f &&
+            gpu_scale_ratio() == 1.5f, "the configured ratio returns");
+    puts("scale steps verified");
+    return 1;
+}
+
 static int scale_init_on_worker(void)
 {
     REQUIRE(!bruteforce_d3d11_test_initialize_device(),
@@ -3087,6 +3208,54 @@ static int test_scale_small_change(void)
     return 1;
 }
 
+/* RECOMP_GPU_SCALE_STEPS=1,0.5,2 with one flip each: a step replaces the
+ * surfaces but not the shared frame, whose size stays the same. */
+static int test_scale_steps_resources(void)
+{
+    ScaleFixture f;
+    BruteforceD3D11TestSnapshot original, after;
+
+    REQUIRE(prepare_scale_fixture(&f) &&
+            bruteforce_d3d11_test_snapshot(f.a, f.az, &original) && original.scale == 1.0f,
+            "prepare the step fixture");
+    REQUIRE(open_step_gate(1), "create the gate");
+    gpu_scale_step();
+    REQUIRE(bruteforce_d3d11_test_native_output(640, 480, f.a, 1) &&
+            bruteforce_d3d11_test_snapshot(f.a, f.az, &after) &&
+            memcmp(&original, &after, sizeof original) == 0, "the first step changes nothing");
+    gpu_scale_step();
+    bruteforce_d3d11_test_fail("color-texture", 2);
+    REQUIRE(!bruteforce_d3d11_test_native_output(640, 480, f.a, 1) &&
+            bruteforce_d3d11_test_snapshot(f.a, f.az, &after) &&
+            memcmp(&original, &after, sizeof original) == 0 && gpu_scale_ratio() == 1.0f,
+            "a failed step keeps every resource");
+    REQUIRE(bruteforce_d3d11_test_native_output(640, 480, f.a, 1) &&
+            bruteforce_d3d11_test_snapshot(f.a, f.az, &after) &&
+            after.scale == 2.0f && after.epoch == original.epoch + 1 &&
+            after.color_width == 128 && after.depth_width == 128 &&
+            after.shared == original.shared && after.shared_width == 640,
+            "the step doubles the surfaces behind the same shared frame");
+    REQUIRE(bruteforce_d3d11_test_readback(f.a) &&
+            ((uint32_t *)guest(f.a))[64 * 32 + 32] == 0xFFFF0000u &&
+            bruteforce_d3d11_test_readback(f.b) &&
+            ((uint32_t *)guest(f.b))[0] == 0xFF00FF00u, "the GPU's colors survive a larger step");
+    gpu_scale_step();
+    REQUIRE(bruteforce_d3d11_test_native_output(640, 480, f.a, 1) &&
+            bruteforce_d3d11_test_snapshot(f.a, f.az, &after) &&
+            after.scale == 1.0f && after.color_width == 64 && after.depth_width == 64 &&
+            after.shared == original.shared &&
+            bruteforce_d3d11_test_readback(f.a) &&
+            ((uint32_t *)guest(f.a))[64 * 32 + 32] == 0xFFFF0000u,
+            "the GPU's colors survive a smaller step");
+    REQUIRE(open_step_gate(0), "remove the gate");
+    gpu_scale_step();
+    REQUIRE(bruteforce_d3d11_test_native_output(640, 480, f.a, 1) &&
+            gpu_scale_ratio() == 1.0f && gpu_scale_value() == 1.0f,
+            "the configured ratio returns");
+    puts("scale step resources verified");
+    return 1;
+}
+
 static int consume_scale_window_frame(uint32_t color)
 {
     GpuPresentTrace trace;
@@ -3131,6 +3300,46 @@ static int test_scale_ratio_window(void)
     gpu_present_shutdown();
     DestroyWindow(window);
     puts("ratio window verified");
+    return 1;
+}
+
+/* RECOMP_GPU_SCALE_STEPS=1,2,0.8 with 10 flips each in a 1200-line window: the
+ * gate exists for flips 6 to 65, two rounds, of 75. The test reads the GPU
+ * times. */
+static int test_scale_steps_window(void)
+{
+    enum { SIDE = 512, QUADS = 60, FRAMES = 75, OPEN = 5, CLOSE = 65 };
+    const Pos p[4] = {{0, 0, 0, 1}, {SIDE, 0, 0, 1}, {SIDE, SIDE, 0, 1}, {0, SIDE, 0, 1}};
+    static const float uv[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    static const uint32_t red[4] = {0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u};
+    uint32_t color = xbox_ContiguousAlloc(SIDE * SIDE * 4, 4096);
+    uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
+    HWND window;
+    int frame, quad;
+
+    REQUIRE(color && vb && _putenv_s("RECOMP_PRESENT_VSYNC", "0") == 0,
+            "prepare the step window");
+    window = CreateWindowExA(0, "STATIC", "step fixture", WS_POPUP,
+                             0, 0, 1600, 1200, NULL, NULL, GetModuleHandleA(NULL), NULL);
+    REQUIRE(window != NULL && gpu_present_init(window, SIDE, SIDE),
+            "initialize synthetic hidden D3D11 presenter");
+    identity_matrix();
+    surface(color, SIDE, 0);
+    combiners(0);
+    for (frame = 0; frame < FRAMES; ++frame) {
+        if (frame == OPEN || frame == CLOSE)
+            REQUIRE(open_step_gate(frame == OPEN), "switch the gate");
+        clear(0xF0, 0xFF000000u, 0);
+        for (quad = 0; quad < QUADS; ++quad)
+            draw(8, p, red, uv, 4, vb);
+        flip();
+        REQUIRE(((uint32_t *)guest(color))[SIDE * SIDE / 2] == 0xFFFF0000u,
+                "every size shows the same picture");
+        REQUIRE(consume_scale_window_frame(color), "consume the frame");
+    }
+    gpu_present_shutdown();
+    DestroyWindow(window);
+    puts("scale step window verified");
     return 1;
 }
 
@@ -4638,6 +4847,8 @@ int main(int argc, char **argv)
         return test_scale_config() ? 0 : 1;
     if (strcmp(argv[2], "scale-api-ratio") == 0)
         return test_scale_ratio() ? 0 : 1;
+    if (strcmp(argv[2], "scale-api-steps") == 0)
+        return test_scale_steps() ? 0 : 1;
     if (strcmp(argv[2], "scale-api-mip-bias") == 0)
         return test_upscale_mip_bias() ? 0 : 1;
     if (strcmp(argv[2], "scale-api-upscale") == 0)
@@ -4706,6 +4917,10 @@ int main(int argc, char **argv)
         return test_scale_transaction(argv[2]) ? 0 : 1;
     if (strstr(argv[2], "scale-small"))
         return test_scale_small_change() ? 0 : 1;
+    if (strstr(argv[2], "scale-steps-window"))
+        return test_scale_steps_window() ? 0 : 1;
+    if (strstr(argv[2], "scale-steps"))
+        return test_scale_steps_resources() ? 0 : 1;
     if (strstr(argv[2], "frame-time"))
         return test_frame_time() ? 0 : 1;
     if (strstr(argv[2], "scale-diag-bias"))

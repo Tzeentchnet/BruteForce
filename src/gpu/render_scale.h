@@ -36,15 +36,23 @@ typedef struct GpuUpscaleMipBias {
 /* AMD specifies FSR 1 for enlargements of up to this much per axis. */
 #define GPU_UPSCALE_FSR1_MAX_RATIO 2.0f
 
+/* RECOMP_GPU_SCALE_STEPS: ratios that a measurement cycles through. */
+#define GPU_SCALE_MAX_STEPS 8u
+#define GPU_SCALE_GATE_CHARS 512u
+
 typedef struct GpuScaleConfig {
     float scale;
     float ratio;                /* native only: output lines per rendered line */
     uint32_t width, height;
     int requested, native, fixed_output, valid;
+    float steps[GPU_SCALE_MAX_STEPS];
+    unsigned step_count;        /* 0: no steps */
+    unsigned step_flips;        /* how long each step lasts */
+    char step_gate[GPU_SCALE_GATE_CHARS];
 } GpuScaleConfig;
 
 typedef struct GpuScaleUpdate {
-    float scale;
+    float scale, ratio;
     uint32_t width, height;
     unsigned epoch;
     uint64_t revision;
@@ -64,6 +72,9 @@ float gpu_scale_value(void);
 unsigned gpu_scale_epoch(void);
 int gpu_scale_fixed_output(uint32_t *width, uint32_t *height);
 int gpu_scale_output_size(uint32_t *width, uint32_t *height);
+/* Call once per flip before the output update. While the step gate exists, the
+ * next update takes the current step's ratio; otherwise, the configured one. */
+void gpu_scale_step(void);
 int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *update);
 int gpu_scale_commit_output(const GpuScaleUpdate *update);
 /* The bias to add to mipped samplers for a picture of this many lines. */

@@ -637,8 +637,9 @@ artifacts that the fixtures do not cover, and G5 is recorded.
 ### B-U. Better FSR 1, then FSR 3.1 and FSR 4.1.2 (planned 2026-12-30)
 
 **Status (2026-12-30):** U2 is done. U3 is implemented and captured in one
-retail run, but unreviewed. U1's GPU timer works, but its table is not
-measured. Nothing else here is implemented. This section
+retail run, but unreviewed. U1's GPU timer and its comparison of several
+sizes in one launch are built, but its table is not measured. Nothing else here
+is implemented. This section
 improves the FSR 1 path that item 11 built, then adds temporal upscaling: FSR
 3.1 for any capable GPU, and FSR 4.1.2 for supported AMD GPUs, including the
 handhelds and laptops that run its lightweight ("Lite") model. The design,
@@ -663,13 +664,18 @@ changes slightly. Every new option is off by default.
 
 **FSR 1, on both renderers.** No new dependency.
 
-1. **U1: Review and baseline.** *In progress.* The timer is done
+1. **U1: Review and baseline.** *In progress.* The timer and the comparison
+   of several render sizes in one launch are done
    ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 16). Remaining:
    - The user reviews the 18 matched 2x pairs (item 11 step 6).
    - Record GPU time per frame at different render sizes, with nothing else
-     using the GPU. Two of the three launches were spent, both disturbed by
-     another program, so a clean set of three sizes needs approval for two
-     more. The undisturbed frames show the RTX 5070 busy with the game about
+     using the GPU. One launch now covers all sizes on the same still scene
+     (`bench.py --scale-steps`,
+     [USER_GUIDE](USER_GUIDE.md#d3d11-vulkan-and-benchmark-diagnostics)). It
+     has not been run in the game, and the approved launches are spent, so it
+     needs approval. Run it on the RTX 5070 first, to prove the method. The
+     two earlier launches at separate sizes were both disturbed by another
+     program. Their undisturbed frames show the RTX 5070 busy with the game about
      15% of the time, even at the 4K preset
      ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)).
      On that GPU a lower size can save little, so a slower one would tell
@@ -677,21 +683,20 @@ changes slightly. Every new option is off by default.
      (`RECOMP_VULKAN_DEVICE`). Its first launch, at the Performance size,
      was limited by the GPU in the menus and never reached the tutorial
      ([FINDINGS](FINDINGS.md#2026-12-30-scaled-frames-were-shown-for-one-refresh-only-and-a-radeon-run)).
-     The timed menu script needs a slower or state-driven version there.
+     The timed menu script needs a slower or state-driven version there, or
+     a person at the menus (`--readiness manual`). The tester's ROG Ally is
+     another slower GPU.
    - Have the user review the picture with the repeated-refresh fix
      ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17). The D3D11
      counters confirm the fix in play; Vulkan has not been run in the game with
      it. Review U3 only with the fix in place, because the defect hid part of
      its effect. Then measure again: timings made before the fix include an
      extra upload and filter pass per repeated refresh.
-   - Consider switching the render size during one static scene, so that one
-     launch compares all sizes on the same content.
 
    *Gate:* a table of what a lower render size saves.
    If the game is limited by the CPU at every size, upscaling is an
    image-quality feature only, and the user decides whether U6 onward is
-   still worth it. Three launches cover one GPU at three sizes; more needs
-   approval.
+   still worth it. One launch per GPU is enough if nothing else uses the GPU.
 2. **U2: Modes relative to the output.** *Done 2026-12-30*
    ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 14).
    `RECOMP_GPU_SCALE_RATIO` renders at 1/1.5, 1/1.7 or 1/2 of the output per
@@ -791,9 +796,13 @@ frames it accumulates.
    question: the executable links the GPL-2.0-or-later DSP, and FSR 4 has no
    public source.
 2. **FSR 3.1 and FSR 4 are Vulkan-only.** D3D11 keeps FSR 1.
-3. **One of the project's users will test the lightweight model.** Still to
-   record: their device, which must be a Ryzen AI 9 300 or 400, or a Ryzen Z2
-   Extreme, AI Z2 Extreme or Z2 A.
+3. **One of the project's users will test the lightweight model, on a ROG
+   Ally.** Still to record: which model. The ROG Xbox Ally (Ryzen Z2 A) and
+   ROG Xbox Ally X (Ryzen AI Z2 Extreme) are on AMD's list. The ROG Ally and
+   ROG Ally X have a Ryzen Z1, which is not
+   ([FINDINGS](FINDINGS.md#2026-12-30-fsr-1-fsr-31-and-fsr-412-feasibility-source-review)).
+   With a Z1, U9's probe can still show what the DLL offers, but the
+   lightweight model would need another tester.
 4. **The FSR 1 work (U1 to U5) runs beside the Vulkan work (F-V).** U6 onward
    keeps the order above.
 

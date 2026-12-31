@@ -6561,6 +6561,7 @@ static void d3d_flip(void)
         gpu_d3d11_check_device(s_dev, S_OK, "completing flip");
         gpu_work_begin();
     }
+    gpu_scale_step();
     update_native_output(s_last_presented ? s_last_presented : s_cur);
     if (s_dev)
         gpu_work_checkpoint();

@@ -20,6 +20,11 @@ RECOMP_FRAME_STATS then helps find the measured windows:
   camera; MOVEMENT_SECONDS from the first stick input are measured. Input
   starts then because the hold does not always end by itself.
 
+--scale-steps compares render sizes within one launch instead: as soon as the
+static hold is found, the runtime changes the render size every few flips
+(RECOMP_GPU_SCALE_STEPS) and goes through all sizes several times, so that each
+size draws the same scene under the same conditions.
+
 Whole-picture hash changes and the vertex-constant fallback are diagnostics,
 not distinct world frames. Known-black hashes identify only specific surfaces;
 without reviewed images even those black frames have an unknown cause. Use
@@ -48,6 +53,7 @@ summary. Nothing here is uploaded anywhere.
 """
 
 import argparse
+import bisect
 import csv
 import json
 import math
@@ -125,6 +131,15 @@ DEFAULT_WATCHDOG = 900
 # The boot can hang intermittently before the menus (FINDINGS); such a run
 # is recorded and retried rather than measured.
 STALL_SECONDS = 60
+# Render sizes compared within the static hold, which lasted about 360 flips in
+# the shortest run seen (FINDINGS). One more round than asked for is run, since
+# the steps start some flips after the last one the benchmark has read.
+SCALE_STEP_FLIPS = 20
+SCALE_STEP_ROUNDS = 3
+# Flips left out after a change of size: surfaces are recreated, and the GPU
+# counters trail the work by about a frame.
+SCALE_STEP_SETTLE = 5
+SCALE_STEP_MIN_ROWS = 5
 # The desktop compositor alone stays below this share of the graphics engine.
 SHARED_GPU_PCT = 10
 
@@ -138,7 +153,7 @@ RUNTIME_OPTION_KEYS = (
     "RECOMP_GPU_ZPASS", "RECOMP_GPU_PSCACHE",
     "RECOMP_GPU_DEPTH_TEXTURE", "RECOMP_GPU_STENCIL_ALIAS",
     "RECOMP_GPU_DIRECT_PRESENT", "RECOMP_GPU_SCALE", "RECOMP_GPU_SCALE_RATIO",
-    "RECOMP_GPU_OUTPUT", "RECOMP_GPU_UPSCALE_MIP_BIAS",
+    "RECOMP_GPU_OUTPUT", "RECOMP_GPU_UPSCALE", "RECOMP_GPU_UPSCALE_MIP_BIAS",
     "RECOMP_VULKAN_PRESENT",
     "RECOMP_GPU_AUDIT", "RECOMP_GPU_AUDIT_FILE",
     "RECOMP_PROGRAM_NEAR_ZERO", "RECOMP_PFB_FLUSH_WAIT",
@@ -161,7 +176,8 @@ OWNED_ENV = frozenset((
     "RECOMP_AUDIO_WAV", "RECOMP_AUDIO_WAV_SECS", "BRUTEFORCE_SAVE_ROOT",
     "RECOMP_SAVE_DIR", "RECOMP_GPU_AUDIT_FILE", "RECOMP_USB", "RECOMP_PB_WALK",
     "RECOMP_PB_EXEC", "RECOMP_PGRAPH_TRAP", "RECOMP_VBLANK", "RECOMP_FB_WINDOW",
-    "RECOMP_D3D_PRESENT", "RECOMP_GPU_FRAME_TIME",
+    "RECOMP_D3D_PRESENT", "RECOMP_GPU_FRAME_TIME", "RECOMP_GPU_SCALE_STEPS",
+    "RECOMP_GPU_SCALE_STEP_FLIPS", "RECOMP_GPU_SCALE_STEP_GATE",
 ))
 SUBMIT_PERF_RE = re.compile(
     r"^\[PERF-SUBMIT\] kind=(?P<kind>pfb|put) site=(?P<site>[0-9A-Fa-f]{8}) "
@@ -282,6 +298,32 @@ def validate_gpu_audit_overrides(overrides):
     if len(keys) > 1:
         raise BenchError("RECOMP_GPU_AUDIT cannot be supplied more than once with different casing")
     return keys[0] if keys else None
+
+
+def parse_scale_steps(text, flips, rounds):
+    """'1,1.5,2' -> the runtime's step options; each ratio is output lines per rendered line."""
+    ratios = text.split(",")
+    if (not 2 <= len(ratios) <= 8 or
+            any(not re.fullmatch(r"\d+(\.\d+)?", ratio) or not 0.5 <= float(ratio) <= 4
+                for ratio in ratios) or
+            len({float(ratio) for ratio in ratios}) != len(ratios)):
+        raise BenchError("--scale-steps must be 2 to 8 different ratios from 0.5 to 4, "
+                         "separated by commas")
+    if flips < SCALE_STEP_SETTLE + SCALE_STEP_MIN_ROWS:
+        raise BenchError("--scale-step-flips must be at least "
+                         f"{SCALE_STEP_SETTLE + SCALE_STEP_MIN_ROWS}")
+    if rounds < 2:
+        raise BenchError("--scale-step-rounds must be at least 2")
+    return {"ratios": [float(ratio) for ratio in ratios], "text": text,
+            "flips": flips, "rounds": rounds}
+
+
+def validate_scale_step_variant(name, env):
+    options = {key.upper(): value for key, value in env.items()}
+    if (options.get("RECOMP_GPU") not in ("d3d11", "vulkan") or
+            options.get("RECOMP_GPU_SCALE") != "native" or options.get("RECOMP_GPU_OUTPUT")):
+        raise BenchError(f"--scale-steps needs RECOMP_GPU=d3d11 or vulkan and "
+                         f"RECOMP_GPU_SCALE=native, without RECOMP_GPU_OUTPUT, in variant {name}")
 
 
 def parse_env(spec):
@@ -433,7 +475,9 @@ def parse_gpu_times(path):
                      "programs": (float(row["other_programs_us"]) / 1e6
                                   if row["other_programs_us"] else None),
                      "wait": float(row["wait_us"]) / 1e6,
-                     "clock": int(row["clock_mhz"])})
+                     "clock": int(row["clock_mhz"]),
+                     # Absent from files written before the render size could change.
+                     "scale": float(row["scale"]) if row.get("scale") else None})
     return rows
 
 
@@ -447,8 +491,11 @@ def gpu_time_metrics(rows, start, end):
     last = next((i for i, row in enumerate(rows) if row["t"] >= end), None)
     if first is None or last is None or last <= first:
         return None
-    window = rows[first + 1:last + 1]
-    seconds = rows[last]["t"] - rows[first]["t"]
+    return gpu_window_metrics(rows[first + 1:last + 1], rows[last]["t"] - rows[first]["t"])
+
+
+def gpu_window_metrics(window, seconds):
+    """Means over GPU rows that together span this many seconds."""
     clocks = [row["clock"] for row in window]
 
     def per_flip(key):
@@ -469,11 +516,109 @@ def gpu_time_metrics(rows, start, end):
     }
 
 
+def scale_step_metrics(rows, gpu_rows, start, end, steps):
+    """GPU time per render size, from the flips in rows[start:end].
+
+    Each stretch of one size is a pass; its first SCALE_STEP_SETTLE flips are
+    left out, and so is the first pass, which may have begun before the steps
+    did. Every size counts the same number of passes, in the order they ran, so
+    that slow changes in the clock or in other programs affect all alike. The
+    comparison stops where the picture changes within a pass: the scene moved on.
+    """
+    times = [row["t"] for row in rows]
+    first = next((i for i, row in enumerate(gpu_rows) if row["t"] >= rows[start]["t"]), None)
+    if first is None:
+        return {"error": "no GPU times cover the render-size steps"}
+    passes, begin, still_flips, moved = [], first, None, False
+    for i in range(first + 1, len(gpu_rows) + 1):
+        over = i == len(gpu_rows) or gpu_rows[i]["t"] > rows[end - 1]["t"]
+        if not over and gpu_rows[i]["scale"] == gpu_rows[begin]["scale"]:
+            continue
+        settled = begin + SCALE_STEP_SETTLE
+        if begin != first and i - settled >= SCALE_STEP_MIN_ROWS:
+            # A flip's GPU row follows its statistics row.
+            flips = [bisect.bisect_right(times, row["t"]) - 1 for row in gpu_rows[settled:i]]
+            if any(changed(rows, flip)[0] for flip in flips):
+                moved, still_flips = True, flips[0] - start
+                break
+            window = gpu_rows[settled:i]
+            passes.append({
+                "scale": gpu_rows[begin]["scale"], "rows": window,
+                "seconds": gpu_rows[i - 1]["t"] - gpu_rows[settled - 1]["t"],
+                "draws": [rows[flip]["draws"] for flip in flips],
+            })
+        if over:
+            break
+        begin = i
+    by_scale = {}
+    for item in passes:
+        by_scale.setdefault(item["scale"], []).append(item)
+    count = min((len(items) for items in by_scale.values()), default=0)
+    result = {
+        "ratios": steps["ratios"], "flips_per_step": steps["flips"],
+        "settle_flips": SCALE_STEP_SETTLE, "passes_per_size": count,
+        "scene_changed_after_flips": still_flips if moved else None, "sizes": [],
+    }
+    if len(by_scale) < 2 or count < 2:
+        result["error"] = (f"too few render-size steps to compare: {len(by_scale)} sizes with "
+                           f"{count} complete passes each" +
+                           (f"; the scene changed after {still_flips} flips" if moved else ""))
+        return result
+    # The largest scale belongs to the smallest ratio, unless some ratios gave
+    # the same size.
+    ratios = sorted(steps["ratios"])
+    if len(ratios) != len(by_scale):
+        ratios = [None] * len(by_scale)
+        result["warning"] = (f"{len(steps['ratios'])} ratios gave only {len(by_scale)} "
+                             "render sizes: the renderer does not go below 480 lines, and it "
+                             "keeps its size when one cannot be allocated (see stderr.txt)")
+    for ratio, scale in zip(ratios, sorted(by_scale, reverse=True)):
+        items = by_scale[scale][:count]
+        each = [gpu_window_metrics(item["rows"], item["seconds"]) for item in items]
+        size = {"ratio": ratio, "scale": scale, "lines": round(480 * scale)}
+        size.update(gpu_window_metrics([row for item in items for row in item["rows"]],
+                                       sum(item["seconds"] for item in items)))
+        size["gpu_ms_per_flip_passes"] = [metrics["gpu_ms_per_flip"] for metrics in each]
+        size["flip_ms_passes"] = [metrics["flip_ms"] for metrics in each]
+        size["draws_per_frame"] = round(statistics.mean(
+            draws for item in items for draws in item["draws"]), 1)
+        result["sizes"].append(size)
+    reference = next((size for size in result["sizes"] if size["ratio"] == 1),
+                     result["sizes"][0])
+    result["reference_lines"] = reference["lines"]
+    for size in result["sizes"]:
+        size["gpu_time_vs_reference"] = round(
+            size["gpu_ms_per_flip"] / reference["gpu_ms_per_flip"], 3
+        ) if reference["gpu_ms_per_flip"] else None
+    shares = [size["other_programs_busy_pct"] for size in result["sizes"]]
+    result["other_programs_busy_pct"] = None if None in shares else max(shares)
+    return result
+
+
+def print_scale_steps(metrics):
+    print(f"[bench]   render sizes on the same still scene, {metrics['passes_per_size']} passes "
+          f"each; {metrics['reference_lines']} lines = 1.00")
+    for size in metrics["sizes"]:
+        passes = size["gpu_ms_per_flip_passes"]
+        print(f"[bench]     {size['lines']:>5} lines: GPU {size['gpu_ms_per_flip']:>7.3f} ms/flip "
+              f"(passes {min(passes):.3f}-{max(passes):.3f}), "
+              f"{size['gpu_time_vs_reference'] or 0:.2f}; flip {size['flip_ms']:.2f} ms, "
+              f"GPU busy {size['gpu_busy_pct']:g}%, "
+              f"clock {size['clock_mhz']['mean']} MHz")
+    if metrics.get("warning"):
+        print(f"[bench] warning: {metrics['warning']}", file=sys.stderr, flush=True)
+    if metrics["scene_changed_after_flips"] is not None:
+        print("[bench]   the scene changed after "
+              f"{metrics['scene_changed_after_flips']} flips; later steps are left out")
+
+
 def gpu_sharing_warning(result):
     """Another program on the GPU distorts this one's GPU times, waits and rates."""
-    shares = {scene: metrics["other_programs_busy_pct"] for scene in ("stationary", "movement")
-              if (metrics := result.get(f"{scene}_gpu")) and
-              metrics["other_programs_busy_pct"] is not None}
+    shares = {scene: metrics["other_programs_busy_pct"] for scene, metrics in (
+                  ("stationary", result.get("stationary_gpu")),
+                  ("movement", result.get("movement_gpu")),
+                  ("render sizes", result.get("scale_steps")))
+              if metrics and metrics.get("other_programs_busy_pct") is not None}
     if max(shares.values(), default=0) < SHARED_GPU_PCT:
         return None
     return ("other programs used the GPU during this run (" +
@@ -903,7 +1048,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
              trace_after=TRACE_AFTER, readiness="legacy", ready_timeout=600.0,
              ready_state=None, no_auto_panels=False, capture_audio=False, phase_timeout=240.0,
              capture_world=False, profile_callers=False, compiler_profile="default",
-             gpu_time=False):
+             gpu_time=False, scale_steps=None):
     if profile_callers and not profile:
         raise BenchError("profile caller attribution requires profiling")
     audit_key = validate_gpu_audit_overrides(env_overrides)
@@ -930,6 +1075,9 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
             "RECOMP_FB_DUMP_FLIP_ID"}):
         raise BenchError("flip capture owns the framebuffer dump paths and gate")
     validate_owned_overrides(env_overrides)
+    if scale_steps:
+        validate_scale_step_variant(label, env_overrides)
+        gpu_time = True
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=False)
     save = out_dir / "save"
@@ -939,6 +1087,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
     live_path.write_text("", encoding="ascii")
     profile_gate = Gate(out_dir / "profile.gate")
     census_gate = Gate(out_dir / "census.gate")
+    scale_gate = Gate(out_dir / "scale-steps.gate")
     env = clean_environment(os.environ)
     env.update({
         "RECOMP_PAD_SCRIPT": MENU_SCRIPT,
@@ -960,6 +1109,10 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
     gpu_time_path = out_dir / "gpu_time.csv" if gpu_time else None
     if gpu_time_path:
         env["RECOMP_GPU_FRAME_TIME"] = str(gpu_time_path)
+    if scale_steps:
+        env["RECOMP_GPU_SCALE_STEPS"] = scale_steps["text"]
+        env["RECOMP_GPU_SCALE_STEP_FLIPS"] = str(scale_steps["flips"])
+        env["RECOMP_GPU_SCALE_STEP_GATE"] = str(scale_gate.path)
     if dump and not (capture or capture_movement or capture_world):
         (out_dir / "dumps").mkdir()
         env["RECOMP_FB_DUMP"] = str(out_dir / "dumps" / "f")
@@ -1048,7 +1201,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
             "config": config, "compiler_profile": compiler_profile,
             "watchdog_seconds": watchdog,
             "profile": bool(profile), "profile_callers": profile_callers_enabled,
-            "census": bool(census), "gpu_time": bool(gpu_time),
+            "census": bool(census), "gpu_time": bool(gpu_time), "scale_steps": scale_steps,
             "periodic_dump": bool(dump), "trace_frame": bool(trace_frame),
             "trace_after_seconds": trace_after if trace_frame else None,
             "capture_stationary": bool(capture), "capture_movement": bool(capture_movement),
@@ -1151,7 +1304,11 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
                     if hold_run >= HOLD_DETECT:
                         marks["hold"] = i - HOLD_DETECT + 1
                         result["change_source"] = source
-                        if capture:
+                        if scale_steps:
+                            scale_gate.open(now)
+                            marks["steps_start"] = len(rows) - 1
+                            state = "steps"
+                        elif capture:
                             capture_control.open()
                             marks["capture_start"] = len(rows) - 1
                             state = "capture"
@@ -1161,6 +1318,12 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
                             if scene == "stationary":
                                 profile_gate.open(now)
                                 census_gate.open(now)
+                elif state == "steps":
+                    if i - marks["steps_start"] >= (scale_steps["rounds"] + 1) * len(
+                            scale_steps["ratios"]) * scale_steps["flips"]:
+                        marks["steps_end"] = i
+                        scale_gate.close(now)
+                        state = "finishing"
                 elif state == "capture":
                     if ready and changed(rows, i)[0]:
                         result["error"] = "operator-confirmed hold changed during capture"
@@ -1285,6 +1448,7 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
     finally:
         profile_gate.close(time.monotonic() - started)
         census_gate.close(time.monotonic() - started)
+        scale_gate.close(time.monotonic() - started)
         if capture_control:
             capture_control.close()
         shutdown = bench_control.shutdown_process(process)
@@ -1347,6 +1511,11 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
     gpu_times = parse_gpu_times(gpu_time_path) if gpu_time_path else []
     if gpu_time_path and not gpu_times:
         result["error"] = result.get("error") or "the renderer wrote no GPU times; inspect stderr.txt"
+    if "steps_end" in marks and gpu_times:
+        result["scale_steps"] = scale_step_metrics(rows, gpu_times, marks["steps_start"],
+                                                   marks["steps_end"] + 1, scale_steps)
+        if step_error := result["scale_steps"].get("error"):
+            result["error"] = result.get("error") or step_error
     if "stationary_start" in marks and "stationary_end" in marks:
         a, b = marks["stationary_start"], marks["stationary_end"] + 1
         result["stationary"] = frame_metrics(rows[a:b])
@@ -1470,6 +1639,10 @@ def summarize(results):
             "movement_gpu_ms": stats([get(r, "movement_gpu", "gpu_ms_per_flip") for r in runs]),
             "world_t": stats([r.get("world_t") for r in runs]),
         }
+        sizes = [{size["lines"]: size["gpu_ms_per_flip"] for size in r["scale_steps"]["sizes"]}
+                 for r in runs if r.get("scale_steps")]
+        for lines in sorted({lines for size in sizes for lines in size}, reverse=True):
+            table[label][f"gpu_ms_at_{lines}_lines"] = stats([size.get(lines) for size in sizes])
     return table
 
 
@@ -1505,6 +1678,15 @@ def main(argv=None):
     parser.add_argument("--census", action="store_true")
     parser.add_argument("--gpu-time", action="store_true",
                         help="record GPU running time per flip (GPU renderers)")
+    parser.add_argument("--scale-steps", metavar="RATIOS",
+                        help="compare the GPU time of render sizes within the static hold: "
+                             "output lines per rendered line, such as 1,1.5,1.7,2; below 1 "
+                             "renders more lines than the window shows. Needs a GPU variant with "
+                             "RECOMP_GPU_SCALE=native; implies --gpu-time and --no-profile")
+    parser.add_argument("--scale-step-flips", type=int, default=SCALE_STEP_FLIPS,
+                        help=f"flips per render size (default: {SCALE_STEP_FLIPS})")
+    parser.add_argument("--scale-step-rounds", type=int, default=SCALE_STEP_ROUNDS,
+                        help=f"times to go through all sizes (default: {SCALE_STEP_ROUNDS})")
     parser.add_argument("--dump", action="store_true",
                         help="write a frame at each periodic report (RECOMP_FB_DUMP)")
     parser.add_argument("--capture", action="store_true",
@@ -1600,6 +1782,18 @@ def main(argv=None):
             raise BenchError("--capture-audio requires --readiness manual")
         if len({name for name, _ in variants}) != len(variants):
             raise BenchError("Variant names must be distinct")
+        scale_steps = None
+        if args.scale_steps is not None:
+            if (args.scene != "stationary" or args.capture or args.census or args.dump or
+                    args.profile_callers or args.performance):
+                raise BenchError("--scale-steps requires --scene stationary and cannot be combined "
+                                 "with captures, dumps, a census, --profile-callers or "
+                                 "--performance")
+            scale_steps = parse_scale_steps(args.scale_steps, args.scale_step_flips,
+                                            args.scale_step_rounds)
+            for name, env in variants:
+                validate_scale_step_variant(name, env)
+            args.no_profile = args.gpu_time = True
         for _, env in variants:
             validate_gpu_audit_overrides(env)
             validate_owned_overrides(env)
@@ -1666,7 +1860,7 @@ def main(argv=None):
                                   args.ready_state, args.no_auto_panels, args.capture_audio,
                                   args.phase_timeout, args.capture_world, args.profile_callers,
                                   name if args.compiler_comparison else "default",
-                                  args.gpu_time)
+                                  args.gpu_time, scale_steps)
                 run_generation = result.get("generation")
                 if not result.get("error") and run_generation:
                     if generation is not None and run_generation != generation:
@@ -1708,6 +1902,8 @@ def main(argv=None):
                   f"stationary {stationary.get('fps')} flips/s, "
                   f"movement whole-frame/constant changes {movement.get('distinct_fps')}/s",
                   flush=True)
+            if result.get("scale_steps", {}).get("sizes"):
+                print_scale_steps(result["scale_steps"])
             if warning := gpu_sharing_warning(result):
                 print(f"[bench] warning: {warning}", file=sys.stderr, flush=True)
             world = result.get("movement_world")

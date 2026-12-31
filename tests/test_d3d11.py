@@ -1753,6 +1753,20 @@ def test_scale_ratio_divides_native_scale(tmp_path):
     assert "rendering at 1/1.7 of the output picture per axis" in result.stderr
 
 
+def test_scale_steps_follow_the_gate(tmp_path):
+    result = render_compatibility_fixture(
+        "scale-api-steps", tmp_path / "unused.raw",
+        RECOMP_GPU_SCALE_STEP_GATE=str(tmp_path / "steps.gate"))
+    assert result.returncode == 0, result.stderr
+    assert "scale steps verified" in result.stdout
+    assert "RECOMP_GPU_SCALE_STEPS must be 2 to 8 ratios from 0.5 to 4" in result.stderr
+    assert "RECOMP_GPU_SCALE_STEPS is only valid with RECOMP_GPU_SCALE=native" in result.stderr
+    assert "RECOMP_GPU_SCALE_STEP_FLIPS must be a number of flips from 1 to 100000" in result.stderr
+    assert "the steps run while that file exists" in result.stderr
+    assert "are only valid with RECOMP_GPU_SCALE_STEPS" in result.stderr
+    assert "steps ended after 9 flips; back to 1/1.5" in result.stderr
+
+
 def test_upscale_mip_bias_and_fsr1_range(tmp_path):
     result = render_compatibility_fixture("scale-api-mip-bias", tmp_path / "unused.raw")
     assert result.returncode == 0, result.stderr
@@ -1842,6 +1856,44 @@ def test_native_output_only_and_rounded_size_changes(tmp_path, device):
     )
     assert result.returncode == 0, result.stderr
     assert "small native changes verified" in result.stdout
+
+
+@pytest.mark.parametrize("device", [
+    "warp",
+    pytest.param("hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+def test_scale_steps_keep_colours_and_roll_back(tmp_path, device):
+    result = render_compatibility_fixture(
+        f"gpu-{device}-scale-steps", tmp_path / "unused.raw", RECOMP_GPU_SCALE="native",
+        RECOMP_GPU_SCALE_STEPS="1,0.5,2", RECOMP_GPU_SCALE_STEP_FLIPS="1",
+        RECOMP_GPU_SCALE_STEP_GATE=str(tmp_path / "steps.gate"))
+    assert result.returncode == 0, result.stderr
+    assert "scale step resources verified" in result.stdout
+    assert "output picture 640x480 not committed; retaining scale 1.000" in result.stderr
+
+
+@pytest.mark.skipif(
+    not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device"
+)
+def test_scale_steps_are_marked_in_the_gpu_times(tmp_path):
+    path = tmp_path / "gpu.csv"
+    result = render_compatibility_fixture(
+        "gpu-hardware-scale-steps-window", tmp_path / "unused.raw", RECOMP_GPU_SCALE="native",
+        RECOMP_GPU_SCALE_STEPS="1,2,0.8", RECOMP_GPU_SCALE_STEP_FLIPS="10",
+        RECOMP_GPU_SCALE_STEP_GATE=str(tmp_path / "steps.gate"), RECOMP_GPU_FRAME_TIME=str(path))
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "scale step window verified" in result.stdout
+    rows = read_frame_time(path)
+    # A flip draws the next frame at the new size, so each row names the size
+    # its own frame was drawn at: 1200 lines, then 600, then 1500.
+    round_ = [2.5] * 10 + [1.25] * 10 + [3.125] * 10
+    assert [row[7] for row in rows][1:] == ([2.5] * 6 + round_ * 2 + [2.5] * 9)[1:]
+    time = {scale: 0.0 for scale in (1.25, 2.5, 3.125)}
+    for before, row in zip(rows[3:], rows[6:]):     # the counters trail by about a frame
+        if before[7] == row[7]:
+            time[row[7]] += row[2]
+    assert time[3.125] > 2 * time[1.25] > 0         # 6.25 times the pixels
 
 
 @pytest.mark.skipif(
@@ -2020,7 +2072,7 @@ def test_upscale_capture_compares_the_mip_bias(tmp_path, gated):
 
 def read_frame_time(path):
     lines = path.read_text().splitlines()
-    assert lines[0] == "flip,t_us,gpu_us,other_engines_us,other_programs_us,wait_us,clock_mhz"
+    assert lines[0] == "flip,t_us,gpu_us,other_engines_us,other_programs_us,wait_us,clock_mhz,scale"
     rows = [[float(field) if field else None for field in line.split(",")]
             for line in lines[1:]]
     assert [row[0] for row in rows] == list(range(1, len(rows) + 1))
@@ -2045,6 +2097,7 @@ def test_gpu_frame_time_follows_the_work_and_leaves_out_idle_gaps(tmp_path, devi
         assert "[GPU-TIME] measuring GPU time per flip" in result.stderr
         rows = read_frame_time(path)
         assert len(rows) == 80
+        assert all(row[7] == float(scale) for row in rows)
         # The counters trail by about a frame, so leave out the first rows of each half.
         busy, light = rows[5:40], rows[45:]
         elapsed = busy[-1][1] - rows[4][1]

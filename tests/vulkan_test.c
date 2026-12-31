@@ -1687,6 +1687,42 @@ static int run_scaled_tests(const char *xbe_path)
     return 1;
 }
 
+/*
+ * With a 960-line window, RECOMP_GPU_SCALE_RATIO=2, RECOMP_GPU_SCALE_STEPS=1,1.5
+ * and two flips a step: the sizes change only while the gate file exists, and
+ * the GPU's picture survives each change.
+ */
+static int run_scale_steps_test(uint32_t color_va)
+{
+    static const float expected[] = {2.0f, 2.0f, 4.0f / 3.0f, 4.0f / 3.0f, 2.0f};
+    const uint32_t *pixels = (uint32_t *)((uintptr_t)color_va + xbox_GetMemoryOffset());
+    const char *gate = getenv("RECOMP_GPU_SCALE_STEP_GATE");
+    uint32_t width, height;
+    unsigned i, epoch;
+    FILE *f;
+
+    CHECK(gate && *gate, "the parent names the step gate");
+    CHECK(probe_mip_level(0xFF00FF00u, "before the steps"), "draw a picture for the steps");
+    epoch = gpu_scale_epoch();
+    CHECK(bruteforce_vulkan_test_flip_readback(color_va) && gpu_scale_value() == 1.0f &&
+          gpu_scale_epoch() == epoch, "nothing changes before the gate appears");
+    f = fopen(gate, "w");
+    CHECK(f && fclose(f) == 0, "create the step gate");
+    for (i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
+        CHECK(bruteforce_vulkan_test_flip_readback(color_va) &&
+              fabsf(gpu_scale_value() - expected[i]) < 0.001f, "each step has its scale");
+        CHECK(pixels[0] == 0xFF00FF00u && pixels[63] == 0xFF00FF00u,
+              "the picture survives the step");
+    }
+    CHECK(bruteforce_vulkan_test_surface_size(color_va, &width, &height) &&
+          width == 16 && height == 16, "a step resizes the surface");
+    CHECK(remove(gate) == 0 && bruteforce_vulkan_test_flip_readback(color_va) &&
+          gpu_scale_value() == 1.0f && gpu_scale_ratio() == 2.0f &&
+          gpu_scale_epoch() == epoch + 4, "the configured ratio returns with the gate gone");
+    CHECK(probe_mip_level(0xFF00FF00u, "after the steps"), "rendering continues");
+    return 1;
+}
+
 /* A flip takes the scale and the bias from the presenter's window. */
 static int run_ratio_window_test(void)
 {
@@ -1715,6 +1751,10 @@ static int run_ratio_window_test(void)
           "a 480-line window is still rendered at 480 lines");
     CHECK(probe_mip_level(0xFF0000FFu, "480-line window at ratio 2"),
           "the bias goes when the picture is no longer enlarged");
+    CHECK(SetWindowPos(window, NULL, 0, 0, 1600, 960,
+                       SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) &&
+          bruteforce_vulkan_test_flip_readback(color_va) &&
+          run_scale_steps_test(color_va), "step through render sizes at one window size");
     recomp_present_provider_shutdown();
     CHECK(!recomp_present_provider_active(), "shut down the ratio fixture");
     DestroyWindow(window);
@@ -1817,7 +1857,7 @@ static int run_frame_time_tests(const char *xbe_path)
     uint32_t *pixels;
     double busy = 0.0, light = 0.0, waited = 0.0;
     unsigned long long flip, t_us, first_us = 0, last_us = 0;
-    double gpu_us, engines_us, programs_us, wait_us;
+    double gpu_us, engines_us, programs_us, wait_us, scale;
     unsigned i, frame, clock_mhz, rows = 0;
     char line[256];
     FILE *f;
@@ -1870,12 +1910,13 @@ static int run_frame_time_tests(const char *xbe_path)
     CHECK(f != NULL, "open the frame-time file");
     CHECK(fgets(line, sizeof line, f) &&
           strcmp(line, "flip,t_us,gpu_us,other_engines_us,other_programs_us,"
-                       "wait_us,clock_mhz\n") == 0,
+                       "wait_us,clock_mhz,scale\n") == 0,
           "the frame-time file has its header");
     while (fgets(line, sizeof line, f)) {
-        CHECK(sscanf(line, "%llu,%llu,%lf,%lf,%lf,%lf,%u", &flip, &t_us, &gpu_us, &engines_us,
-                     &programs_us, &wait_us, &clock_mhz) == 7 && flip == ++rows,
-              "each flip has a numbered frame-time row");
+        CHECK(sscanf(line, "%llu,%llu,%lf,%lf,%lf,%lf,%u,%lf", &flip, &t_us, &gpu_us,
+                     &engines_us, &programs_us, &wait_us, &clock_mhz, &scale) == 8 &&
+              flip == ++rows && scale == 4.0,
+              "each flip has a numbered frame-time row with its render scale");
         if (rows == FIRST)
             first_us = t_us;
         if (rows == HALF)
@@ -2526,7 +2567,8 @@ static int run_tests(const char *xbe_path)
 {
     BruteforceRendererStartupResult result;
     char frame_time[MAX_PATH];
-    int timed;
+    char step_gate[MAX_PATH];
+    int stepped, timed;
     if (!initialize_memory(xbe_path))
         return 0;
     CHECK(_putenv_s("RECOMP_PRESENT_VSYNC", "invalid") == 0,
@@ -2569,6 +2611,12 @@ static int run_tests(const char *xbe_path)
           !bruteforce_vulkan_test_installed(),
           "an unknown scale ratio fails before Vulkan startup");
     CHECK(_putenv_s("RECOMP_GPU_SCALE_RATIO", "") == 0 &&
+          _putenv_s("RECOMP_GPU_SCALE_STEPS", "1,2") == 0, "request steps without a gate");
+    result = bruteforce_vulkan_install(NULL);
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION &&
+          !bruteforce_vulkan_test_installed(),
+          "steps without a gate fail before Vulkan startup");
+    CHECK(_putenv_s("RECOMP_GPU_SCALE_STEPS", "") == 0 &&
           _putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "1") == 0, "request a positive bias");
     result = bruteforce_vulkan_install(NULL);
     CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION &&
@@ -2727,8 +2775,19 @@ static int run_tests(const char *xbe_path)
           _putenv_s("RECOMP_GPU_MIPS", "1") == 0 &&
           _putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "auto") == 0,
           "select the ratio and the upscaling bias");
-    CHECK(run_child(xbe_path, "native", "--ratio", "scale-ratio"),
-          "run scale-ratio Vulkan fixture");
+    CHECK(GetTempPathA(sizeof step_gate, step_gate) < sizeof step_gate - 64,
+          "locate the temporary directory");
+    snprintf(step_gate + strlen(step_gate), 64, "bruteforce-vulkan-steps-%lu.gate",
+             (unsigned long)GetCurrentProcessId());
+    CHECK(_putenv_s("RECOMP_GPU_SCALE_STEPS", "1,1.5") == 0 &&
+          _putenv_s("RECOMP_GPU_SCALE_STEP_FLIPS", "2") == 0 &&
+          _putenv_s("RECOMP_GPU_SCALE_STEP_GATE", step_gate) == 0, "select the steps");
+    stepped = run_child(xbe_path, "native", "--ratio", "scale-ratio");
+    remove(step_gate);
+    CHECK(stepped, "run scale-ratio Vulkan fixture");
+    CHECK(_putenv_s("RECOMP_GPU_SCALE_STEPS", "") == 0 &&
+          _putenv_s("RECOMP_GPU_SCALE_STEP_FLIPS", "") == 0 &&
+          _putenv_s("RECOMP_GPU_SCALE_STEP_GATE", "") == 0, "clear the steps");
     CHECK(_putenv_s("RECOMP_GPU_SCALE_RATIO", "") == 0 &&
           _putenv_s("RECOMP_GPU_MIPS", "") == 0 &&
           _putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "") == 0,

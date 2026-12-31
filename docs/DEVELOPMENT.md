@@ -223,8 +223,11 @@ The `--ratio` child runs native mode with `RECOMP_GPU_SCALE_RATIO=2`, mipmaps
 and `RECOMP_GPU_UPSCALE_MIP_BIAS=auto`. A texture whose levels have different
 colours shows which level is sampled: with and without an enlargement, at two
 render sizes, and in a live window at 960 and 480 lines. About 590 different
-biases in a row must not fill the sampler cache. The parent also checks that
-an unknown ratio and a positive bias are rejected before startup.
+biases in a row must not fill the sampler cache. With the window at 960 lines
+it then steps through two render sizes (`RECOMP_GPU_SCALE_STEPS`): the scale
+must follow the gate file, the GPU's picture must survive each step, and the
+configured ratio must return. The parent also checks that an unknown ratio, a
+positive bias and steps without a gate are rejected before startup.
 
 After changing the xboxrecomp base, selected commits, or local framework
 patches, verify the reproducible checkout and run its recompiler suite:
@@ -524,7 +527,7 @@ foreach ($fixture in @("nv2a_pfb_flush", "nv2a_idle_wait", "nv2a_segments")) {
 }
 python -m pytest -q "$toolkit\tools\recomp\test_store32_hooks.py" `
   --basetemp build\pyt-store
-python -m pytest -q tests\test_bench.py tests\test_bench_control.py `
+python -m pytest -q tests\test_bench.py tests\test_bench_steps.py tests\test_bench_control.py `
   tests\test_bench_world.py tests\test_bench_match.py tests\test_bench_audit.py `
   tests\test_bench_performance.py --basetemp build\pyt-bench
 cmake --build build\performance-main --config Release --target bruteforce_d3d11_test
@@ -624,7 +627,8 @@ python -m pytest -q --basetemp build\artifact-fixtures\pytest-render `
   tests\test_gpu_audit.py tests\test_window_clip.py tests\test_d3d11.py `
   -k "gpu_audit or window_clip or packed_depth or depth_alias or stencil_alias or traced_glare or pipeline_packed_revision or pipeline_scaled_depth_guest_range or rectangular_clears or gpu_matches_cpu_reference or gpu_scene_has_expected_content or gpu_vertex_culling"
 python -m pytest -q --basetemp build\artifact-fixtures\pytest-benchmark `
-  tests\test_bench.py tests\test_bench_control.py tests\test_bench_world.py `
+  tests\test_bench.py tests\test_bench_steps.py tests\test_bench_control.py `
+  tests\test_bench_world.py `
   tests\test_bench_match.py tests\test_bench_audit.py
 ```
 
@@ -752,6 +756,23 @@ fixtures drawing at once must each see the other's work as another program's.
 The Vulkan fixture's `--time` child checks the GPU time and the gaps at render
 scale 4. These compare amounts of work; they do not check the counters against
 another timer.
+
+For the render-size steps (`RECOMP_GPU_SCALE_STEPS` and `bench.py
+--scale-steps`), use the same build:
+
+```powershell
+python -m pytest -q --basetemp build\smoke\pytest-steps tests\test_d3d11.py `
+  -k "scale_steps"
+python -m pytest -q --basetemp build\smoke\pytest-bench tests\test_bench_steps.py
+```
+
+They check option parsing, the step order, the gate, and that a failed
+allocation keeps the previous size with every resource. A step must keep the
+GPU's colours and the shared frame. On hardware, a hidden 1200-line window goes
+through three sizes twice, and each GPU time row must name the size its frame
+was drawn at. The benchmark tests replace the game with a simulated one whose
+GPU time is known. They cover a scene that starts moving, sizes that turn out
+equal, and other programs on the GPU. None of this measures the game.
 
 For the focused mipmap and texture-regression matrix, use the same synthetic
 build and set `BRUTEFORCE_TEST_D3D11` as above:

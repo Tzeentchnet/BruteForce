@@ -5032,6 +5032,7 @@ static int vulkan_flip_readback(uint32_t color_va)
 {
     int tracked;
     int result;
+    gpu_scale_step();
     update_native_output();
     tracked = find_surface(color_va) != NULL;
     result = vulkan_readback_internal(color_va, 1);
@@ -5883,8 +5884,9 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
     if (!gpu_scale_prepare_config(&scale))
         return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
                               "configuration", VK_SUCCESS,
-                              "RECOMP_GPU_SCALE, RECOMP_GPU_SCALE_RATIO or"
-                              " RECOMP_GPU_OUTPUT is invalid");
+                              "RECOMP_GPU_SCALE, RECOMP_GPU_SCALE_RATIO,"
+                              " RECOMP_GPU_OUTPUT or RECOMP_GPU_SCALE_STEPS"
+                              " is invalid");
     if (!gpu_scale_parse_upscale(getenv("RECOMP_GPU_UPSCALE"), getenv("RECOMP_GPU_FSR_SHARPNESS"),
                                  &upscale))
         return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,

@@ -16,11 +16,27 @@ static int s_configured;
 static int s_requested;
 static int s_native;
 static int s_fixed_output;
-static float s_ratio = 1.0f;
+static float s_ratio = 1.0f;            /* in use */
+static float s_base_ratio = 1.0f;       /* configured */
+static float s_next_ratio = 1.0f;       /* for the next output update */
 static float s_scale = 1.0f;
 static unsigned s_epoch;
 static uint64_t s_revision;
 static uint32_t s_output_width, s_output_height;
+
+/* RECOMP_GPU_SCALE_STEPS changes the render size within one launch, so that
+ * several sizes can be measured on the same scene. */
+static float s_steps[GPU_SCALE_MAX_STEPS];
+static unsigned s_step_count, s_step_flips;
+static char s_step_gate[GPU_SCALE_GATE_CHARS];
+static uint64_t s_stepped_flips;        /* since the gate appeared */
+static int s_stepping;
+
+#define DEFAULT_STEP_FLIPS 30u
+#define MAX_STEP_FLIPS 100000u
+/* Below 1, more lines are rendered than the picture shows. */
+#define MIN_STEP_RATIO 0.5f
+#define MAX_STEP_RATIO 4.0f
 
 /* Until the window's picture is known, native mode assumes this many lines. */
 #define INITIAL_OUTPUT_LINES 960u
@@ -59,6 +75,97 @@ static float native_scale(uint32_t height, float ratio)
     float lowest = full < 1.0f ? full : 1.0f;
     float scale = full / ratio;
     return scale < lowest ? lowest : scale;
+}
+
+static int valid_step(float ratio)
+{
+    return ratio >= MIN_STEP_RATIO && ratio <= MAX_STEP_RATIO;
+}
+
+static int parse_steps(const char *text, GpuScaleConfig *config)
+{
+    unsigned count = 0;
+
+    do {
+        char *end;
+        float ratio;
+        if (count == GPU_SCALE_MAX_STEPS || *text < '0' || *text > '9')
+            return 0;
+        errno = 0;
+        ratio = strtof(text, &end);
+        if (errno == ERANGE || !valid_step(ratio) || (*end && *end != ','))
+            return 0;
+        config->steps[count++] = ratio;
+        text = end;
+    } while (*text++);
+    config->step_count = count;
+    return count > 1;
+}
+
+static int prepare_steps(GpuScaleConfig *config)
+{
+    const char *steps = getenv("RECOMP_GPU_SCALE_STEPS");
+    const char *flips = getenv("RECOMP_GPU_SCALE_STEP_FLIPS");
+    const char *gate = getenv("RECOMP_GPU_SCALE_STEP_GATE");
+    const char *p;
+    unsigned count = 0;
+
+    if (!steps || !*steps) {
+        if ((flips && *flips) || (gate && *gate)) {
+            fprintf(stderr, "[GPU-SCALE] RECOMP_GPU_SCALE_STEP_FLIPS and"
+                            " RECOMP_GPU_SCALE_STEP_GATE are only valid with"
+                            " RECOMP_GPU_SCALE_STEPS\n");
+            return 0;
+        }
+        return 1;
+    }
+    if (!config->native || config->fixed_output) {
+        fprintf(stderr, "[GPU-SCALE] RECOMP_GPU_SCALE_STEPS is only valid with"
+                        " RECOMP_GPU_SCALE=native and without RECOMP_GPU_OUTPUT\n");
+        return 0;
+    }
+    if (!parse_steps(steps, config)) {
+        fprintf(stderr, "[GPU-SCALE] RECOMP_GPU_SCALE_STEPS must be 2 to %u ratios from"
+                        " %g to %g, separated by commas\n",
+                GPU_SCALE_MAX_STEPS, MIN_STEP_RATIO, MAX_STEP_RATIO);
+        return 0;
+    }
+    config->step_flips = DEFAULT_STEP_FLIPS;
+    if (flips && *flips) {
+        for (p = flips; *p >= '0' && *p <= '9' && count <= MAX_STEP_FLIPS; ++p)
+            count = count * 10u + (unsigned)(*p - '0');
+        if (*p || !count || count > MAX_STEP_FLIPS) {
+            fprintf(stderr, "[GPU-SCALE] RECOMP_GPU_SCALE_STEP_FLIPS must be a number"
+                            " of flips from 1 to %u\n", MAX_STEP_FLIPS);
+            return 0;
+        }
+        config->step_flips = count;
+    }
+    if (!gate || !*gate || strlen(gate) >= sizeof config->step_gate) {
+        fprintf(stderr, "[GPU-SCALE] RECOMP_GPU_SCALE_STEPS needs a file name of at most"
+                        " %u characters in RECOMP_GPU_SCALE_STEP_GATE; the steps run"
+                        " while that file exists\n", GPU_SCALE_GATE_CHARS - 1);
+        return 0;
+    }
+    strcpy(config->step_gate, gate);
+    return 1;
+}
+
+static int valid_steps(const GpuScaleConfig *config)
+{
+    unsigned i;
+
+    if (!config->step_count)
+        return 1;
+    if (!config->native || config->fixed_output || config->step_count < 2 ||
+        config->step_count > GPU_SCALE_MAX_STEPS || !config->step_flips ||
+        config->step_flips > MAX_STEP_FLIPS || !config->step_gate[0] ||
+        !memchr(config->step_gate, 0, sizeof config->step_gate))
+        return 0;
+    for (i = 0; i < config->step_count; ++i)
+        if (!valid_step(config->steps[i]))
+            return 0;
+    return 1;
 }
 
 static int picture_size(uint32_t width, uint32_t height, uint32_t *pw, uint32_t *ph)
@@ -186,6 +293,10 @@ int gpu_scale_prepare_config(GpuScaleConfig *config)
         config->scale = s_scale;
         config->width = s_output_width;
         config->height = s_output_height;
+        memcpy(config->steps, s_steps, sizeof config->steps);
+        config->step_count = s_step_count;
+        config->step_flips = s_step_flips;
+        memcpy(config->step_gate, s_step_gate, sizeof config->step_gate);
         config->valid = 1;
         return 1;
     }
@@ -241,6 +352,8 @@ int gpu_scale_prepare_config(GpuScaleConfig *config)
         if (!config->requested)
             config->scale = 1.0f;
     }
+    if (!prepare_steps(config))
+        return 0;
     config->valid = 1;
     return 1;
 }
@@ -262,17 +375,22 @@ int gpu_scale_commit_config(const GpuScaleConfig *config)
         (config->fixed_output &&
          (!config->width || !config->height || config->width > 16384 ||
           config->height > 16384 ||
-          config->scale != native_scale(config->height, config->ratio)))) {
+          config->scale != native_scale(config->height, config->ratio))) ||
+        !valid_steps(config)) {
         fprintf(stderr, "[GPU-SCALE] invalid configuration; no scale change committed\n");
         return 0;
     }
     s_native = config->native;
     s_requested = config->requested;
     s_fixed_output = config->fixed_output;
-    s_ratio = config->ratio;
+    s_ratio = s_base_ratio = s_next_ratio = config->ratio;
     s_scale = config->scale;
     s_output_width = config->width;
     s_output_height = config->height;
+    memcpy(s_steps, config->steps, sizeof s_steps);
+    s_step_count = config->step_count;
+    s_step_flips = config->step_flips;
+    memcpy(s_step_gate, config->step_gate, sizeof s_step_gate);
     s_configured = 1;
     ++s_revision;
     if (s_native)
@@ -283,6 +401,10 @@ int gpu_scale_commit_config(const GpuScaleConfig *config)
     if (s_native && s_ratio > 1.0f)
         fprintf(stderr, "[GPU-SCALE] rendering at 1/%g of the output picture per axis,"
                         " but not below 640x480\n", s_ratio);
+    if (s_step_count)
+        fprintf(stderr, "[GPU-SCALE] measuring aid: the render size changes every %u"
+                        " flips, through %u ratios, while %s exists\n",
+                s_step_flips, s_step_count, s_step_gate);
     if (!s_native && s_requested)
         fprintf(stderr, "[GPU-SCALE] fixed render scale %.3f"
                         " (%0.fx%0.f for the 640x480 screen)\n",
@@ -338,6 +460,26 @@ int gpu_scale_output_size(uint32_t *width, uint32_t *height)
     return 1;
 }
 
+void gpu_scale_step(void)
+{
+    if (!s_step_count)
+        return;
+    if (GetFileAttributesA(s_step_gate) == INVALID_FILE_ATTRIBUTES) {
+        if (s_stepping)
+            fprintf(stderr, "[GPU-SCALE] steps ended after %llu flips; back to 1/%g\n",
+                    (unsigned long long)s_stepped_flips, s_base_ratio);
+        s_stepping = 0;
+        s_next_ratio = s_base_ratio;
+        return;
+    }
+    if (!s_stepping) {
+        fprintf(stderr, "[GPU-SCALE] steps started\n");
+        s_stepping = 1;
+        s_stepped_flips = 0;
+    }
+    s_next_ratio = s_steps[s_stepped_flips++ / s_step_flips % s_step_count];
+}
+
 int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *update)
 {
     float scale;
@@ -345,6 +487,7 @@ int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *up
     if (!update || !s_configured)
         return 0;
     update->scale = s_scale;
+    update->ratio = s_ratio;
     update->width = s_output_width;
     update->height = s_output_height;
     update->epoch = s_epoch;
@@ -352,7 +495,7 @@ int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *up
     update->changed = update->scale_changed = 0;
     if (!s_native || s_fixed_output)
         return 1;
-    scale = native_scale(height, s_ratio);
+    scale = native_scale(height, s_next_ratio);
     if (!width || !height || width > 16384 || height > 16384 ||
         scale < 0.5f || scale > 10.0f) {
         fprintf(stderr, "[GPU-SCALE] output picture %ux%u produces unsupported"
@@ -360,8 +503,9 @@ int gpu_scale_prepare_output(uint32_t width, uint32_t height, GpuScaleUpdate *up
                 width, height, scale);
         return 0;
     }
-    if (width == s_output_width && height == s_output_height)
+    if (width == s_output_width && height == s_output_height && s_next_ratio == s_ratio)
         return 1;
+    update->ratio = s_next_ratio;
     update->width = width;
     update->height = height;
     update->changed = 1;
@@ -388,17 +532,19 @@ int gpu_scale_commit_output(const GpuScaleUpdate *update)
     if (!update->changed) {
         if (!update->scale_changed && update->width == s_output_width &&
             update->height == s_output_height && update->scale == s_scale &&
-            update->epoch == s_epoch)
+            update->ratio == s_ratio && update->epoch == s_epoch)
             return 1;
         fprintf(stderr, "[GPU-SCALE] invalid output update; no scale change committed\n");
         return 0;
     }
-    scale = native_scale(update->height, s_ratio);
+    scale = native_scale(update->height, s_next_ratio);
     scale_changed = fabsf(scale - s_scale) > 0.001f;
     if (update->changed != 1 || !s_native || s_fixed_output ||
         !update->width || !update->height ||
         update->width > 16384 || update->height > 16384 || scale < 0.5f || scale > 10.0f ||
-        (update->width == s_output_width && update->height == s_output_height) ||
+        update->ratio != s_next_ratio ||
+        (update->width == s_output_width && update->height == s_output_height &&
+         update->ratio == s_ratio) ||
         update->scale_changed != scale_changed ||
         (scale_changed && s_epoch == UINT_MAX) ||
         update->epoch != s_epoch + (unsigned)scale_changed ||
@@ -408,6 +554,7 @@ int gpu_scale_commit_output(const GpuScaleUpdate *update)
     }
     s_output_width = update->width;
     s_output_height = update->height;
+    s_ratio = update->ratio;
     s_scale = update->scale;
     s_epoch = update->epoch;
     ++s_revision;

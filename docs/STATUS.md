@@ -118,7 +118,8 @@ North American executable.
   records the GPU's time per frame. In the undisturbed parts of two runs, an
   RTX 5070 spent about 15% of its time on the game, even at 4K, so a lower
   resolution should gain little speed on a card like that; slower GPUs have
-  not been timed in play
+  not been timed in play. The benchmark can now compare several resolutions in
+  one launch, but that has not been run in the game yet
   ([FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes)).
   **Fixed 2026-12-30, confirmed in the game on D3D11:** at any resolution above
   480p, both hardware renderers showed each frame at that resolution for one

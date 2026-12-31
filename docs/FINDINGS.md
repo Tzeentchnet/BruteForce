@@ -221,6 +221,30 @@ and `analysis\bench\20261230-gpu-time-4k`.
   and any slower GPU. A slower GPU may well be the limit, and that is where a
   lower render size would matter.
 
+**Several sizes in one launch (built the same day; not yet run in the game).**
+Separate launches gave no matched pair of sizes, because another program's
+load changed between and within them. `RECOMP_GPU_SCALE_STEPS` changes the
+render size every few flips in one launch, and `bench.py --scale-steps` uses
+it in the tutorial's static hold, going round all sizes several times.
+
+- **How long there is.** The shortest hold seen to end by itself lasted
+  [about 360 flips](#scenes). In all 168 local runs with a per-flip picture
+  hash, the picture stayed identical until the benchmark sent input or
+  stopped; most of those stopped within 300 flips, and the longest ran for 832.
+  Four sizes at 20 flips each take 80 flips a round, so the default of three
+  rounds plus a spare one takes about 340 flips with detection. The steps start
+  a little late, because the frame statistics reach the benchmark with a delay.
+  If the view does change, the rounds before that are kept.
+- **Synthetic checks.** On D3D11 (WARP and RTX 5070) and Vulkan (RTX 5070 and
+  the Radeon) each step changes the scale, keeps the GPU's colours and leaves
+  the output picture alone, and a failed allocation keeps the old size. In a
+  hidden 1200-line window on the RTX 5070, every GPU time row named the size
+  its frame was drawn at. `test_d3d11.py` passes 458 tests with hardware
+  enabled, and the Vulkan fixture passes on both GPUs with validation on.
+- **Limits.** Resized depth buffers start empty, as after a window resize. A
+  depth buffer that the game draws once and keeps would be wrong after a step,
+  so do not judge the picture from such a run.
+
 ## 2026-12-30 Upscaling mip bias on and off, retail captures
 
 **One retail run, for [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)
@@ -387,9 +411,28 @@ repository
 
 **Hardware gap.** The development machine has an RTX 5070, which FSR 4 does
 not support, and an AMD Radeon integrated GPU whose support is unknown. No
-lightweight-model device is available here; one of the project's users will
-test one, with the device still to be recorded. The contributor's RX 9070 XT would run
-the full FP8 model, so that path could be tested if they are willing.
+lightweight-model device is available here. The contributor's RX 9070 XT would
+run the full FP8 model, so that path could be tested if they are willing.
+
+**The tester's ROG Ally (user, 2026-12-30; exact model not yet known).** Four
+handhelds share that name, and only two have a chip on AMD's lightweight list:
+
+| Model | Chip | On AMD's 4.1.2 list |
+| --- | --- | --- |
+| ROG Ally | Ryzen Z1 or Z1 Extreme | No |
+| ROG Ally X | Ryzen Z1 Extreme | No |
+| ROG Xbox Ally | Ryzen Z2 A | Yes, lightweight |
+| ROG Xbox Ally X | Ryzen AI Z2 Extreme | Yes, lightweight |
+
+The chips are from
+[ASUS](https://rog.asus.com/in/articles/rog-ally/rog-ally-z1-vs-z1-extreme-performance--features-compared/),
+[Windows Central](https://www.windowscentral.com/gaming/xbox-ally-vs-rog-ally-gaming-handheld)
+and a
+[Notebookcheck review](https://www.notebookcheck.net/Slower-than-the-Steam-Deck-OLED-Asus-ROG-Xbox-Ally-handheld-review.1143681.0.html)
+(search extracts, 2026-12-30). AMD's documents do not mention the Z1, so it is
+unlisted, not shown to fail; only the DLL's version query on the device would
+settle it. A Z1 device can still test FSR 1, the render-size comparison and,
+later, FSR 3.1.
 
 **Not established:** which Vulkan features the DLL really needs (AMD's sample
 enables a long list, with no stated minimum), whether it reports the model in

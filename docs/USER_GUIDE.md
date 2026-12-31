@@ -1267,6 +1267,7 @@ It writes one CSV row per flip:
 | `other_programs_us` | Time the graphics engine spent on every other program, or empty if unknown |
 | `wait_us` | Time the renderer spent waiting for the GPU |
 | `clock_mhz` | GPU clock when the row was written, or 0 if unknown |
+| `scale` | Render scale the frame was drawn at: rendered lines divided by 480 |
 
 A `[GPU-TIME]` line in the log gives the averages every 10 seconds. The times
 come from the counters Windows keeps for each program, so nothing waits for
@@ -1279,6 +1280,39 @@ file cannot be created, the renderer does not start. `python tools\bench.py
 scene to `result.json`. It warns when other programs used the GPU for 10% of a
 scene or more: the game then waits for their work too, and its own GPU times
 cannot be compared with another run's.
+
+To see what a lower internal resolution saves, compare several within one
+launch:
+
+```powershell
+python tools\bench.py --scale-steps 1,1.5,1.7,2 --runs 1 --retries 0 `
+  --variant "steps:RECOMP_GPU=d3d11,RECOMP_GPU_SCALE=native"
+```
+
+The numbers are output lines per rendered line, as in
+`RECOMP_GPU_SCALE_RATIO`, but anything from 0.5 to 4 is allowed. A value
+below 1 renders more lines than the window shows, so `0.6667` in a 1440-line
+window is the 4K preset. Each size must be different, from 2 to 8 of them. Use
+`RECOMP_GPU=vulkan` with `RECOMP_VULKAN_PRESENT=1` for Vulkan.
+
+The game plays itself to the tutorial's still opening view, as in any
+benchmark run. The picture then changes sharpness every 20 frames
+(`--scale-step-flips`) while the benchmark goes through all sizes about three
+times (`--scale-step-rounds`). It prints, for each size, the GPU time per
+frame, the spread between rounds, and the time relative to the full window
+size. The first 5 frames after each change are left out. If the view starts
+moving, later frames are left out too, and the run fails if fewer than two
+rounds remain. Every size must draw the same scene for a fair comparison, so
+this only works with a still view. The menu script is timed; on a slow GPU,
+add `--readiness manual --ready-state "tutorial opening view"` and go through
+the menus yourself.
+
+The benchmark uses three settings that also work alone, only with
+`RECOMP_GPU_SCALE=native` and without `RECOMP_GPU_OUTPUT`:
+`RECOMP_GPU_SCALE_STEPS` (the list), `RECOMP_GPU_SCALE_STEP_FLIPS` (30 if not
+set) and `RECOMP_GPU_SCALE_STEP_GATE` (a file name; the size changes only
+while that file exists). An invalid value stops startup with a `[GPU-SCALE]`
+message. They are for measuring, not for playing.
 
 Bink opening movies write decoded pixels directly into the guest colour
 surface rather than using PVIDEO or D3D11 draws. Keep `RECOMP_AUDIO=1` when

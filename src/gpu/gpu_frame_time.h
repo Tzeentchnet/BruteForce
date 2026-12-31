@@ -11,9 +11,10 @@
  * The file has one row per flip: the time since the previous row that the
  * process spent on the graphics (3D) engines and on all others, the time other
  * programs spent on the graphics engines, how long the renderer waited for the
- * GPU, and the GPU clock when the row was written. An adapter without whole-GPU
- * counters, such as WARP, leaves the other programs' time empty and the clock 0.
- * When other programs are busy, this one waits longer than its own work takes. t_us is the clock of
+ * GPU, the GPU clock when the row was written, and the render scale at which the
+ * frame was drawn. An adapter without whole-GPU counters, such as WARP, leaves
+ * the other programs' time empty and the clock 0. When other programs are busy,
+ * this one waits longer than its own work takes. t_us is the clock of
  * RECOMP_FRAME_STATS. The counters trail the work by up to about a frame, so
  * compare averages over many rows, and only at similar GPU clocks: an idle GPU
  * lowers its clock, and the same work then takes longer.

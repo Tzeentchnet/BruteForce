@@ -695,6 +695,39 @@ locked up later (`f13ad51366c5`); the complete one gave 108.5, 134.3, 211.9 and
   different moments, so they were not compared pixel by pixel.
 - One launch each is not the three alternating runs that the plan asks for.
 
+### 2026-12-31 GPU timing ten times per second
+
+**The benchmark's GPU timing took about 1 ms of every flip. It now reads the
+counters every 100 ms instead. The averages stay the same. No launch has been made
+with it yet.**
+
+- **Before (observed, the launches below).** Each flip asked Windows once per GPU
+  engine, and once for the clock: 15 times on the RTX 5070. That was 16.3% of the
+  D3D11 renderer thread, the largest part, and 6.8% of the Vulkan one on the
+  Radeon.
+- **Now.** A row covers all flips since the last one. It is written at the first
+  flip after 100 ms, or at the last flip before the render size changes, so no row
+  mixes two sizes. `bench.py --scale-steps` compares sizes a few flips at a time
+  and still gets a row for every flip.
+- **Same averages (calculated from recorded data).** The rows of four launches, two
+  on each GPU, were added up to 100 ms rows and evaluated again. In play and in the
+  still view, the GPU time per flip differed by at most 0.003 ms, the busy share by
+  0.1 points and the wait by 0.01 ms. The mean GPU clock, now taken from fewer
+  readings, differed by up to 30 MHz. The part measured is shorter by up to 18
+  flips, because rows that reach over its edges are left out.
+- **Cost (synthetic, `gpu-cpu-cost-async-hardware`, RTX 5070, best of seven, three
+  alternating runs each).** A flip with one draw took 13.5 to 14.6 microseconds
+  without the timing, 132 to 174 with a row per flip, and 12.5 to 14.3 with the new
+  rows. The best of seven contains no reading in the last case.
+- **Expected in the game (not measured).** Ten readings of about 1.2 ms per second
+  are about 1% of the thread. About one flip in 15 still takes a millisecond
+  longer at 150 flips per second, which can show in the 99th percentile.
+- **Comparisons.** Launches with GPU timing up to executable `7fb7bb00ed4a` include
+  the old cost, so later ones look faster by up to about 1 ms per flip for this
+  reason alone. A comparison with them needs a row per flip again: `GPU_TIME_MS = 0`
+  in `tools/bench.py`, which has no option for it. `result.json` records the
+  interval as `gpu_time_ms`.
+
 ### 2026-12-31 A D3D11 launch: two needless calls per draw
 
 **A third of the D3D11 renderer thread went to two calls that it did not need.
@@ -747,8 +780,9 @@ above and framework patch 0065; `7fb7bb00ed4a` also has the two fixes here.
   to 3.1 to 3.3. The game made about 580 draws and 240 reports per flip.
 - **The benchmark slows what it measures.** The GPU timing asks Windows about 15
   times per flip, at about 0.12 ms each on this PC. That is about 1.2 ms of the
-  8.7 ms per flip here. Every launch with GPU timing has this cost, so
-  comparisons between them hold, but the game runs faster without it.
+  8.7 ms per flip here. Every launch up to here with GPU timing has this cost, so
+  comparisons between them hold, but the game runs faster without it. It has
+  [since been reduced](#2026-12-31-gpu-timing-ten-times-per-second).
 - **What is left (second launch, 16,972 samples).** GPU timing is now the largest
   part, 16.3%. Comparing textures in place takes 10.3%, other comparisons and copies
   9.0%, and checked copies 5.5%. The device question still takes 7.9%, probably

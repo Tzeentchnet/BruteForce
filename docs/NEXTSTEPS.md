@@ -698,12 +698,12 @@ changes slightly. Every new option is off by default.
      ([profile](FINDINGS.md#2026-12-31-a-d3d11-launch-two-needless-calls-per-draw)).
      Scripted play now runs at 146 flips per second with Vulkan on the Radeon and at
      156 with D3D11 on the RTX 5070, in one launch each. In this order:
-     1. Make the benchmark's GPU timing cheaper, for example by asking ten times per
-        second instead of on every flip. It is now the largest part of the D3D11
-        renderer thread, about 1 ms per flip. Later launches will then not compare
-        directly with the ones up to here.
-     2. On D3D11, compare the finished picture in place during the write-back, as
+     1. On D3D11, compare the finished picture in place during the write-back, as
         Vulkan does for surfaces. It is copied twice per flip now.
+     2. With the next launch, confirm what the cheaper GPU timing saves
+        ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 23). Launches with GPU
+        timing up to executable `7fb7bb00ed4a` do not compare directly with later
+        ones: about 1 ms of each of their flips was the timing.
      Alternating runs, as the plan asks for, need the user's approval for more
      launches.
    - Decide about vertices with w = +infinity. The CPU path draws them at w = 1,

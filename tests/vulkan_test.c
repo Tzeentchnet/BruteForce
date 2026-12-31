@@ -3722,11 +3722,14 @@ static int run_tests(const char *xbe_path)
           "locate the temporary directory");
     snprintf(frame_time + strlen(frame_time), 64, "bruteforce-vulkan-frame-time-%lu.csv",
              (unsigned long)GetCurrentProcessId());
-    CHECK(_putenv_s("RECOMP_GPU_FRAME_TIME", frame_time) == 0, "request GPU frame times");
+    CHECK(_putenv_s("RECOMP_GPU_FRAME_TIME", frame_time) == 0 &&
+          _putenv_s("RECOMP_GPU_FRAME_TIME_MS", "0") == 0,
+          "request GPU frame times for each flip");
     timed = run_child(xbe_path, "4", "--time", "frame-time");
     remove(frame_time);
     CHECK(timed, "run frame-time Vulkan fixture");
-    CHECK(_putenv_s("RECOMP_GPU_FRAME_TIME", "") == 0, "clear GPU frame times");
+    CHECK(_putenv_s("RECOMP_GPU_FRAME_TIME", "") == 0 &&
+          _putenv_s("RECOMP_GPU_FRAME_TIME_MS", "") == 0, "clear GPU frame times");
     return 1;
 }
 

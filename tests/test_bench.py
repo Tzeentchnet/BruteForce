@@ -206,7 +206,31 @@ def test_gpu_time_metrics_cover_the_flips_after_the_window_opens(tmp_path):
     assert bench.gpu_sharing_warning({"movement_gpu": unknown}) is None
 
 
+def test_gpu_time_metrics_count_the_flips_of_each_row(tmp_path):
+    header = "flip,t_us,gpu_us,other_engines_us,other_programs_us,wait_us,clock_mhz,scale\n"
+    path = tmp_path / "gpu_time.csv"
+    # A flip every 10 ms, a row for every fifth. Flips up to 20 take 9 ms of GPU time, later ones 4.
+    path.write_text(header + "".join(
+        f"{i},{i * 10000 + 1000},{5 * (9000 if i <= 20 else 4000)}.0,50.0,5000.0,10000.0,2000,1.0000\n"
+        for i in range(5, 61, 5)), encoding="ascii")
+    rows = bench.parse_gpu_times(path)
+    assert [row["flips"] for row in rows] == [5] * 12
+    # Flips 18 to 43: the rows of flips 21 to 40 lie inside.
+    metrics = bench.gpu_time_metrics(rows, 0.18, 0.43)
+    assert metrics == {
+        "flips": 20, "seconds": 0.2, "flip_ms": 10.0, "gpu_ms_per_flip": 4.0,
+        "gpu_busy_pct": 40.0, "other_engines_ms_per_flip": 0.01, "other_programs_busy_pct": 10.0,
+        "cpu_wait_ms_per_flip": 2.0, "clock_mhz": {"mean": 2000, "min": 2000, "max": 2000},
+    }
+    assert bench.gpu_time_metrics(rows, 0.21, 0.24) is None, "no whole row lies inside"
+    # The game may end before the row after the window is due, but not long before.
+    assert bench.gpu_time_metrics(rows, 0.18, 0.69)["flips"] == 40
+    assert bench.gpu_time_metrics(rows, 0.18, 0.71) is None, "the file ends before the window"
+
+
 def test_gpu_time_file_belongs_to_the_benchmark(tmp_path):
+    with pytest.raises(bench.BenchError, match="RECOMP_GPU_FRAME_TIME_MS is managed"):
+        bench.validate_owned_overrides({"RECOMP_GPU_FRAME_TIME_MS": "0"})
     with pytest.raises(bench.BenchError, match="RECOMP_GPU_FRAME_TIME is managed by the benchmark"):
         bench.validate_owned_overrides({"RECOMP_GPU_FRAME_TIME": str(tmp_path / "x.csv")})
 

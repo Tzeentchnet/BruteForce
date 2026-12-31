@@ -1283,17 +1283,24 @@ while that file exists, so a script can choose the moments.
 
 To see how hard the GPU works at a given internal resolution, set
 `RECOMP_GPU_FRAME_TIME=<file>` with either GPU renderer. It is off by default.
-It writes one CSV row per flip:
+It writes a CSV file with about ten rows per second:
 
 | Column | Meaning |
 | --- | --- |
-| `flip`, `t_us` | Row number, and the time on the clock `RECOMP_FRAME_STATS` uses |
+| `flip`, `t_us` | Number of flips so far, and the time on the clock `RECOMP_FRAME_STATS` uses |
 | `gpu_us` | Time the GPU's graphics engine spent on the game since the previous row |
 | `other_engines_us` | The same for its other engines, such as copy and compute |
 | `other_programs_us` | Time the graphics engine spent on every other program, or empty if unknown |
 | `wait_us` | Time the renderer spent waiting for the GPU |
 | `clock_mhz` | GPU clock when the row was written, or 0 if unknown |
-| `scale` | Render scale the frame was drawn at: rendered lines divided by 480 |
+| `scale` | Render scale the frames were drawn at: rendered lines divided by 480 |
+
+A row covers every flip since the row before, so divide its times by the
+difference between the two `flip` values to get the time per flip. The next row
+comes with the first flip after 100 ms, or when the render size changes. Reading
+the counters takes the renderer about a millisecond, so more rows slow the game
+down. `RECOMP_GPU_FRAME_TIME_MS` sets another interval, from 0 to 1000 ms; 0 writes
+a row for every flip.
 
 A `[GPU-TIME]` line in the log gives the averages every 10 seconds. The times
 come from the counters Windows keeps for each program, so nothing waits for
@@ -1303,7 +1310,7 @@ rows, because the counters can be about a frame late. Check `clock_mhz` too: a
 lightly loaded GPU slows its clock, and the same work then takes longer. If the
 file cannot be created, the renderer does not start. `python tools\bench.py
 --gpu-time` records the file for a benchmark run and adds the averages for each
-scene to `result.json`. It warns when other programs used the GPU for 10% of a
+scene to `result.json`. With `--scale-steps` it writes a row for every flip. It warns when other programs used the GPU for 10% of a
 scene or more: the game then waits for their work too, and its own GPU times
 cannot be compared with another run's.
 

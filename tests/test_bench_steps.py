@@ -29,6 +29,7 @@ class SimulatedGame:
         self.env = env
         self.frames = Path(env["RECOMP_FRAME_STATS"])
         self.frames.write_text("flip,t_us,draws,program_vertices,hash,distinct,constants\n")
+        assert env["RECOMP_GPU_FRAME_TIME_MS"] == "0", "the steps need a row for each flip"
         self.gpu = Path(env["RECOMP_GPU_FRAME_TIME"])
         self.gpu.write_text("flip,t_us,gpu_us,other_engines_us,other_programs_us,wait_us,"
                             "clock_mhz,scale\n")

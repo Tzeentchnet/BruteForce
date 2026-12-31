@@ -782,9 +782,10 @@ python -m pytest -q --basetemp build\smoke\pytest-bench tests\test_bench.py -k "
 ```
 
 The D3D11 fixture draws 40 flips of 60 full-surface quads and 40 of one quad,
-each followed by an idle gap. There must be one row per flip, the GPU time must
-follow the work and leave out the gaps, and the wait at the flip must be
-recorded. On hardware it must also grow with the render scale, and two
+each followed by an idle gap. With `RECOMP_GPU_FRAME_TIME_MS=0` there must be one
+row per flip, the GPU time must follow the work and leave out the gaps, and the
+wait at the flip must be recorded. By default the rows must be at least 100 ms
+apart, and the time per flip must still follow the work. On hardware it must also grow with the render scale, and two
 fixtures drawing at once must each see the other's work as another program's.
 The Vulkan fixture's `--time` child checks the GPU time and the gaps at render
 scale 4. These compare amounts of work; they do not check the counters against
@@ -834,8 +835,9 @@ image equivalence, hardware NV2A behavior, resource budgets or performance.
 `-k "device_is_checked or lost_device"` runs the checks for a lost device: how often
 the renderer asks for it, that a lost device writes no visibility report, and that
 it stops within one batch of work. The fixture answers "removed" while the real
-device goes on working. To measure what a draw and a report cost the CPU on D3D11
-(not a test, a few seconds, no game running):
+device goes on working. To measure what a draw, a report and a flip cost the CPU on D3D11
+(not a test, a few seconds, no game running; set `RECOMP_GPU_FRAME_TIME` as well to
+see what the GPU timer adds to a flip):
 
 ```powershell
 $env:RECOMP_GPU_PSCACHE = "0"

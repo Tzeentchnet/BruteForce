@@ -818,6 +818,18 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
       one batch of 128 operations.
     - *Remaining:* alternating runs.
 
+23. **The GPU timing of a benchmark costs far less (2026-12-31; synthetic).** It asked
+    Windows for the GPU's counters on every flip, about 1 ms each time, which was
+    the largest part of the D3D11 renderer thread. It now asks every 100 ms and when
+    the render size changes
+    ([FINDINGS](FINDINGS.md#2026-12-31-gpu-timing-ten-times-per-second)).
+    - *Checked:* the recorded times of four launches, reduced to such rows, give the
+      same averages. A synthetic flip takes 13 to 14 microseconds, as without the
+      timing, instead of 132 to 174.
+    - *Unchanged:* `RECOMP_GPU_FRAME_TIME_MS=0` still writes a row for every flip,
+      and `bench.py --scale-steps` uses that.
+    - *Remaining:* one launch with it.
+
 ## C. Game audio
 
 **Implemented and verified**

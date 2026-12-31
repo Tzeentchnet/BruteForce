@@ -1946,7 +1946,8 @@ def test_scale_steps_are_marked_in_the_gpu_times(tmp_path):
     result = render_compatibility_fixture(
         "gpu-hardware-scale-steps-window", tmp_path / "unused.raw", RECOMP_GPU_SCALE="native",
         RECOMP_GPU_SCALE_STEPS="1,2,0.8", RECOMP_GPU_SCALE_STEP_FLIPS="10",
-        RECOMP_GPU_SCALE_STEP_GATE=str(tmp_path / "steps.gate"), RECOMP_GPU_FRAME_TIME=str(path))
+        RECOMP_GPU_SCALE_STEP_GATE=str(tmp_path / "steps.gate"), RECOMP_GPU_FRAME_TIME=str(path),
+        RECOMP_GPU_FRAME_TIME_MS="0")
     assert result.returncode == 0, result.stderr + result.stdout
     assert "scale step window verified" in result.stdout
     rows = read_frame_time(path)
@@ -1959,6 +1960,25 @@ def test_scale_steps_are_marked_in_the_gpu_times(tmp_path):
         if before[7] == row[7]:
             time[row[7]] += row[2]
     assert time[3.125] > 2 * time[1.25] > 0         # 6.25 times the pixels
+
+
+@pytest.mark.skipif(
+    not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device"
+)
+def test_a_new_render_size_starts_a_new_gpu_time_row(tmp_path):
+    path = tmp_path / "gpu.csv"
+    result = render_compatibility_fixture(
+        "gpu-hardware-scale-steps-window", tmp_path / "unused.raw", RECOMP_GPU_SCALE="native",
+        RECOMP_GPU_SCALE_STEPS="1,2,0.8", RECOMP_GPU_SCALE_STEP_FLIPS="10",
+        RECOMP_GPU_SCALE_STEP_GATE=str(tmp_path / "steps.gate"), RECOMP_GPU_FRAME_TIME=str(path),
+        RECOMP_GPU_FRAME_TIME_MS="1000")
+    assert result.returncode == 0, result.stderr + result.stdout
+    # The size changes long before a row is due. The nine flips after the last
+    # change have no row.
+    rows = read_frame_time(path, every_flip=False)
+    assert [(row[0], row[7]) for row in rows][-5:] == [
+        (26, 1.25), (36, 3.125), (46, 2.5), (56, 1.25), (66, 3.125)]
+    assert all(row[7] == 2.5 or index == 0 for index, row in enumerate(rows[:-5]))
 
 
 @pytest.mark.skipif(
@@ -2135,12 +2155,14 @@ def test_upscale_capture_compares_the_mip_bias(tmp_path, gated):
         assert pixels[60][4] == ((0, 255, 0) if row[-1] == "-1.000" else (255, 0, 0))
 
 
-def read_frame_time(path):
+def read_frame_time(path, every_flip=True):
     lines = path.read_text().splitlines()
     assert lines[0] == "flip,t_us,gpu_us,other_engines_us,other_programs_us,wait_us,clock_mhz,scale"
     rows = [[float(field) if field else None for field in line.split(",")]
             for line in lines[1:]]
-    assert [row[0] for row in rows] == list(range(1, len(rows) + 1))
+    if every_flip:
+        assert [row[0] for row in rows] == list(range(1, len(rows) + 1))
+    assert all(b[0] > a[0] for a, b in zip(rows, rows[1:]))
     assert all(b[1] > a[1] for a, b in zip(rows, rows[1:]))
     return rows
 
@@ -2157,7 +2179,7 @@ def test_gpu_frame_time_follows_the_work_and_leaves_out_idle_gaps(tmp_path, devi
         path = tmp_path / f"gpu-{scale}.csv"
         result = render_compatibility_fixture(
             f"gpu-{device}-frame-time", tmp_path / "unused.raw", RECOMP_GPU_SCALE=scale,
-            RECOMP_GPU_FRAME_TIME=str(path))
+            RECOMP_GPU_FRAME_TIME=str(path), RECOMP_GPU_FRAME_TIME_MS="0")
         assert result.returncode == 0, result.stderr + result.stdout
         assert "[GPU-TIME] measuring GPU time per flip" in result.stderr
         rows = read_frame_time(path)
@@ -2187,7 +2209,7 @@ def test_gpu_frame_time_shows_the_work_of_other_programs(tmp_path):
     def run(name):
         return render_compatibility_fixture(
             "gpu-hardware-frame-time", tmp_path / "unused.raw", RECOMP_GPU_SCALE="4",
-            RECOMP_GPU_FRAME_TIME=str(tmp_path / name))
+            RECOMP_GPU_FRAME_TIME=str(tmp_path / name), RECOMP_GPU_FRAME_TIME_MS="0")
 
     with ThreadPoolExecutor(2) as pool:
         for result in pool.map(run, ("a.csv", "b.csv")):
@@ -2199,6 +2221,42 @@ def test_gpu_frame_time_shows_the_work_of_other_programs(tmp_path):
     programs = [sum(row[4] for row in rows if start < row[1] <= end) for rows in (a, b)]
     # Each sees at least most of the other's work, whatever else is running.
     assert programs[0] > own[1] / 2 and programs[1] > own[0] / 2
+
+
+@pytest.mark.parametrize("device", [
+    "warp",
+    pytest.param("hardware", marks=pytest.mark.skipif(
+        not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device")),
+])
+def test_gpu_frame_time_reads_the_counters_every_tenth_of_a_second(tmp_path, device):
+    path = tmp_path / "gpu.csv"
+    result = render_compatibility_fixture(
+        f"gpu-{device}-frame-time", tmp_path / "unused.raw", RECOMP_GPU_SCALE="2",
+        RECOMP_GPU_FRAME_TIME=str(path))
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "at most one row per 100 ms" in result.stderr
+    rows = read_frame_time(path, every_flip=False)
+    # 80 flips of 8 ms or more: rows at least 100 ms apart, each covering several flips.
+    assert 4 <= len(rows) < 80 and rows[-1][0] <= 80
+    assert all(after[1] - before[1] >= 100000 for before, after in zip(rows, rows[1:]))
+    if device == "hardware":        # WARP can take longer than 100 ms for a heavy frame
+        assert all(after[0] - before[0] > 1 for before, after in zip(rows, rows[1:]))
+        heavy = [row for row in rows if row[0] <= 40]
+        light = [(before, row) for before, row in zip(rows, rows[1:]) if before[0] > 41]
+        assert heavy and light
+        assert (sum(row[2] for row in heavy) / heavy[-1][0] >
+                3 * sum(row[2] for _, row in light) / (light[-1][1][0] - light[0][0][0]))
+        assert sum(row[2] for row in rows) < rows[-1][1] - rows[0][1] + 200000
+
+
+@pytest.mark.parametrize("value", ["-1", "1001", "10x", " 5", "often"])
+def test_gpu_frame_time_interval_must_be_a_number_of_milliseconds(tmp_path, value):
+    result = render_compatibility_fixture(
+        "gpu-frame-time", tmp_path / "unused.raw",
+        RECOMP_GPU_FRAME_TIME=str(tmp_path / "gpu.csv"), RECOMP_GPU_FRAME_TIME_MS=value)
+    assert result.returncode != 0
+    assert "RECOMP_GPU_FRAME_TIME_MS must be a whole number from 0" in result.stderr
+    assert not (tmp_path / "gpu.csv").exists()
 
 
 def test_gpu_frame_time_is_off_by_default_and_needs_a_writable_file(tmp_path):

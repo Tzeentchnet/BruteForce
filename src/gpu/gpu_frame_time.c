@@ -14,6 +14,7 @@ typedef LONG NTSTATUS;
 
 #define MAX_ENGINES 64u
 #define REPORT_NS 10000000000ull
+#define DEFAULT_EVERY_MS 100u
 
 typedef struct {
     uint64_t graphics;      /* this process, 3D engines; 100 ns units */
@@ -25,7 +26,7 @@ typedef struct {
 
 typedef struct {
     uint64_t start_ns, graphics, engines, programs, wait_ns, clock_mhz;
-    unsigned flips;
+    unsigned flips, rows;
     int programs_unknown;
 } Interval;
 
@@ -36,6 +37,8 @@ static HANDLE s_process;
 static unsigned s_engines;
 static uint8_t s_graphics[MAX_ENGINES];     /* engine i is a 3D engine */
 static Sample s_last;
+static uint64_t s_every_ns;     /* the least time between two rows */
+static uint64_t s_row_ns, s_row_flips;      /* the last row's time and flip */
 static uint64_t s_wait_ns, s_flips;
 static float s_drawn_scale;     /* the scale changes only inside a flip */
 static Interval s_report;
@@ -43,9 +46,21 @@ static Interval s_report;
 int gpu_frame_time_parse(void)
 {
     const char *path = getenv("RECOMP_GPU_FRAME_TIME");
+    const char *every = getenv("RECOMP_GPU_FRAME_TIME_MS");
+    unsigned long ms = DEFAULT_EVERY_MS;
 
     if (!path || !*path || s_file)
         return 1;
+    if (every && *every) {
+        char *end;
+        ms = strtoul(every, &end, 10);
+        if (*every < '0' || *every > '9' || *end || ms > 1000) {
+            fprintf(stderr, "[GPU-TIME] RECOMP_GPU_FRAME_TIME_MS must be a whole number from"
+                            " 0 (every flip) to 1000, got '%s'\n", every);
+            return 0;
+        }
+    }
+    s_every_ns = ms * 1000000ull;
     s_file = fopen(path, "w");
     if (!s_file) {
         fprintf(stderr, "[GPU-TIME] cannot create the RECOMP_GPU_FRAME_TIME file %s\n", path);
@@ -179,13 +194,14 @@ void gpu_frame_time_open(uint32_t luid_low, int32_t luid_high)
         unavailable("cannot read the running time", status);
         return;
     }
-    s_wait_ns = s_flips = 0;
+    s_wait_ns = s_flips = s_row_flips = 0;
     s_drawn_scale = 0.0f;
     memset(&s_report, 0, sizeof s_report);
-    s_report.start_ns = xbox_HostNowNs();
+    s_row_ns = s_report.start_ns = xbox_HostNowNs();
     s_measuring = 1;
-    fprintf(stderr, "[GPU-TIME] measuring GPU time per flip on %u engines (%u graphics)"
-                    " into %s\n", s_engines, graphics, getenv("RECOMP_GPU_FRAME_TIME"));
+    fprintf(stderr, "[GPU-TIME] measuring GPU time per flip on %u engines (%u graphics),"
+                    " at most one row per %u ms, into %s\n", s_engines, graphics,
+            (unsigned)(s_every_ns / 1000000u), getenv("RECOMP_GPU_FRAME_TIME"));
 }
 
 uint64_t gpu_frame_time_wait_begin(void)
@@ -202,11 +218,19 @@ void gpu_frame_time_wait_finish(uint64_t begin)
 void gpu_frame_time_flip(void)
 {
     uint64_t graphics, engines, everyone, programs, now, elapsed;
+    float next_scale = gpu_scale_value();
     char shared[32] = "";
     Sample taken;
     NTSTATUS status;
 
     if (!s_measuring)
+        return;
+    ++s_flips;
+    if (s_drawn_scale == 0.0f)
+        s_drawn_scale = next_scale;
+    /* Reading the counters takes about a millisecond, on the thread that limits
+     * the frame rate. A new render size starts a new row. */
+    if (xbox_HostNowNs() - s_row_ns < s_every_ns && next_scale == s_drawn_scale)
         return;
     status = take_sample(&taken);
     if (status < 0) {
@@ -225,20 +249,21 @@ void gpu_frame_time_flip(void)
     } else {
         s_report.programs_unknown = 1;
     }
-    if (s_drawn_scale == 0.0f)
-        s_drawn_scale = gpu_scale_value();
-    fprintf(s_file, "%llu,%llu,%.1f,%.1f,%s,%.1f,%u,%.4f\n", (unsigned long long)++s_flips,
+    fprintf(s_file, "%llu,%llu,%.1f,%.1f,%s,%.1f,%u,%.4f\n", (unsigned long long)s_flips,
             (unsigned long long)(now / 1000u), (double)graphics / 10.0, (double)engines / 10.0,
             shared, (double)s_wait_ns / 1000.0, taken.clock_mhz, s_drawn_scale);
     fflush(s_file);
-    s_drawn_scale = gpu_scale_value();
-    s_report.flips++;
+    s_drawn_scale = next_scale;
+    s_report.flips += (unsigned)(s_flips - s_row_flips);
+    s_report.rows++;
     s_report.graphics += graphics;
     s_report.engines += engines;
     s_report.programs += programs;
     s_report.wait_ns += s_wait_ns;
     s_report.clock_mhz += taken.clock_mhz;
     s_last = taken;
+    s_row_ns = now;
+    s_row_flips = s_flips;
     s_wait_ns = 0;
     elapsed = now - s_report.start_ns;
     if (elapsed >= REPORT_NS) {
@@ -254,7 +279,7 @@ void gpu_frame_time_flip(void)
                 (double)s_report.engines / 1e4 / s_report.flips,
                 shared,
                 (double)s_report.wait_ns / 1e6 / s_report.flips,
-                (unsigned long long)(s_report.clock_mhz / s_report.flips));
+                (unsigned long long)(s_report.clock_mhz / s_report.rows));
         memset(&s_report, 0, sizeof s_report);
         s_report.start_ns = now;
     }

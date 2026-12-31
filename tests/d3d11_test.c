@@ -4675,18 +4675,18 @@ static int test_device_checks(const char *mode, const char *path)
     return 1;
 }
 
-/* What a draw and a visibility report cost the renderer thread. A measurement,
- * not a test. */
+/* What a draw, a visibility report and a flip cost the renderer thread. A
+ * measurement, not a test. */
 static int measure_cpu_cost(void)
 {
-    enum { DRAWS = 4000, REPORTS = 800, REPEATS = 7 };
+    enum { DRAWS = 4000, REPORTS = 800, FLIPS = 400, REPEATS = 7 };
     static const Pos p[3] = {{4, 4, 1000, 1}, {8, 4, 1000, 1}, {4, 8, 1000, 1}};
     static const uint32_t c[3] = {0xFFFFFFFFu, 0xFFFF8080u, 0xFF80FF80u};
     static const float uv[3][2] = {{0, 0}, {1, 0}, {0, 1}};
     uint32_t color = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
     uint32_t vb = xbox_ContiguousAlloc(0x1000, 4096);
     uint32_t report = xbox_ContiguousAlloc(REPORTS * 16, 4096);
-    double best_draw = 1e9, best_report = 1e9;
+    double best_draw = 1e9, best_report = 1e9, best_flip = 1e9;
     LARGE_INTEGER frequency, begin, end;
     unsigned i, repeat;
 
@@ -4724,9 +4724,20 @@ static int measure_cpu_cost(void)
         us = (double)(end.QuadPart - begin.QuadPart) * 1e6 / frequency.QuadPart / REPORTS;
         if (us < best_report)
             best_report = us;
+        bruteforce_d3d11_test_finish_work();
+        QueryPerformanceCounter(&begin);
+        for (i = 0; i < FLIPS; ++i) {
+            draw(5, p, c, uv, 3, vb);
+            bruteforce_d3d11_test_flip();
+        }
+        QueryPerformanceCounter(&end);
+        us = (double)(end.QuadPart - begin.QuadPart) * 1e6 / frequency.QuadPart / FLIPS;
+        if (us < best_flip)
+            best_flip = us;
     }
-    printf("cost: %.2f us per program draw, %.2f us per counted draw with its report"
-           " (best of %u)\n", best_draw, best_report, (unsigned)REPEATS);
+    printf("cost: %.2f us per program draw, %.2f us per counted draw with its report,"
+           " %.2f us per draw with a flip (best of %u)\n", best_draw, best_report, best_flip,
+           (unsigned)REPEATS);
     return 1;
 }
 

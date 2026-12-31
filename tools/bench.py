@@ -166,6 +166,7 @@ SCALE_STEP_SETTLE = 5
 SCALE_STEP_MIN_ROWS = 5
 # The desktop compositor alone stays below this share of the graphics engine.
 SHARED_GPU_PCT = 10
+GPU_TIME_MS = 100     # between two rows of --gpu-time
 
 # nv2a_frame_hash of a 640x480 four-byte black surface, with alpha 0 or 255.
 KNOWN_BLACK_FRAME_HASHES = bench_world.KNOWN_BLACK_FRAME_HASHES
@@ -201,7 +202,8 @@ OWNED_ENV = frozenset((
     "RECOMP_AUDIO_WAV", "RECOMP_AUDIO_WAV_SECS", "BRUTEFORCE_SAVE_ROOT",
     "RECOMP_SAVE_DIR", "RECOMP_GPU_AUDIT_FILE", "RECOMP_USB", "RECOMP_PB_WALK",
     "RECOMP_PB_EXEC", "RECOMP_PGRAPH_TRAP", "RECOMP_VBLANK", "RECOMP_FB_WINDOW",
-    "RECOMP_D3D_PRESENT", "RECOMP_GPU_FRAME_TIME", "RECOMP_GPU_SCALE_STEPS",
+    "RECOMP_D3D_PRESENT", "RECOMP_GPU_FRAME_TIME", "RECOMP_GPU_FRAME_TIME_MS",
+    "RECOMP_GPU_SCALE_STEPS",
     "RECOMP_GPU_SCALE_STEP_FLIPS", "RECOMP_GPU_SCALE_STEP_GATE",
 ))
 SUBMIT_PERF_RE = re.compile(
@@ -539,7 +541,10 @@ def frame_metrics(rows):
 
 
 def parse_gpu_times(path):
-    """RECOMP_GPU_FRAME_TIME rows; times in seconds. A torn last line is dropped."""
+    """RECOMP_GPU_FRAME_TIME rows; times in seconds. A torn last line is dropped.
+
+    "flips" is how many flips a row covers: those since the row before.
+    """
     try:
         text = Path(path).read_text(encoding="ascii", errors="replace")
     except OSError:
@@ -548,10 +553,12 @@ def parse_gpu_times(path):
     if not lines:
         return []
     header = lines[0].split(",")
-    rows = []
+    rows, flip = [], 0
     for line in lines[1:]:
         row = dict(zip(header, line.split(",")))
-        rows.append({"t": int(row["t_us"]) / 1e6, "gpu": float(row["gpu_us"]) / 1e6,
+        flips, flip = int(row["flip"]) - flip, int(row["flip"])
+        rows.append({"t": int(row["t_us"]) / 1e6, "flips": flips,
+                     "gpu": float(row["gpu_us"]) / 1e6,
                      "engines": float(row["other_engines_us"]) / 1e6,
                      # Empty when the adapter has no whole-GPU counter.
                      "programs": (float(row["other_programs_us"]) / 1e6
@@ -567,11 +574,20 @@ def gpu_time_metrics(rows, start, end):
     """Mean GPU time per flip between two flips, given as RECOMP_FRAME_STATS times.
 
     A flip's GPU row follows its statistics row, so the window runs from the
-    first GPU row after the starting flip to the first after the ending one.
+    first GPU row after the starting flip to the first after the ending one. A row
+    of several flips that ends after the ending one also covers later work, so
+    the window then ends a row earlier. The game may also have ended before that
+    row was due.
     """
     first = next((i for i, row in enumerate(rows) if row["t"] >= start), None)
     last = next((i for i, row in enumerate(rows) if row["t"] >= end), None)
-    if first is None or last is None or last <= first:
+    if first is None:
+        return None
+    if last is None and rows[-1]["flips"] > 1 and end - rows[-1]["t"] < GPU_TIME_MS / 1000:
+        last = len(rows) - 1
+    elif last is not None and rows[last]["flips"] > 1:
+        last -= 1
+    if last is None or last <= first:
         return None
     return gpu_window_metrics(rows[first + 1:last + 1], rows[last]["t"] - rows[first]["t"])
 
@@ -579,14 +595,15 @@ def gpu_time_metrics(rows, start, end):
 def gpu_window_metrics(window, seconds):
     """Means over GPU rows that together span this many seconds."""
     clocks = [row["clock"] for row in window]
+    flips = sum(row["flips"] for row in window)
 
     def per_flip(key):
-        return round(sum(row[key] for row in window) * 1000 / len(window), 3)
+        return round(sum(row[key] for row in window) * 1000 / flips, 3)
 
     return {
-        "flips": len(window),
+        "flips": flips,
         "seconds": round(seconds, 3),
-        "flip_ms": round(seconds * 1000 / len(window), 3),
+        "flip_ms": round(seconds * 1000 / flips, 3),
         "gpu_ms_per_flip": per_flip("gpu"),
         "gpu_busy_pct": round(100 * sum(row["gpu"] for row in window) / seconds, 1),
         "other_engines_ms_per_flip": per_flip("engines"),
@@ -1191,8 +1208,12 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
         env["RECOMP_GPU_CENSUS"] = str(out_dir / "census.csv")
         env["RECOMP_GPU_CENSUS_GATE"] = str(census_gate.path)
     gpu_time_path = out_dir / "gpu_time.csv" if gpu_time else None
+    # Every row costs the renderer about a millisecond. Only the comparison of
+    # render sizes needs one for each flip.
+    gpu_time_ms = (0 if scale_steps else GPU_TIME_MS) if gpu_time else None
     if gpu_time_path:
         env["RECOMP_GPU_FRAME_TIME"] = str(gpu_time_path)
+        env["RECOMP_GPU_FRAME_TIME_MS"] = str(gpu_time_ms)
     if scale_steps:
         env["RECOMP_GPU_SCALE_STEPS"] = scale_steps["text"]
         env["RECOMP_GPU_SCALE_STEP_FLIPS"] = str(scale_steps["flips"])
@@ -1286,7 +1307,8 @@ def run_once(out_dir, label, scene, env_overrides, threads, watchdog, profile, c
             "config": config, "compiler_profile": compiler_profile,
             "watchdog_seconds": watchdog,
             "profile": bool(profile), "profile_callers": profile_callers_enabled,
-            "census": bool(census), "gpu_time": bool(gpu_time), "scale_steps": scale_steps,
+            "census": bool(census), "gpu_time": bool(gpu_time), "gpu_time_ms": gpu_time_ms,
+            "scale_steps": scale_steps,
             "periodic_dump": bool(dump), "trace_frame": bool(trace_frame),
             "trace_after_seconds": trace_after if trace_frame else None,
             "capture_stationary": bool(capture), "capture_movement": bool(capture_movement),

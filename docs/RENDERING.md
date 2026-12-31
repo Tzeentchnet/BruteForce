@@ -120,7 +120,7 @@ and [packed-alias investigation](./FINDINGS.md#packed-depthstencil-aliases-and-s
 | Build-time SPIR-V | [compile_vulkan_shaders.py](../tools/compile_vulkan_shaders.py) |
 | Vulkan vertex-program translation to SPIR-V | [vsh_spirv.c](../src/gpu/vsh_spirv.c), [vsh_spirv.h](../src/gpu/vsh_spirv.h) |
 | FSR 1 source, its embedding and the D3D11 filter diagnostics | [fidelityfx_fsr](../src/fidelityfx_fsr/NOTICE.md), [embed_fsr1.py](../tools/embed_fsr1.py), [upscale_diag_d3d11.c](../src/gpu/upscale_diag_d3d11.c) |
-| GPU time per flip, both GPU renderers | [gpu_frame_time.c](../src/gpu/gpu_frame_time.c) |
+| GPU time, both GPU renderers | [gpu_frame_time.c](../src/gpu/gpu_frame_time.c) |
 | Texture layout, decode and sampling | [texture_layout.c](../src/gpu/texture_layout.c), [texture_filter.c](../src/gpu/texture_filter.c), [texture_decode.c](../src/gpu/texture_decode.c), [texture_sampler.c](../src/gpu/texture_sampler.c), [guest_snapshot.c](../src/gpu/guest_snapshot.c), [d3d11_backend.c](../src/gpu/d3d11_backend.c), [vulkan_backend.c](../src/gpu/vulkan_backend.c) |
 | Generated vertex and combiner shaders | [vsh_hlsl.c](../src/gpu/vsh_hlsl.c), [rc_hlsl.c](../src/gpu/rc_hlsl.c), [combiner_state.c](../src/gpu/combiner_state.c), [shader_cache.c](../src/gpu/shader_cache.c) |
 | Null renderer and surface-read probe | [null_backend.c](../src/gpu/null_backend.c) |
@@ -1937,7 +1937,7 @@ and the scene controlled. Full setup and options are in the
   `RECOMP_GPU_CENSUS` records requested features; `BRUTEFORCE_PROFILE`
   collects samples. [bench.py](../tools/bench.py) can coordinate these with
   scripted tutorial input. Captures and instrumentation can change timing.
-- `RECOMP_GPU_FRAME_TIME=<file>` writes, per flip on D3D11 and Vulkan, how
+- `RECOMP_GPU_FRAME_TIME=<file>` writes, every 100 ms on D3D11 and Vulkan, how
   long the GPU's engines ran for this process, how long its graphics engine
   ran for every other program, how long the renderer waited for it, and the
   render scale the frame was drawn at
@@ -1950,7 +1950,10 @@ and the scene controlled. Full setup and options are in the
   or wait, cover the presenter's own drawing, and can trail by about a frame.
   The recorded wait is the CPU's at the mandatory readback, queued-work limits
   and visibility reads. It includes waiting behind other programs' work, so
-  check that column before using a wait or a frame rate.
+  check that column before using a wait or a frame rate. Reading the counters takes
+  about a millisecond on the renderer thread, so a row covers all flips since
+  the last one. A new render size always starts a new row.
+  `RECOMP_GPU_FRAME_TIME_MS=0` writes one for every flip.
 - `RECOMP_GPU_AUDIT=1` records bounded route, primitive, post-clip and
   recent-method diagnostics; format-binding counts are not visibility.
   Movement collection and unexplained black/dark/solid/unchanged intervals

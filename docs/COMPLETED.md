@@ -1469,6 +1469,23 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
      integrated Radeon with core and synchronization validation. It fails without the fix.
    - *In the game:* in a session of 220 seconds a newer picture stood in 39 times, and no
      single 640x480 frame appeared while playing.
+8. **F-V3 step 6: Depth read as color for depth of field (2026-12-31; seen in the game on
+   both renderers).** The zoom looked a little blurry. The game blurs it on purpose, but Vulkan, and D3D11 by
+   default, fed the blur old memory instead of depth
+   ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
+   Both now read the depth they drew, without an option and at any resolution
+   ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
+   A second fault, seen with D3D11's aliases on, is fixed too: the blur's own passes overwrote a quarter
+   of that depth ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)).
+   - *Checked:* `-k focus_blur` in the D3D11 tests and `run_depth_as_color_test` in the Vulkan fixture.
+   - *In the game:* the user found the zoom good on Vulkan, and the picture of a D3D11 session that zoomed.
+9. **F-V3 step 7: Shadow maps (2026-12-31; seen in the game on both renderers).** The player's character cast no shadow,
+   because neither GPU renderer could read the game's shadow map by default. Both now compare with the map they drew, as
+   the CPU renderer does, without an option and at any resolution
+   ([RENDERING](RENDERING.md#shadow-maps), [FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)).
+   - *Checked:* `-k ground_by_default` in the D3D11 tests and `run_shadow_map_test` in the Vulkan fixture, both against a
+     separate calculation of every pixel.
+   - *In the game:* the user saw a proper shadow of the player on both. Enemies have none, as on the console according to the user.
 
 ## G. Asset formats
 

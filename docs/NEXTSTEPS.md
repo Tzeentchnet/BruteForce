@@ -181,7 +181,7 @@ Completed, superseded and closed boundary entries are in
   defaults, that the 6 fps dips were cold shader compiles.
 - Both variants of the new movement campaign logged unsupported texture
   format `0x2E` (`LIN_D24S8`). Its effect is known since 2026-12-31: it is the
-  shadow map, and without it characters cast no shadows. Fixed in the code
+  shadow map, and without it the player casts no shadow. Fixed
   ([FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)).
 - Experimental GPU depth aliases cover exact matching D24S8 surfaces,
   with checked guest-memory initialization, clean-owner reseeding and
@@ -960,9 +960,9 @@ From the 2026-12-26 review of the open issues:
 - **Depth-of-field blur (#9).** Likely cause found and fixed 2026-12-31: by default the GPU renderers read old
   memory instead of depth ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)). A second fault, which
   blurred the upper-left quarter when the depth was read correctly, is fixed too
-  ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)). *Next:* zooming in the tutorial uses
-  the same effect. The user found it good there on Vulkan; Direct3D 11 is left (F-V3 step 6). The player also asks for a way to
-  turn the effect off.
+  ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)). Zooming in the
+  tutorial uses the same effect, and the user found the picture good there on both renderers. *Next:* the player
+  tries it after the next release. They also ask for a way to turn the effect off.
 - **Character waist-deep in a hillside (#10).** Needs the level and place, to
   tell a port defect from the original game's behaviour.
 
@@ -1025,8 +1025,9 @@ is their observation until checked here:
   stay default-off. On 2026-12-31 a dark soldier in the tutorial was traced to a shadow map that was never
   cleared, and fixed; the user confirmed it in the game ([FINDINGS](FINDINGS.md#2026-12-31-the-dark-soldier-his-shadow-map-was-never-cleared)). Missing polygon offset, found on the way, is fixed
   too ([FINDINGS](FINDINGS.md#2026-12-31-the-gpu-renderers-ignored-polygon-offset)), but did not cure him.
-  The user found bullet marks good on Vulkan. *Next:* look at them on Direct3D 11 with the default settings. Then repeat the M01_b
-  run with the aliases on: its shadow map has the same address, so its missing characters may have the same cause.
+  With the default settings the shadow map is now read without the aliases
+  ([FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)). *Next:* repeat the M01_b
+  run with the aliases on, and one with them off: its shadow map has the same address, so its missing characters may have the same cause.
 - **Rescue Brutus depth of field.** Check whether the "and Brutus" cutscene
   shot goes dark on D3D11: it reads the depth buffer as colour format `0x12`,
   which the stencil alias does not cover. Static check done 2026-12-15: the
@@ -1585,22 +1586,11 @@ Steps, in order:
       Vulkan, and explicit variables fail closed. Steps 6 and 7 are not these
       options: they are always on, and cover only depth read as plain color and
       the shadow map.
-   6. **Depth read as color for depth of field (2026-12-31).** The zoom looked a
-      little blurry. The game blurs it on purpose, but Vulkan feeds the blur old
-      memory instead of depth, and so does D3D11 by default
-      ([FINDINGS](FINDINGS.md#2026-12-31-a-fourth-vulkan-session-the-filters-a-blurry-zoom-and-sound-that-stops)).
-      A session with D3D11's aliases on confirmed that the zoom reads depth this way, and showed
-      a second fault, now fixed: the blur's own passes overwrote a quarter of that depth
-      ([FINDINGS](FINDINGS.md#2026-12-31-the-blurred-quarter-of-the-zoomed-picture)).
-      The user confirmed that fix in the game. *Code and tests done:* Vulkan and D3D11 now
-      read the depth they drew, by default and at any resolution
-      ([FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)).
-      *Gate, half met:* the user zoomed in the tutorial with default options on Vulkan and found it good. The
-      same with D3D11 is left. That may settle #9.
-   7. **Shadow maps (2026-12-31).** In that session the user saw that characters cast no shadows, on D3D11 either. *Code and
-      tests done:* both renderers read the shadow map they drew, by default and at any resolution
-      ([FINDINGS](FINDINGS.md#2026-12-31-characters-cast-no-shadows-on-the-gpu-renderers)).
-      *Gate, open:* the user sees the shadows of characters on the ground with default options, once with Vulkan and once with D3D11.
+   6. *Done 2026-12-31.* Depth read as color, for the blur of the zoom, by default and
+      at any resolution on Vulkan and D3D11. Confirmed by the user in the game. See
+      [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 8.
+   7. *Done 2026-12-31.* Shadow maps, likewise. See
+      [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 9.
 4. **F-V4: Launcher integration (exposed as experimental first; code and
    tests done 2026-12-14, manual launches open).** Both launchers offer
    **Vulkan (experimental)**, labelled so until F-V7. Each setting now lists
@@ -1637,7 +1627,9 @@ Steps, in order:
 6. **F-V6: Performance acceptance.** First attribute the movement gap
    (the reduced diagnostic showed 17.469 against 48.193 movement flips/s, a
    single unreviewed pair) using the existing bounded counters, and fix what
-   they attribute without skipping synchronization. Then run one
+   they attribute without skipping synchronization. Turn VSync off for the
+   comparison, or explain first why Vulkan's flips stop at the refresh rate with it on
+   ([FINDINGS](FINDINGS.md#2026-12-31-with-vsync-on-vulkans-flips-stop-at-the-refresh-rate)). Then run one
    same-generation A/B/A campaign of D3D11, Vulkan and D3D11 with matched
    scripted input. Report distinct world frames, the generation, thread
    count, options and run count. At three game runs this fits the campaign

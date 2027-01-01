@@ -10,11 +10,27 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 With VSync on, Vulkan's flips stop at the refresh rate
+
+**In two sessions of play with VSync on, Vulkan never counted more flips than the display's refresh rate of about 144 Hz. In one on
+Direct3D 11 the count went far above it. A speed comparison with VSync on would therefore measure the display.** Found in the logs of sessions
+that were played for other reasons; the play was not matched, and these are flips, not distinct world frames.
+
+| Session (RTX 5070, 4.5x, VSync on) | Highest 10-second rate | Flips per second in the last minute |
+| --- | --- | --- |
+| Vulkan, `6feeca6`, 175 s | 143.8 | 133 to 144 |
+| Vulkan, `4d2edb9`, 160 s | 143.4 | 64 to 143 |
+| Direct3D 11, `4d2edb9`, 195 s | 376.5 | 184 to 245 |
+
+*Hypothesis, not tested:* Vulkan's swap chain is in FIFO mode with VSync, so presenting waits for the display. Presenting and
+drawing share one queue and its lock (`bruteforce_vulkan_present_queue_lock`), so the renderer waits as well. A player sees
+no more than 144 pictures a second either way; whether the wait costs time where the game runs slower than that is unknown.
+
 ## 2026-12-31 Characters cast no shadows on the GPU renderers
 
 **With the default settings, characters cast no shadows on Direct3D 11 or on Vulkan. Neither could read the game's
 shadow map, and each took plain white for it, which means "in the light everywhere". Both now read the map that they
-drew, at every resolution. Tested, not yet seen in the game.** The user reported it after a Vulkan session with `6feeca6`
+drew, at every resolution. Tested, and confirmed by the user in the game with both renderers.** The user reported it after a Vulkan session with `6feeca6`
 (retail executable, generation `20261230-230818-9602b677`, RTX 5070): "characters are not casting shadows in either DX
 or Vulkan".
 
@@ -52,9 +68,15 @@ option is needed. The remaining differences:
 Each of 17 deliberate faults makes these tests fail in both renderers: for example the wrong comparison, two bytes of the
 depth swapped, the border of another stage, or a copy of the map that is not renewed.
 
+*In the game with the fix* (`4d2edb9`, two sessions on the RTX 5070 with default settings at 4.5x, both ended through the
+menu): 195 seconds on Direct3D 11 and 160 on Vulkan. Both logs have "depth surface 81754080 is read as a 512x512 color texture
+(format 0x2E) at 2304x2304", and no longer say that it cannot be read. The user: "Everything looked good graphically in both runs. Player has
+a proper shadow. Enemies do not have shadows but that matches retail." The Vulkan log fits that: once the map is in
+use it counts exactly one copy for each flip, so there is one map in a frame. The comparison with retail
+is the user's; no captures were compared.
+
 *Not covered:*
 
-- The game itself, with either renderer.
 - The cost. In the traced frame the map is drawn once, so its copy is made once: 512x512, and 2304x2304 at 4.5x. Each pixel that
   reads the map now loads four texels. Neither has been measured.
 - M01_b, whose missing characters read a map at the same address.
@@ -63,7 +85,7 @@ depth swapped, the border of another stage, or a copy of the map that is not ren
 
 **The game blurs the zoomed picture by distance. Direct3D 11 and Vulkan gave that effect old memory instead of the
 depth they had drawn. Both now give it the depth, with the default settings and at every resolution. The user
-looked at it in the game on Vulkan and found it good; on Direct3D 11 it is tested, but nobody has looked yet.** This follows from the
+looked at it in the game and found it good.** This follows from the
 [blurred quarter](#2026-12-31-the-blurred-quarter-of-the-zoomed-picture), which has the steps of the effect. The tests
 are synthetic.
 
@@ -97,11 +119,13 @@ copy that is not renewed, or one of the three ways to draw that does not report 
 
 *In the game* (`6feeca6`, one Vulkan session of 175 seconds, RTX 5070, default settings, 4.5x): the log has "depth surface
 803DC000 is read as a 640x480 color texture (format 0x12) at 2880x2160" and 783 copies, all in one stretch of about 900
-frames. The user zoomed and also looked at bullet marks: "That all looked good visually (zoom, bullets)".
+frames. The user zoomed and also looked at bullet marks: "That all looked good visually (zoom, bullets)". In a later session
+on Direct3D 11 with default settings (`4d2edb9`) the log has the same read, and the user found everything good; that
+answer did not name the zoom or the marks.
 
 *Not covered:*
 
-- The game on Direct3D 11 with the default settings, and the view of the player who reported #9.
+- The view of the player who reported #9.
 - The "and Brutus" shot of Rescue Brutus, which
   [reads the depth in the same way](#other-findings-from-the-review).
 - The cost: one more full-screen pass for each zoomed frame, not measured.

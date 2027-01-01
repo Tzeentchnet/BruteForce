@@ -150,8 +150,8 @@ screen never shows the extra ones. Keep VSync on with it. Things to know:
 - It works with Direct3D 11 and Vulkan, not with the CPU renderer. It sets
   `RECOMP_GPU_FRAME_LIMIT`.
 
-It is new and has only been tested without the game. How much battery it saves has not been
-measured ([details](FINDINGS.md#2026-12-31-a-frame-rate-limit-at-the-screens-refresh-rate)).
+It is new. In one session on a desktop computer with a 144 Hz screen it took about 7 of 72 W off the graphics
+card. What it saves on a handheld has not been measured ([details](FINDINGS.md#2026-12-31-a-frame-rate-limit-at-the-screens-refresh-rate)).
 
 With Windows display scaling above 100% (for example 150% on a 1440p
 display), the game is DPI aware (framework patch 0060). Fullscreen uses the

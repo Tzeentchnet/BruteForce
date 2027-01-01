@@ -853,8 +853,9 @@ changes slightly. Every new option is off by default.
     adds time: PFB, semaphore and flip holds are as they were. In a window on a 144 Hz screen usually at least 96% of the refreshes showed one new frame, and
     frames longer than a refresh kept their speed
     ([FINDINGS](FINDINGS.md#2026-12-31-a-frame-rate-limit-at-the-screens-refresh-rate)).
-    *Open:* one run of the game, where the user judges the feel and the GPU's power and the CPU time are compared with the limit
-    on and off; then a handheld. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
+    *In the game 2026-12-31:* one Direct3D 11 session switched it off, on, off and on. It held 144 Hz and saved about 7 W on the graphics card, but
+    little on the processor, where the game keeps about two cores busy while the renderer waits.
+    *Open:* the user's judgement of the feel; what those two cores do, since a handheld would gain most there; then a handheld. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
     do not reach the full one.
     *Gate:* a test shows that flips follow the refresh rate, with
     steady spacing, and that a frame longer than a refresh is not slowed down further (done); the user tries it in the game.

@@ -14,7 +14,8 @@ in [UPSTREAM.md](./UPSTREAM.md).
 
 **With VSync on, both renderers went on drawing frames that the window never showed. The new option Frame rate limit
 (`RECOMP_GPU_FRAME_LIMIT=refresh`, off by default) ends that: in synthetic tests usually at least 96% of the refreshes of a 144 Hz screen show
-one new frame, and a frame that takes longer than a refresh is not held. It has not been used in the game yet.**
+one new frame, and a frame that takes longer than a refresh is not held. In one
+run of the game it held the frame rate at 144 Hz and took about 7 W off the graphics card.**
 
 *How it waits.* At the end of a flip, when the frame is on its way to the window, the renderer's thread sleeps until the next
 frame is due. It holds no lock then, and no work waits behind it in a graphics queue, unlike in the
@@ -55,7 +56,23 @@ at all where the compositor runs at another screen's rate.
 
 These are flips of synthetic frames, not world frames of the game.
 
-*Not known:* the effect in the game on power, heat and the feel of the controls; a handheld's own screen; variable refresh rate; a
+*In the game.* One session of 208 seconds on Direct3D 11 (commit `f70c910`, generation `20261230-230818-9602b677`, RTX 5070,
+4.5x, VSync on, 144 Hz) switched the limit in the menu while playing: off, on, off, on. A recorder sampled once a second. The play was
+not matched, and these are flips, not distinct world frames:
+
+| Limit | Seconds | Flips/s, average | Flips/s, median to highest | Graphics card | Processor | Processor time of the game |
+| --- | --- | --- | --- | --- | --- | --- |
+| Off | 34 | 268 | 310 to 446 | 71 W | 48 W | 2.1 cores |
+| On | 51 | 127 | 135 to 144 | 65 W | 47 W | 2.1 cores |
+| Off | 32 | 198 | 209 to 295 | 72 W | 49 W | 2.2 cores |
+| On | 28 | 143 | 144 to 145 | 65 W | 45 W | 1.8 cores |
+
+With the limit no second had more than 145 flips. Both with and without it there were seconds of about 87, where the game itself was slower. The power is that of the
+whole card and the whole processor package, with everything else that runs on the computer. The idle card takes 27 W and the processor about 24 W. The
+card's saving is clear in both directions. The processor's is small: the game keeps about two cores busy, although by these
+rates the renderer should be waiting for a quarter of the time or more. What they do in that time has not been looked at. The log has no errors, and the program ended normally.
+
+*Not known:* heat; a handheld's own power and screen; variable refresh rate; a
 screen that changes its rate while the game runs, which was only tested with a made-up clock; and a
 second screen with another rate, where the limit keeps the rate but not the phase.
 

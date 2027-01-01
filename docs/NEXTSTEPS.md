@@ -20,10 +20,12 @@ changes), 0065 (the staged walk reports its position before every command),
 0067 (the audio output opens again after the device is lost), 0068 (no depth is
 written while the depth test is off), 0069 (a clear of depth alone reaches the GPU renderers)
 0070 (frames can be recorded and replayed), 0071 (the CPU rasterizer's fill rule),
-0072 (the flush wait's limit ignores the time a computer sleeps) and 0073 (a comparison of the flush waits in one session),
-with presenter-capture fixture stubs added to 0052 and 0057. 0059-0073 change
+0072 (the flush wait's limit ignores the time a computer sleeps), 0073 (a comparison of the flush waits in one session) and
+0074 (a title selects the flush wait while it runs),
+with presenter-capture fixture stubs added to 0052 and 0057. 0059-0074 change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0073 was
+regeneration. The tree before 0074 was
+`c4bce2db2f3808eb600895081e6a49fb1d798b9d`, before 0073
 `16e14b5160fdf78980693f30ca1f74c263c10f69`, before 0072
 `fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6`, before 0071
 `b416c5ec4cb85e6cd7adc6bbec9d9803a139e5c2`, before 0070
@@ -862,12 +864,14 @@ changes slightly. Every new option is off by default.
     (`RECOMP_PFB_FLUSH_WAIT=1`, built in November, off by default) saves 6 to 9 W at the same speed while the GPU thread is the slower one, as in the profile
     ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)). The wait now also survives a computer that sleeps (patch 0072).
     *Measured in the game 2026-12-31:* one Direct3D 11 session that took turns between the two waits. Sleeping took 4 to 5 W off the processor and the game thread from
-    0.84 to 0.17 cores. Where the limit held, the flips were the same; where the renderer could not reach it, about 3% fewer.
-    *Open:* the user's decision whether the sleeping wait becomes the default, always or only while the frame rate limit is on, which
-    PERFPLAN Phase 4 asks for; the user's judgement of the limit's feel; then a handheld. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
+    0.84 to 0.17 cores. Where the limit held, the flips were the same; where the renderer could not reach it, about 3% fewer. The user noticed no issues
+    with the option.
+    *Decided 2026-12-31 (user):* the sleeping wait goes with the limit, and follows it in the menu. Without the limit the game polls as before. Built with
+    framework patch 0074, synthetic tests only.
+    *Open:* one run of the game that switches the limit in the menu, to see in the log that the wait follows; then a handheld. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
     do not reach the full one.
     *Gate:* a test shows that flips follow the refresh rate, with
-    steady spacing, and that a frame longer than a refresh is not slowed down further (done); the user tries it in the game.
+    steady spacing, and that a frame longer than a refresh is not slowed down further by the limit (done); the user tries it in the game (done, no issues).
 
 **Order.** U1 to U5 run beside F-V (decision 4). U4 shares its markers with
 E5, so build them once, here, for both. U6 needs no presentation work and can

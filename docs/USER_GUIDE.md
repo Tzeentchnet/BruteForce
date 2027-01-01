@@ -1755,8 +1755,10 @@ python tools\build.py run --config Release --experimental-tutorial
 Remove-Item Env:\RECOMP_PFB_FLUSH_WAIT
 ```
 
-Unset or `0` retains the generated polling routine; any other value stops with
-a diagnostic. This option does not clear the PFB bit itself and does not bypass
+`0` retains the generated polling routine; any other value than `0` and `1` stops with
+a diagnostic. Unset, the option [Frame rate limit](SETTINGS.md#game) decides with Direct3D 11 and Vulkan: with the limit
+the game waits like this, without it the framework polls in the same way as the generated routine. A wait that the option chose
+is logged after 30 seconds and goes on. This option does not clear the PFB bit itself and does not bypass
 flip holds. Its event is signalled only after the framework's real
 acknowledgement clears the bit, while a short timer provides IRQ safe points
 and mandatory rechecks. It is default-off. The bounded revision reached

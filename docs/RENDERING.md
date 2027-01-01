@@ -1772,7 +1772,7 @@ that the launchers set; the part that owns them then reads them again:
 | Resolution, to or from 480p | - | After a restart: 480p uses the unscaled frame path and shared presentation that are set up at the start |
 | Upscaling and FSR 1 sharpness | The scaled resolve or the Vulkan presenter, and the framework's presenter | Next frame |
 | VSync | The presenter that owns the swap chain | Next presented frame |
-| Frame rate limit | `frame_limit.c`, which both renderers call at the end of a flip | Next flip |
+| Frame rate limit | `frame_limit.c`, which both renderers call at the end of a flip. It also selects how the game's main thread waits for a PFB flush: asleep with the limit, polling without it (`xbox_Nv2aPfbFlushWaitSelect`) | Next flip, and next flush |
 | Window mode and size | The window | At once |
 | Renderer, texture filtering, sound, language and everything under Advanced | - | After a restart |
 

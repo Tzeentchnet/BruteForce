@@ -187,6 +187,10 @@ static double seconds(void)
     return (double)now.QuadPart / frequency.QuadPart;
 }
 
+/* Stands in for the framework: whether the game's main thread sleeps. */
+static int s_sleeps = -1;
+void xbox_Nv2aPfbFlushWaitSelect(int wait) { s_sleeps = wait; }
+
 /* Draws nothing for `work` seconds a frame. Returns the average frame. */
 static double flips(double length, double work, double *longest)
 {
@@ -224,12 +228,14 @@ static int check_real(double length)
         double composed = (double)timing.rateRefresh.uiNumerator / timing.rateRefresh.uiDenominator;
         CHECK(fabs(composed - rate) > 2.0 || fabs(composed - rate) < 0.02);
     }
-    CHECK(!gpu_frame_limit_request("60") && !gpu_frame_limit_request("1"));
+    CHECK(!gpu_frame_limit_request("60") && !gpu_frame_limit_request("1") && s_sleeps == -1);
     /* Off until it is asked for. */
     flips(0.05, 0.0, &longest);
     frame = flips(0.1, 0.0, &longest);
     CHECK(frame < 0.1 / rate);
-    CHECK(gpu_frame_limit_request("refresh"));
+    /* The main thread sleeps with the limit only. */
+    CHECK(gpu_frame_limit_request("") && s_sleeps == 0);
+    CHECK(gpu_frame_limit_request("refresh") && s_sleeps == 1);
     printf("screen %.3f Hz\n", rate);
     for (i = 0; i < (int)(sizeof loads / sizeof loads[0]); ++i) {
         flips(0.1, loads[i] / rate, &longest);
@@ -237,7 +243,7 @@ static int check_real(double length)
         printf("work %.1f refreshes: a frame took %.4f refreshes, at most %.4f\n", loads[i],
                frame * rate, longest * rate);
     }
-    CHECK(gpu_frame_limit_request("0"));
+    CHECK(gpu_frame_limit_request("0") && s_sleeps == 0);
     frame = flips(0.1, 0.0, &longest);
     CHECK(frame < 0.1 / rate);
     return 1;

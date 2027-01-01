@@ -22,7 +22,8 @@ def run_fixture(mode):
 
 
 @pytest.mark.parametrize(
-    "mode", ["disabled", "normal", "spurious", "timeout", "reuse", "suspended", "compare"]
+    "mode", ["disabled", "normal", "spurious", "timeout", "reuse", "suspended", "compare",
+             "select", "select-late", "select-off", "select-forced"]
 )
 def test_flush_wait(mode):
     result = run_fixture(mode)
@@ -33,6 +34,13 @@ def test_a_stuck_handshake_still_stops():
     result = run_fixture("deadline")
     assert result.returncode == 42, result.stderr
     assert "acknowledgement timed out" in result.stderr
+
+
+def test_a_wait_the_player_chose_goes_on():
+    result = run_fixture("select-stalled")
+    assert result.returncode == 0, result.stderr
+    assert "acknowledgement timed out" in result.stderr
+    assert "still waiting" in result.stderr
 
 
 @pytest.mark.parametrize(

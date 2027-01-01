@@ -1,0 +1,381 @@
+diff --git a/docs/runtime/environment-variables.md b/docs/runtime/environment-variables.md
+index d2d377a..f73fe43 100644
+--- a/docs/runtime/environment-variables.md
++++ b/docs/runtime/environment-variables.md
+@@ -90,7 +90,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
+ | `RECOMP_PB_EXEC` | off | Executes the title's pushbuffer. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
+ | `RECOMP_PB_SCAN` | off | Read-only survey of the pushbuffer; ranks what is not implemented. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
+ | `RECOMP_PB_WALK=dma` | off | Walks the pushbuffer as the DMA engine does, which delivers D3D's software-method interrupt. | `nv2a_pb_scan.c` |
+-| `RECOMP_PFB_FLUSH_WAIT=1` | off | Waits for the real PFB acknowledgement with an event and 200 µs IRQ backstop; aborts after 30 seconds of waiting, not counting time in which the computer sleeps, without clearing the busy bit. A title must call the wait API at its actual flush site. | `nv2a_pfb_flush.c` |
++| `RECOMP_PFB_FLUSH_WAIT=1` | off | Waits for the real PFB acknowledgement with an event and 200 µs IRQ backstop; aborts after 30 seconds of waiting, not counting time in which the computer sleeps, without clearing the busy bit. A title must call the wait API at its actual flush site. Unset, a title can choose between polling and the wait while it runs (`xbox_Nv2aPfbFlushWaitSelect`), for example from a power-saving option; a long wait is then logged and goes on. `0` and `1` win over the title. | `nv2a_pfb_flush.c` |
+ | `RECOMP_PFB_FLUSH_COMPARE=<seconds>` | off | With `RECOMP_PFB_FLUSH_WAIT=1`, takes turns of that length (up to 600) between polling the register and the event wait, and logs when each turn starts, to measure both in one session. | `nv2a_pfb_flush.c` |
+ | `RECOMP_NV2A_IDLE_WAIT=1` | off | Waits independently when the NV2A worker is idle, with a retained wake event and 200 µs timer backstop. | `nv2a_idle_wait.c` |
+ | `RECOMP_NV2A_SEGMENTS=1` | off | Windows-only guarded, bounded queue of producer-published PUTs. Requires `RECOMP_PB_EXEC`, `RECOMP_PB_WALK=staged`, `RECOMP_PGRAPH_IRQ=1`, and a title integration that intercepts real PUT stores. Unsupported writes, resets and queue timeouts abort rather than skipping work. | `nv2a_segments.c`, `nv2a_user_page.c` |
+diff --git a/docs/technical/pushbuffer-executor.md b/docs/technical/pushbuffer-executor.md
+index 7ba7dcd..c8c5bc4 100644
+--- a/docs/technical/pushbuffer-executor.md
++++ b/docs/technical/pushbuffer-executor.md
+@@ -59,7 +59,8 @@ the thread that would otherwise answer.
+   whole rendered frame, so a level load — thousands of kickoffs — looked
+   frozen. The walker now clears them every 256 words
+   (`xbox_Nv2aAckBusyBits`). A title-specific hook can replace that spin with
+-  `xbox_Nv2aPfbFlushWait` behind `RECOMP_PFB_FLUSH_WAIT=1`. The same
++  `xbox_Nv2aPfbFlushWait` behind `RECOMP_PFB_FLUSH_WAIT=1`, or behind an option
++  of its own with `xbox_Nv2aPfbFlushWaitSelect`. The same
+   acknowledgement path signals the waiter only after it clears the real bit;
+   a 200 microsecond timer merely rechecks the bit and runs an IRQ safe point.
+   Flip holds continue to defer both the clear and its signal.
+diff --git a/src/kernel/nv2a_pfb_flush.c b/src/kernel/nv2a_pfb_flush.c
+index 1bd6806..7bdd910 100644
+--- a/src/kernel/nv2a_pfb_flush.c
++++ b/src/kernel/nv2a_pfb_flush.c
+@@ -32,6 +32,8 @@ enum PfbWake {
+ };
+ 
+ static volatile LONG s_enabled = -1;
++static volatile LONG s_selected = -1;   /* the title's choice; -1 for none */
++static int s_title_selects;             /* it decides, not the variable */
+ static volatile LONGLONG s_waits;
+ static volatile LONGLONG s_acks;
+ static volatile LONGLONG s_event_wakes;
+@@ -67,7 +69,11 @@ static int parse_enabled(void)
+ {
+     const char *value = getenv("RECOMP_PFB_FLUSH_WAIT");
+ 
+-    if (!value || strcmp(value, "0") == 0)
++    if (!value) {
++        s_title_selects = InterlockedCompareExchange(&s_selected, 0, 0) >= 0;
++        return s_title_selects;
++    }
++    if (strcmp(value, "0") == 0)
+         return 0;
+     if (strcmp(value, "1") == 0)
+         return 1;
+@@ -114,7 +120,7 @@ static void parse_compare(int enabled)
+         fflush(stderr);
+         abort();
+     }
+-    if (!enabled) {
++    if (!enabled || s_title_selects) {
+         fprintf(stderr, "[PFB-WAIT] RECOMP_PFB_FLUSH_COMPARE needs RECOMP_PFB_FLUSH_WAIT=1\n");
+         fflush(stderr);
+         abort();
+@@ -139,6 +145,22 @@ static int polling_turn(void)
+     return !(turn & 1);
+ }
+ 
++/* Whether the next flush polls although the wait is available. */
++static int polls_now(void)
++{
++    if (s_title_selects)
++        return InterlockedCompareExchange(&s_selected, 0, 0) != 1;
++    return s_compare_ms && polling_turn();
++}
++
++static void report_enabled(void)
++{
++    fprintf(stderr, s_title_selects
++            ? "[PFB-WAIT] the title selects how it waits for a flush\n"
++            : "[PFB-WAIT] event-driven flush wait enabled (200 us IRQ backstop)\n");
++    fflush(stderr);
++}
++
+ static int reserve_wait_diag_report(void)
+ {
+     LONG count = InterlockedCompareExchange(&s_wait_diag_reports, 0, 0);
+@@ -156,11 +178,35 @@ static int reserve_wait_diag_report(void)
+ #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+ #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+ #endif
++#ifndef NV2A_PFB_TIMER_FLAGS    /* a fixture asks for a timer that does not exist */
++#define NV2A_PFB_TIMER_FLAGS CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
++#endif
+ 
+ static INIT_ONCE s_once = INIT_ONCE_STATIC_INIT;
+ static HANDLE s_ack_event;
+ static XBOX_THREAD_LOCAL HANDLE s_backstop_timer;
+ 
++static HANDLE create_backstop_timer(void)
++{
++    return CreateWaitableTimerExW(NULL, NULL, NV2A_PFB_TIMER_FLAGS, TIMER_ALL_ACCESS);
++}
++
++/* Windows before 10 1803 has no such timer. A title that offers the wait to
++ * its players must not stop there. */
++static int have_backstop_timer(void)
++{
++    HANDLE timer = create_backstop_timer();
++
++    if (!timer) {
++        fprintf(stderr, "[PFB-WAIT] polling for flushes: no high-resolution timer (error %lu)\n",
++                (unsigned long)GetLastError());
++        fflush(stderr);
++        return 0;
++    }
++    CloseHandle(timer);
++    return 1;
++}
++
+ static BOOL CALLBACK pfb_flush_init(PINIT_ONCE once, PVOID parameter,
+                                     PVOID *context)
+ {
+@@ -170,6 +216,8 @@ static BOOL CALLBACK pfb_flush_init(PINIT_ONCE once, PVOID parameter,
+     (void)parameter;
+     (void)context;
+ 
++    if (s_title_selects && !have_backstop_timer())
++        enabled = 0;
+     if (enabled) {
+         s_ack_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+         if (!s_ack_event) {
+@@ -178,9 +226,7 @@ static BOOL CALLBACK pfb_flush_init(PINIT_ONCE once, PVOID parameter,
+             fflush(stderr);
+             abort();
+         }
+-        fprintf(stderr, "[PFB-WAIT] event-driven flush wait enabled "
+-                        "(200 us IRQ backstop)\n");
+-        fflush(stderr);
++        report_enabled();
+     }
+     parse_compare(enabled);
+     InterlockedExchange(&s_wait_diag, diagnostic);
+@@ -205,10 +251,7 @@ static enum PfbWake pfb_flush_wait_once(void)
+     DWORD result;
+ 
+     if (!s_backstop_timer) {
+-        s_backstop_timer =
+-            CreateWaitableTimerExW(NULL, NULL,
+-                                   CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+-                                   TIMER_ALL_ACCESS);
++        s_backstop_timer = create_backstop_timer();
+         if (!s_backstop_timer) {
+             fprintf(stderr, "[PFB-WAIT] cannot create high-resolution timer: %lu\n",
+                     (unsigned long)GetLastError());
+@@ -278,9 +321,7 @@ static void pfb_flush_init(void)
+             abort();
+         }
+ #endif
+-        fprintf(stderr, "[PFB-WAIT] event-driven flush wait enabled "
+-                        "(200 us IRQ backstop)\n");
+-        fflush(stderr);
++        report_enabled();
+     }
+     parse_compare(enabled);
+     InterlockedExchange(&s_wait_diag, diagnostic);
+@@ -395,6 +436,11 @@ int nv2a_pfb_flush_wait_enabled(void)
+     return InterlockedCompareExchange(&s_enabled, 0, 0) == 1;
+ }
+ 
++void nv2a_pfb_flush_wait_select(int wait)
++{
++    InterlockedExchange(&s_selected, wait != 0);
++}
++
+ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
+                          Nv2aPfbFlushSafePoint safe_point)
+ {
+@@ -409,7 +455,7 @@ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
+         abort();
+     }
+ 
+-    if (s_compare_ms && polling_turn()) {
++    if (polls_now()) {
+         while (*reg & NV2A_PFB_FLUSH_BUSY_MASK)
+             ;
+         return;
+@@ -441,12 +487,17 @@ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
+             waited += step < PFB_FLUSH_STEP_MS ? step : PFB_FLUSH_STEP_MS;
+             if (waited >= NV2A_PFB_WAIT_LIMIT_MS) {
+                 fprintf(stderr, "[PFB-WAIT] acknowledgement timed out after %lu ms:"
+-                                " register=%08X last_flip_hold=%ld; busy bit remains set\n",
++                                " register=%08X last_flip_hold=%ld; busy bit remains set%s\n",
+                         (unsigned long)waited,
+                         (unsigned)InterlockedCompareExchange((volatile LONG *)reg, 0, 0),
+-                        (long)InterlockedCompareExchange(&s_last_flip_held, 0, 0));
++                        (long)InterlockedCompareExchange(&s_last_flip_held, 0, 0),
++                        s_title_selects ? "; still waiting" : "");
+                 fflush(stderr);
+-                abort();
++                if (!s_title_selects)
++                    abort();
++                /* A player's choice is no worse than the title's own loop,
++                 * which has no limit and goes on when the GPU thread does. */
++                waited = reported = 0;
+             }
+             if (diagnostic && waited - reported >= NV2A_PFB_DIAG_INTERVAL_MS) {
+                 reported = waited;
+@@ -488,7 +539,9 @@ int nv2a_pfb_flush_ack(volatile uint32_t *reg, int flip_held)
+                               (LONG)~NV2A_PFB_FLUSH_BUSY_MASK);
+     if (!((uint32_t)previous & NV2A_PFB_FLUSH_BUSY_MASK))
+         return 0;
+-    if (InterlockedCompareExchange(&s_enabled, 0, 0) == 1) {
++    /* A title that selects the wait after this clear finds the bit clear. */
++    if (InterlockedCompareExchange(&s_enabled, 0, 0) == 1 &&
++        !(s_title_selects && InterlockedCompareExchange(&s_selected, 0, 0) != 1)) {
+         counter_increment(&s_acks);
+         signal_ack();
+     }
+diff --git a/src/kernel/nv2a_pfb_flush.h b/src/kernel/nv2a_pfb_flush.h
+index 8138af0..22d6801 100644
+--- a/src/kernel/nv2a_pfb_flush.h
++++ b/src/kernel/nv2a_pfb_flush.h
+@@ -8,6 +8,7 @@
+ typedef void (*Nv2aPfbFlushSafePoint)(void);
+ 
+ int nv2a_pfb_flush_wait_enabled(void);
++void nv2a_pfb_flush_wait_select(int wait);
+ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
+                          Nv2aPfbFlushSafePoint safe_point);
+ int nv2a_pfb_flush_ack(volatile uint32_t *reg, int flip_held);
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 46ca518..440cec9 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -1593,6 +1593,11 @@ int xbox_Nv2aPfbFlushWaitEnabled(void)
+     return nv2a_pfb_flush_wait_enabled();
+ }
+ 
++void xbox_Nv2aPfbFlushWaitSelect(int wait)
++{
++    nv2a_pfb_flush_wait_select(wait);
++}
++
+ int xbox_Nv2aIdleWaitEnabled(void)
+ {
+     return nv2a_idle_wait_enabled();
+diff --git a/src/kernel/xbox_memory_layout.h b/src/kernel/xbox_memory_layout.h
+index eee769b..46743d0 100644
+--- a/src/kernel/xbox_memory_layout.h
++++ b/src/kernel/xbox_memory_layout.h
+@@ -197,6 +197,12 @@ int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms);
+  * title-specific hook can retain its original polling loop. */
+ int xbox_Nv2aPfbFlushWait(void);
+ int xbox_Nv2aPfbFlushWaitEnabled(void);
++/* Lets a title choose the wait while it runs, such as from an option of its
++ * own: 1 sleeps, 0 polls the register as the title's own loop does. From any
++ * thread. The wait is then available, so call this before the title's first
++ * flush, whichever it chooses; later calls alone change nothing. An explicit
++ * RECOMP_PFB_FLUSH_WAIT wins. */
++void xbox_Nv2aPfbFlushWaitSelect(int wait);
+ int xbox_Nv2aIdleWaitEnabled(void);
+ void xbox_Nv2aIdleWake(void);
+ int xbox_Nv2aSegmentsEnabled(void);
+diff --git a/tests/nv2a_pfb_flush/CMakeLists.txt b/tests/nv2a_pfb_flush/CMakeLists.txt
+index 37a0f5a..dea7923 100644
+--- a/tests/nv2a_pfb_flush/CMakeLists.txt
++++ b/tests/nv2a_pfb_flush/CMakeLists.txt
+@@ -30,8 +30,21 @@ if(WIN32)
+         NV2A_PFB_WAIT_LIMIT_MS=1000)
+     target_link_libraries(nv2a_pfb_flush_suspend_test PRIVATE platform)
+     add_test(NAME nv2a_pfb_flush_suspended COMMAND nv2a_pfb_flush_suspend_test suspended)
++    # Windows refuses this flag, as versions before 10 1803 refuse the timer's.
++    add_executable(nv2a_pfb_flush_no_timer_test
++        test_main.c
++        ../../src/kernel/nv2a_pfb_flush.c)
++    target_include_directories(nv2a_pfb_flush_no_timer_test PRIVATE ../../src ../../src/kernel)
++    target_compile_definitions(nv2a_pfb_flush_no_timer_test PRIVATE
++        NV2A_PFB_TIMER_FLAGS=0x40000000)
++    target_link_libraries(nv2a_pfb_flush_no_timer_test PRIVATE platform)
++    add_test(NAME nv2a_pfb_flush_select_no_timer
++             COMMAND nv2a_pfb_flush_no_timer_test select-no-timer)
+ endif()
+-foreach(mode IN ITEMS disabled normal spurious timeout reuse compare)
++add_test(NAME nv2a_pfb_flush_select_stalled
++         COMMAND nv2a_pfb_flush_diag_test select-stalled)
++foreach(mode IN ITEMS disabled normal spurious timeout reuse compare
++                      select select-late select-off select-forced)
+     add_test(NAME nv2a_pfb_flush_${mode}
+              COMMAND nv2a_pfb_flush_test ${mode})
+ endforeach()
+diff --git a/tests/nv2a_pfb_flush/test_main.c b/tests/nv2a_pfb_flush/test_main.c
+index 33403b6..06a44f0 100644
+--- a/tests/nv2a_pfb_flush/test_main.c
++++ b/tests/nv2a_pfb_flush/test_main.c
+@@ -170,6 +170,56 @@ static void test_compare(void)
+     check(!wrong, "each turn uses its own way, and both wait for the bit");
+ }
+ 
++/* One flush. Only the wait runs safe points, so they tell which way it took. */
++static void check_flush(int waits, const char *what)
++{
++    HANDLE thread = start_wait(0);
++
++    Sleep(5);
++    check(!s_completed && (s_safe_points != 0) == waits, what);
++    nv2a_pfb_flush_ack(&s_reg, 0);
++    join_wait(thread);
++}
++
++/* The title chooses while it runs. */
++static void test_select(void)
++{
++    HANDLE thread;
++
++    nv2a_pfb_flush_wait_select(0);
++    check(nv2a_pfb_flush_wait_enabled(), "a title that selects has the wait available");
++    check_flush(0, "not selected: polls until the bit is clear");
++    nv2a_pfb_flush_wait_select(1);
++    check_flush(1, "selected: waits for the event");
++    nv2a_pfb_flush_wait_select(0);
++    check_flush(0, "no longer selected: polls again");
++
++    nv2a_pfb_flush_wait_select(1);
++    thread = start_wait(0);
++    Sleep(5);
++    nv2a_pfb_flush_wait_select(0);
++    Sleep(5);
++    check(!s_completed && (s_reg & NV2A_PFB_FLUSH_BUSY_MASK),
++          "a change during a wait does not end it");
++    nv2a_pfb_flush_ack(&s_reg, 0);
++    join_wait(thread);
++}
++
++/* Longer than the limit after which the variable's wait stops the program. */
++static void test_select_stalled(void)
++{
++    HANDLE thread;
++
++    nv2a_pfb_flush_wait_select(1);
++    check(nv2a_pfb_flush_wait_enabled(), "a title that selects has the wait available");
++    thread = start_wait(0);
++    Sleep(NV2A_PFB_WAIT_LIMIT_MS + NV2A_PFB_WAIT_LIMIT_MS / 2u);
++    check(!s_completed && (s_reg & NV2A_PFB_FLUSH_BUSY_MASK),
++          "a long wait goes on and leaves the bit set");
++    nv2a_pfb_flush_ack(&s_reg, 0);
++    join_wait(thread);
++}
++
+ #if defined(_WIN32)
+ /* A computer that sleeps, or a process that is suspended, stops both sides of
+  * the handshake while the clock moves on. That time is not a stuck GPU. */
+@@ -219,7 +269,29 @@ int main(int argc, char **argv)
+             return 0;
+         }
+     }
+-    if (strcmp(mode, "disabled") == 0) {
++    if (strcmp(mode, "select") == 0) {
++        test_select();
++    } else if (strcmp(mode, "select-stalled") == 0) {
++        test_select_stalled();
++    } else if (strcmp(mode, "select-late") == 0) {
++        check(!nv2a_pfb_flush_wait_enabled(), "the wait is off when nobody asks for it");
++        nv2a_pfb_flush_wait_select(1);
++        check(!nv2a_pfb_flush_wait_enabled(), "selecting it after the first flush is too late");
++    } else if (strcmp(mode, "select-off") == 0) {
++        set_option("0");
++        nv2a_pfb_flush_wait_select(1);
++        check(!nv2a_pfb_flush_wait_enabled(), "RECOMP_PFB_FLUSH_WAIT=0 wins over the title");
++    } else if (strcmp(mode, "select-forced") == 0) {
++        set_option("1");
++        nv2a_pfb_flush_wait_select(0);
++        check(nv2a_pfb_flush_wait_enabled(), "the option enables the wait");
++        check_flush(1, "RECOMP_PFB_FLUSH_WAIT=1 wins over the title");
++#if defined(NV2A_PFB_TIMER_FLAGS)
++    } else if (strcmp(mode, "select-no-timer") == 0) {
++        nv2a_pfb_flush_wait_select(1);
++        check(!nv2a_pfb_flush_wait_enabled(), "without the timer the title keeps its own loop");
++#endif
++    } else if (strcmp(mode, "disabled") == 0) {
+         set_option("0");
+         check(!nv2a_pfb_flush_wait_enabled(),
+               "the event-driven wait is off by default");

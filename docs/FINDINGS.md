@@ -15,7 +15,8 @@ in [UPSTREAM.md](./UPSTREAM.md).
 **About two thirds of the game thread's time is a loop that asks the GPU thread, as fast as the processor can, whether it is done. In a model of the two
 threads, at the load of that profile, the loop draws 8 to 10 W on its core. Sleeping until the answer comes draws 1 to 2 W, at the same speed. In one session of the game
 it took about 4 W off the whole processor and brought the game thread from 0.84 to 0.17 cores. Where the frame rate limit held, no frames were lost; where the GPU
-thread could not reach it, about 3% of the flips were. The sleeping wait exists since November as `RECOMP_PFB_FLUSH_WAIT=1` and is still off by default.**
+thread could not reach it, about 3% of the flips were. The sleeping wait exists since November as `RECOMP_PFB_FLUSH_WAIT=1`. Since then the option Frame rate limit
+turns it on.**
 
 *Where the two cores go.* The profile of a scripted Direct3D 11 run (2026-12-30, generation `20261230-230818-9602b677`, no limit, about 156
 flips/s) has all threads together at 2.2 cores:
@@ -83,10 +84,22 @@ seconds after each switch are left out, because the power reading lags by about 
 - *Speed:* in the steady part the GPU thread is the slower one (0.9 cores), and both event turns have about 3% fewer flips than both poll turns. The model did not show this. It is
   about 0.3 ms a frame, or 10 us for each of the 30 waits, so the time the game thread takes to wake up would explain it; that is not proven.
 - *Evenness:* the slowest 1% of frames are the same in the steady part. Where the limit holds they differ by 0.6 ms, over parts that did not show the same scene.
-- The program ended normally, with no spurious wake-ups and no new errors in the log.
+- The program ended normally, with no spurious wake-ups and no new errors in the log. The user noticed no issues with the option.
 
 This is one session on a desktop computer, with two turns each way in the steady part, not the matched runs that PERFPLAN asks for before a claim about speed. A handheld shares its power between processor and graphics, so the
 saving may matter more there; that has not been measured.
+
+*Tied to the frame rate limit (the user's decision, 2026-12-31).* With the limit the game's main thread sleeps, without it it polls. The menu changes both while the
+game runs. The title's hook decides only once, at its first flush, whether it uses the generated loop, and a change to
+[recomp_manual.c](../src/recomp_manual.c) would make everybody generate the game code again. So the framework now lets a title select the way
+of waiting for every flush (`xbox_Nv2aPfbFlushWaitSelect`, patch 0074), and `frame_limit.c` calls it. Three things differ from the test switch:
+
+- Without the limit, the framework polls in place of the generated loop, on Direct3D 11 and Vulkan. Both are the same read of the register without a pause, and the
+  poll turns above used it. The CPU renderer keeps the generated loop.
+- A wait of 30 seconds is logged and goes on, where the test switch ends the program. The generated loop has no limit either.
+- On a Windows without precise timers (before 10 1803) the game goes on polling. The test switch would end it there.
+
+`RECOMP_PFB_FLUSH_WAIT=0` and `1` win over the option. Tested with fixtures, and every one of nine deliberate faults was noticed; not yet run in the game.
 
 ## 2026-12-31 A frame rate limit at the screen's refresh rate
 

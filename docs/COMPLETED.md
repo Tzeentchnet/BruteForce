@@ -187,7 +187,8 @@ clear of depth alone reaches the GPU renderers) `c8656d4eabdb9ee90b17940280048cb
 recorded and replayed) `b416c5ec4cb85e6cd7adc6bbec9d9803a139e5c2`, and with 0071 (the CPU rasterizer's fill
 rule) `fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6`, and with 0072 (the flush wait's limit
 ignores the time a computer sleeps) `16e14b5160fdf78980693f30ca1f74c263c10f69`, and with 0073 (a comparison of the flush waits in one session)
-`c4bce2db2f3808eb600895081e6a49fb1d798b9d`.
+`c4bce2db2f3808eb600895081e6a49fb1d798b9d`, and with 0074 (a title selects the flush wait while it runs)
+`a577987c4cd7eaf9403b10b5b1bb4fb6ab2197ca`.
 
 The preceding v0.18.0 pin (`37b61d589168adee3680fabd51805ee81427bf07`, 47
 patches, tree `a4ff697fa73b7b17347f6dc277a8d58bec6afc96`) passed its clean

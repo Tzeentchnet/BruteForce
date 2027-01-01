@@ -143,8 +143,10 @@ screen never shows the extra ones. Keep VSync on with it. Things to know:
 
 - It follows the screen that the window is on, such as 60, 120 or 144 Hz. If you choose a lower
   refresh rate in Windows or in your handheld's own menu, the game should follow within a second.
-- It does nothing while the game runs slower than the screen, and it never slows such frames
-  down further.
+- While the game runs slower than the screen, the limit itself does nothing.
+- The game also sleeps while it waits for the renderer, and no longer keeps a processor core busy with
+  asking whether it is done. In one session on a desktop computer that took 4 to 5 W off the processor. Where the
+  game could not reach the screen's rate, it drew about 3% fewer frames.
 - The controls can react a little later, by less than one refresh, because the newest
   frame is no longer drawn at the last moment.
 - It works with Direct3D 11 and Vulkan, not with the CPU renderer. It sets

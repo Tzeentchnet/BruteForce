@@ -141,7 +141,7 @@
     },
     {
       "id": "frame_limit", "label": "Frame rate limit", "group": "Game",
-      "help": "Draws no more frames than your screen can show. The computer works less for the same picture, which helps a handheld's battery. No effect while the game runs slower than the screen.",
+      "help": "Draws no more frames than your screen can show. The computer works less for the same picture, which helps a handheld's battery. If the game can't reach that rate, it may run slightly slower.",
       "choices": [
         { "label": "Off", "set": { "settings/frame_limit": "\"0\"" } },
         { "label": "Screen's refresh rate", "set": { "settings/frame_limit": "\"refresh\"" } }

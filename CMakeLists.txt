@@ -352,7 +352,9 @@ add_executable(bruteforce_frame_limit_test EXCLUDE_FROM_ALL
 target_compile_definitions(bruteforce_frame_limit_test PRIVATE
     WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 target_include_directories(bruteforce_frame_limit_test PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${XBOXRECOMP_DIR}/src"
+    "${XBOXRECOMP_DIR}/src/kernel")
 target_link_libraries(bruteforce_frame_limit_test PRIVATE user32 dwmapi)
 
 add_executable(bruteforce_surface_layout_test EXCLUDE_FROM_ALL

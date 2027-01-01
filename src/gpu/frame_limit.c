@@ -1,4 +1,5 @@
 #include "frame_limit.h"
+#include "xbox_memory_layout.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -49,6 +50,12 @@ static struct {
     int running;
 } s_limit;
 
+static void set_limited(LONG limited)
+{
+    InterlockedExchange(&s_limited, limited);
+    xbox_Nv2aPfbFlushWaitSelect(limited);
+}
+
 static int parse(const char *text, LONG *limited)
 {
     if (!text || !*text || strcmp(text, "0") == 0)
@@ -66,7 +73,7 @@ int gpu_frame_limit_request(const char *text)
 
     if (!parse(text, &limited))
         return 0;
-    InterlockedExchange(&s_limited, limited);
+    set_limited(limited);
     return 1;
 }
 
@@ -189,7 +196,7 @@ void gpu_frame_limit_flip(void)
         return;
     }
     if (!s_limit.running && !start()) {
-        InterlockedExchange(&s_limited, 0);
+        set_limited(0);
         return;
     }
     now = ticks();

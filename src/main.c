@@ -12,6 +12,7 @@
 #include "bruteforce_config.h"
 #include "crash_diagnostics.h"
 #include "gpu/d3d11_backend.h"
+#include "gpu/frame_limit.h"
 #include "gpu/null_backend.h"
 #include "gpu/renderer_startup.h"
 #include "gpu/vulkan_backend.h"
@@ -181,6 +182,10 @@ static int configure_renderer(void)
 
     if (gpu == NULL || *gpu == '\0' || strcmp(gpu, "cpu") == 0)
         return 1;
+    /* The renderers read it too, and refuse a wrong value, but only after the
+     * game's first wait for them. */
+    if (strcmp(gpu, "d3d11") == 0 || strcmp(gpu, "vulkan") == 0)
+        gpu_frame_limit_request(getenv("RECOMP_GPU_FRAME_LIMIT"));
     if (strcmp(gpu, "d3d11") == 0)
         return bruteforce_d3d11_install();
     if (strcmp(gpu, "vulkan") == 0) {

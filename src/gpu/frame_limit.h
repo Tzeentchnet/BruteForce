@@ -10,6 +10,11 @@
  * to the window. It holds no lock there, and neither graphics queue is waiting
  * for it. The wait only adds time, as a slower frame would: the guest's flip,
  * semaphore and flush handshakes are not touched.
+ *
+ * With the limit, the game's main thread also sleeps while it waits for the
+ * renderer to take its work. Without it, it asks again and again as on the
+ * console, about 30 times a frame: a little faster where the renderer is the
+ * slower one, but that keeps a whole core busy.
  */
 #ifndef BRUTEFORCE_GPU_FRAME_LIMIT_H
 #define BRUTEFORCE_GPU_FRAME_LIMIT_H
@@ -33,7 +38,8 @@ double gpu_frame_pace(GpuFramePace *pace, double now, double period, double refr
  * if it is invalid. */
 int gpu_frame_limit_parse(void);
 /* Changes the limit in play, from any thread, from the next flip on. Returns 0
- * for an invalid value. */
+ * for an invalid value. The first call must come before the game runs, or the
+ * main thread never sleeps (xbox_Nv2aPfbFlushWaitSelect). */
 int gpu_frame_limit_request(const char *text);
 /* Ends a flip, on the renderer's thread: waits if there is a limit. */
 void gpu_frame_limit_flip(void);

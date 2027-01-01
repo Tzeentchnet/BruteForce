@@ -1122,7 +1122,7 @@ checks checked CPU decoding, input/output overlap and bounded verification
 skips; `nv2a_pfb_flush` checks diagnostic
 bounds, the real handshake, and on Windows that a waiter suspended for longer than the limit
 goes on waiting (patch 0072), and that `RECOMP_PFB_FLUSH_COMPARE` takes turns between the polling and the
-event wait (patch 0073); `display_awake` substitutes window and power
+event wait (patch 0073), and that a title can select either of them while it runs (patch 0074); `display_awake` substitutes window and power
 APIs. These do not prove retail behavior, unsynchronized write coherence,
 real display policy or actual device loss.
 

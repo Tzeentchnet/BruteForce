@@ -749,8 +749,9 @@ switches default-off with G2–G5 unclaimed.
 core and the event wait 1 to 2 W, at the same speed, while the GPU thread is the slower one
 ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)). One session of the game with
 `RECOMP_PFB_FLUSH_COMPARE`, without the 24 runs, confirmed the direction: 4 to 5 W less for the processor package, the same flips where the frame rate limit held, and about 3% fewer where
-the GPU thread could not reach it. So step 1 costs a little speed there, and claims no gate. Turning the switch on by default, always or only with the frame rate limit, remains a project
-decision for the user. Step 2 gains nothing while the GPU thread has enough to do.
+the GPU thread could not reach it. So step 1 costs a little speed there, and claims no gate. *Decided by the user, 2026-12-31:* the game uses the event wait while the option Frame rate limit is on, to
+save power, and polls without it (patch 0074). The three switches themselves stay default-off, and this is not a claim about speed.
+For a comparison with the generated loop, set `RECOMP_PFB_FLUSH_WAIT=0`; unset, Direct3D 11 and Vulkan poll in the framework. Step 2 gains nothing while the GPU thread has enough to do.
 
 1. **Event-driven flush acknowledgement.** Identify the KickOff routine
    containing or calling the PFB flush poll at `0x00372180`. Replace its

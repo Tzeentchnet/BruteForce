@@ -45,7 +45,7 @@ A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
 and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patches
-0062 to 0073 have since changed the tree; see NEXTSTEPS.)
+0062 to 0074 have since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -1411,6 +1411,12 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     speed, while the GPU thread is the slower one ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)).
     One session of this title with turns of 15 seconds: 4 to 5 W less for the whole processor package, the same flips under a frame rate limit that holds, and about 3% fewer
     flips where the GPU thread is the slower one. One session on one desktop computer.
+    [0074-title-selects-flush-wait.patch](../patches/xboxrecomp/0074-title-selects-flush-wait.patch) (2026-12-31) adds `xbox_Nv2aPfbFlushWaitSelect`.
+    *Problem:* the variable is read once, so a title cannot offer the wait to its players as an option that changes in play. Offered that way, it must also not end the
+    program where the title's own loop would go on. *Change:* with the variable unset, a title that calls this before its first flush selects polling or the event for every
+    flush. A wait past the limit is logged and goes on, and without a high-resolution timer the title keeps its own loop. `0` and `1` win over the title, and a title that
+    never calls it sees no change. *Tests:* `select`, `select-late`, `select-off`, `select-forced`, `select-stalled` and, with a timer that Windows refuses,
+    `select-no-timer`. This project ties it to its frame rate limit (`src/gpu/frame_limit.c`).
     *Tests:* five native helper cases and six project wrapper cases cover
     disabled, normal, spurious, lost-event/timer recovery, reuse, flip-held
     and invalid-value behavior. Fence/semaphore, interrupt, PGRAPH trap,

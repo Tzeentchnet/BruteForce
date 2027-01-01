@@ -867,8 +867,9 @@ changes slightly. Every new option is off by default.
     0.84 to 0.17 cores. Where the limit held, the flips were the same; where the renderer could not reach it, about 3% fewer. The user noticed no issues
     with the option.
     *Decided 2026-12-31 (user):* the sleeping wait goes with the limit, and follows it in the menu. Without the limit the game polls as before. Built with
-    framework patch 0074, synthetic tests only.
-    *Open:* one run of the game that switches the limit in the menu, to see in the log that the wait follows; then a handheld. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
+    framework patch 0074. One Direct3D 11 session changed the limit in the menu while playing: the wait followed within about a second each time
+    (main thread 0.2 cores with it, 0.84 without).
+    *Open:* a handheld; a computer that really sleeps and wakes up with the limit on; the same with Vulkan in the game. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
     do not reach the full one.
     *Gate:* a test shows that flips follow the refresh rate, with
     steady spacing, and that a frame longer than a refresh is not slowed down further by the limit (done); the user tries it in the game (done, no issues).

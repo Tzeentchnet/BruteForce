@@ -140,8 +140,8 @@ North American executable.
   took about 7 W of 72 off the graphics card, and little off the processor ([FINDINGS](FINDINGS.md#2026-12-31-a-frame-rate-limit-at-the-screens-refresh-rate)).
   A large part of the latter is explained: the game polls for the GPU thread at full speed. Sleeping instead
   took 4 to 5 W off the processor in one session of the game, with the same frame rate where the limit held and about 3% less where the renderer
-  could not reach it. The user noticed no issues. By the user's decision the game now sleeps whenever the limit is on, and polls as before when it is off; that
-  connection has passed synthetic tests, but has not run in the game yet ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)).
+  could not reach it. The user noticed no issues. By the user's decision the game now sleeps whenever the limit is on, and polls as before when it is off. In one Direct3D 11
+  session it followed the menu within about a second. Vulkan, a handheld and a computer that wakes from sleep have not been tried with it ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)).
   On a fast GPU a lower resolution does not make the game faster. In one still
   tutorial scene, an RTX 5070 needed 5.0 ms per frame at 720, 960 and 1440
   lines and 5.1 ms at 2160, while each frame took 30 ms because of the CPU

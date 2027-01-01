@@ -99,7 +99,20 @@ of waiting for every flush (`xbox_Nv2aPfbFlushWaitSelect`, patch 0074), and `fra
 - A wait of 30 seconds is logged and goes on, where the test switch ends the program. The generated loop has no limit either.
 - On a Windows without precise timers (before 10 1803) the game goes on polling. The test switch would end it there.
 
-`RECOMP_PFB_FLUSH_WAIT=0` and `1` win over the option. Tested with fixtures, and every one of nine deliberate faults was noticed; not yet run in the game.
+`RECOMP_PFB_FLUSH_WAIT=0` and `1` win over the option. Tested with fixtures, and every one of nine deliberate faults was noticed.
+
+*The option in the game:* one session of 108 seconds on Direct3D 11 (commit `3ca9bf4`, the same generation, card and settings, no test switch), with the limit changed in the
+menu while playing:
+
+| Limit | Seconds | Main thread, cores | Game, cores | Most flips in a second |
+| --- | --- | --- | --- | --- |
+| On | 30 | 0.18 (0.08 to 0.27) | 1.2 | 145 |
+| On, after turning it off for about a second | 18 | 0.19 (0.06 to 0.26) | 1.5 | 145 |
+| Off | 15 | 0.84 (0.67 to 0.94) | 2.2 | 198 |
+| On | 16 | 0.24 (0.09 to 0.41) | 1.5 | 144 |
+
+The wait followed the option within about a second each time. Quitting from the menu while the main thread slept ended the program normally, with no new errors in the log. The processor's power
+was not compared: it rose by about 10 W while the limit was still on and the game's own processor time hardly changed, probably because of another program.
 
 ## 2026-12-31 A frame rate limit at the screen's refresh rate
 

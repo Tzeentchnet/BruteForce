@@ -959,7 +959,8 @@ long-session acceptance remain open.
   correlation `0.415/0.542/0.422` and side-to-mid RMS ratios
   `0.641/0.544/0.636`. All three selected runs had zero starvation,
   underruns, refused submissions, clipping, and bounded 32/256-frame holes.
-  This validates the channel-routing change but cannot replace listening.
+  This was read as validating the channel routing. It does not: 3D sounds still
+  came out in the middle ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
 - The user's gameplay listening pass found the fixed Simple path improved but
   not fully correct. The remaining symptom was not characterized before the
   user deferred further audio work.

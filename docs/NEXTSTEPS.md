@@ -94,10 +94,12 @@ Open from the base work:
   [UPSTREAM](UPSTREAM.md#watch-at-the-next-rebase).
 - Decide whether to select any of these open pull requests before then
   ([UPSTREAM](UPSTREAM.md#pull-requests-to-consider-selecting)):
-  - #491 with #481 and #482 correct where positioned sounds come out. They may
-    explain the report that speech and effects sound centred. One logged run
-    must first show how the title orders its routes, and a listening comparison
-    must confirm the result.
+  - #491 with #481 and #482 correct where positioned sounds come out. The first
+    two correct faults that apply to this title and keep every 3D sound in the
+    middle
+    ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
+    Recommended. *Gate:* rebuilt with all three, the user hears effects and
+    speech from the side they are on, with nothing too loud, thin or missing.
   - #488 removes a log line every 200 draws from the renderer's thread.
   - #461 adds the CPU stencil test, which would give the M01_b stencil
     hypothesis a CPU reference. It conflicts with the local stack.
@@ -882,7 +884,9 @@ sound returns, and the log names the loss and the return.
 
 **Remaining validation**
 
-1. **Deferred:** resume with a focused listening report for the fixed Simple
+1. **Deferred:** every positioned sound still comes out in the middle
+   ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)),
+   so select #491, #481 and #482 first. Then resume with a focused listening report for the fixed Simple
    build (dialogue, gunfire, panning strength/direction, crackling, missing
    cues, balance, and ambience) and isolate the remaining symptom.
 2. If Accurate is pursued further, isolate its independent narrow/crackly

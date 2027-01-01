@@ -10,6 +10,55 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2027-01-01 Every positioned sound comes out in the middle
+
+**The framework sends the same signal to the left and the right speaker for every 3D sound. One fault causes it, and a second would hide most of the
+correction. Both are in the pinned v0.19.0, and open pull requests that are not selected yet correct them ([#491](https://github.com/sp00nznet/xboxrecomp/pull/491) and [#481](https://github.com/sp00nznet/xboxrecomp/pull/481)). This explains why effects sound centred, as the user reported, and speech too
+where the game positions it; which voices carry speech was not checked. Nobody has listened to the correction in the game.** The evidence is the executable, the recordings of 2026-10-30 and a model; the game was not run.
+
+*The wrong ear (read in the executable).* A 3D voice has two channels, one for each ear, and its first four routes carry them to the speakers. DirectSound
+writes the four routes to one register (`0xFE8202C0`), in one place (`0x0031B55D`), from a table of pairs whose address is at `0x0032F580`. The table names
+the mix bins 6, 8, 7 and 9: front left, back left, front right, back right. Nothing else in the executable refers to the table or its pointer by address. The
+mixer gives the left ear to routes 1 and 3 and the right ear to routes 2 and 4, so both front bins get the left ear and both back bins the right one. The
+fold to stereo then adds bins 6 and 8 on the left and 7 and 9 on the right, which are the same two signals.
+
+*The wrong sign (read in the executable).* The filters are stored as one byte for each of 31 steps. In the last eight steps of this title's 2,222 filters,
+3,424 bytes lie between `0x80` and `0x8F` and none between `0xF0` and `0xFF`. That fits a sign bit with a magnitude, and not the two's complement that the
+framework reads. Read its way, the filters never die away: the last eight steps have an RMS of 0.33 to 0.65, against 0.11 to 0.17 when read correctly.
+
+*What the recordings show.* The three matched recordings of 2026-10-30, 92 to 97 s, with the player firing:
+
+| | Middle (RMS) | Side (RMS) | Left against right |
+| --- | --- | --- | --- |
+| Before #298 | 1,030 | 560 | +0.11 dB |
+| With #298 | 875 | 561 | +0.02 dB |
+| With #298, repeat | 892 | 567 | +0.04 dB |
+
+#298 was meant to give these sounds a left and a right. That would have raised the side signal, which did not change; only the middle became quieter.
+**This corrects the conclusion drawn in October:** the lower correlation came from the quieter middle, not from channels that differ
+([the earlier entry](#audio-integration-and-listening-result)). Left and right are equally loud in this interval, so the one-sided echo that another title has in
+[#491](https://github.com/sp00nznet/xboxrecomp/pull/491)'s comments does not show. From 85 to 92 s the left was 1.2 to 1.6 dB louder in all
+three; the cause was not looked for.
+
+*What each correction would do (model).* The title's own filters at ear height, in steps of 3 degrees from front to back, with the framework's
+normalization, pink noise from 100 Hz to 12 kHz, and the delay between the ears left out:
+
+| | Typical difference between left and right | Largest | Angles at which the ears are out of phase below 600 Hz |
+| --- | --- | --- | --- |
+| Now | 0 dB | 0 dB | the same signal on both sides |
+| #491 alone | 1.3 dB | 6.4 dB | 27 of 61 |
+| #491 and #481 | 7.2 dB | 11.0 dB | 0 of 61 |
+
+So #491 should not be used without #481.
+
+*The third pull request.* [#482](https://github.com/sp00nznet/xboxrecomp/pull/482) keeps the voice's low-pass filter from making a sound quieter: by 2.9 dB without resonance, and by more with it. Whether
+this title's sounds use that filter was not checked.
+
+*Tests.* The three were merged onto the pinned tree `a577987c4cd7eaf9403b10b5b1bb4fb6ab2197ca` in a scratch folder, without conflicts. Their `apu_vp` checks
+fail 11 times on the pinned tree, for all three faults, and pass with the three merged. `apu_mixdown`, `apu_phys`, `apu_dsp_ack` and `apu_lifecycle` pass too
+(MSVC, Release). They change `apu_vp.c`, `apu_state.h` and a test, so the game would need a rebuild but no new generation. The Accurate mode mixes the same voices,
+so both faults apply to it as well; its crackling is another matter.
+
 ## 2026-12-31 Vulkan's speed against Direct3D 11
 
 **In three scripted runs in a row, Direct3D 11, Vulkan and Direct3D 11, Vulkan finished 4.8% more flips than Direct3D 11 with the camera moving and 9.7% more
@@ -6042,8 +6091,10 @@ mixed into the clean transport evidence. The analyzer still labels periodic
 host coverage conservatively because the last one-second snapshot precedes
 watchdog close.
 
-The corrected A/B/A objectively confirms that patch 0035 restores differing
-HRTF channels in the title's real gameplay route. It does not prove that the
+The corrected A/B/A was read as confirming that patch 0035 restores differing
+HRTF channels in the title's real gameplay route. *Corrected 2027-01-01:* it
+does not. Only the middle signal changed, and every 3D sound still comes out in
+the middle ([why](#2027-01-01-every-positioned-sound-comes-out-in-the-middle)). Nor does it prove that the
 result sounds correct, that all dialogue should be positional, or that the
 user's full report is resolved. The user subsequently reported that the fixed
 Simple path sounds improved but is not fully correct; no more specific

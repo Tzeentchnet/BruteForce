@@ -89,7 +89,7 @@ Selecting any of these is the user's decision. None was built or run here.
 
 | Pull request | Why it could matter to Brute Force | What is not known |
 | --- | --- | --- |
-| [#491](https://github.com/sp00nznet/xboxrecomp/pull/491), with [#481](https://github.com/sp00nznet/xboxrecomp/pull/481) and [#482](https://github.com/sp00nznet/xboxrecomp/pull/482) | A positioned sound's first four routes go front left, back left, front right, back right. The mixer gives both front speakers the left ear, so every 3D sound comes out in the middle. Brute Force uses these routes (bins 6-10), and the user's report that speech and effects sound centred is still open ([FINDINGS](FINDINGS.md#audio-integration-and-listening-result)). #481 reads the filter's bytes with the right sign, and #482 keeps a low-pass filter from making a voice quieter. All three merge cleanly and add no switch. | Whether this title orders the routes that way. The value `0x09070806` is not stored in the executable, so one logged run would have to show it. Needs a listening comparison. |
+| [#491](https://github.com/sp00nznet/xboxrecomp/pull/491), with [#481](https://github.com/sp00nznet/xboxrecomp/pull/481) and [#482](https://github.com/sp00nznet/xboxrecomp/pull/482) | **Checked 2027-01-01: both faults apply to this title.** A positioned sound's first four routes go front left, back left, front right, back right, as the executable's own table says. The mixer gives both front speakers the left ear, so every 3D sound comes out in the middle. #481 reads the filter's bytes with the right sign; #491 should not be used without it. #482 keeps a low-pass filter from making a voice quieter. All three merge cleanly, add no switch, need no new generation, and pass their tests on the pinned tree ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)). | How it sounds: nobody has listened to it in the game. Whether the title's sounds use the low-pass filter. |
 | [#488](https://github.com/sp00nznet/xboxrecomp/pull/488) | The executor prints a line every 200 draws, and each one is a separate write on the renderer's thread. In a Direct3D 11 benchmark run of 2026-12-31 that was 42,654 of the log's 47,534 lines. It also stops looking up `RECOMP_APU_TRACE` at every trapped audio access. Merges cleanly. | The cost here. Its author measured 18% of the executor's thread and 4.5% of the title's in another game. #480 reports that it costs next to nothing when the log is an ordinary file. |
 | [#461](https://github.com/sp00nznet/xboxrecomp/pull/461) | The stencil test on the CPU renderer, which could give the M01_b stencil hypothesis a reference. | Conflicts in `nv2a_pb_exec.c`. Needs a check of format `0x41`. |
 | [#497](https://github.com/sp00nznet/xboxrecomp/pull/497) | `RtlUnwind` skips the cleanup handlers on every thread but the first. The title imports it. Merges cleanly. | No symptom is recorded. |
@@ -1829,11 +1829,13 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     not fixed incompatibly. Additional HRTF titles and stereo-source coverage
     remain desirable follow-up, not a reason to bundle unrelated audio
     changes.
-    *Related work (2026-12-31):* open [#491](https://github.com/sp00nznet/xboxrecomp/pull/491) corrects which speakers the two
-    HRTF channels reach. Until then both front speakers get the left ear, so
-    this fix alone does not place a sound. Open [#481](https://github.com/sp00nznet/xboxrecomp/pull/481) and [#482](https://github.com/sp00nznet/xboxrecomp/pull/482) correct
-    the filter taps and a low-pass filter's level
-    ([what is known for this title](#pull-requests-to-consider-selecting)).
+    *Correction (2027-01-01):* the retail comparison above does not show a left
+    and a right. Its side signal stayed the same and only the middle became
+    quieter. The fixture numbered the four routes 6, 7, 8, 9, while DirectSound
+    programs 6, 8, 7, 9, so the merged change still gives both front speakers
+    the left ear. Open [#491](https://github.com/sp00nznet/xboxrecomp/pull/491) corrects that, and open [#481](https://github.com/sp00nznet/xboxrecomp/pull/481) the sign of
+    the filter's bytes; this title needs both
+    ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
     *Status:* merged in v0.17.0; local patch 0035 was removed.
 
 38. **Correct and configure the `XC_VIDEO` EEPROM setting layout.**

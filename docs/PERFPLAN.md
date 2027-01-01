@@ -247,8 +247,10 @@ defect there. A clean scripted
 fixed/baseline/fixed comparison measured firing-window correlation
 `0.415/0.542/0.422` and side-to-mid RMS ratios
 `0.641/0.544/0.636`, with zero underruns, starvation, refusals, clipping, or
-32/256-frame holes in all three selected captures. This closes the objective
-channel-routing check, not the listening gate. Simple remains the recommended
+32/256-frame holes in all three selected captures. That was taken to close the
+objective channel-routing check; it does not, because 3D sounds still come out
+in the middle ([FINDINGS](./FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
+Simple remains the recommended
 default. A subsequent gameplay listening pass rated the fixed Simple path
 improved but not fully correct; the residual symptom was not characterized
 before audio work was deferred. The Accurate DSP defect remains separate and

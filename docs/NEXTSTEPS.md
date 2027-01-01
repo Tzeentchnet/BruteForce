@@ -839,6 +839,17 @@ changes slightly. Every new option is off by default.
     costs. FSR 4 stays an environment-only test option until the user decides
     otherwise. The default changes only by user decision.
 
+**Frame rate, on both renderers.**
+
+11. **U11: Lock the frame rate to the display (asked for by the user, 2026-12-31).** An option, off by
+    default, in the launcher and the in-game menu, mainly for handhelds: the game draws no more frames than
+    the display shows, which saves power and heat. VSync does not do this. It only keeps the window from tearing,
+    while both renderers go on drawing frames that nobody sees. The wait belongs after a finished flip, outside
+    any lock and outside the graphics queue
+    ([FINDINGS](FINDINGS.md#2026-12-31-vsync-held-the-vulkan-renderer-back) shows what happens otherwise). It may
+    only add time: PFB, semaphore and flip holds stay as they are. *Gate:* a test shows that flips follow the refresh rate, with
+    steady spacing, and that a frame longer than a refresh is not slowed down further; the user tries it in the game.
+
 **Order.** U1 to U5 run beside F-V (decision 4). U4 shares its markers with
 E5, so build them once, here, for both. U6 needs no presentation work and can
 follow U1. U7 to U9 wait

@@ -76,8 +76,8 @@ North American executable.
   that now and then a single frame appeared in 640x480. That is fixed, and a
   fourth session had none while playing
   ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)).
-  With VSync on, Vulkan waited for the display on the RTX 5070 and lost speed by it. That is fixed and tested, but not yet
-  tried in the game ([FINDINGS](FINDINGS.md#2026-12-31-vsync-held-the-vulkan-renderer-back)).
+  With VSync on, Vulkan waited for the display on the RTX 5070 and lost speed by it. That is fixed, and a
+  session in the game no longer stops at the refresh rate ([FINDINGS](FINDINGS.md#2026-12-31-vsync-held-the-vulkan-renderer-back)).
   **Vulkan is still marked experimental.** What is left before that
   can go is a start from each launcher's window, a comparison of matched frames
   with Direct3D 11 and the CPU renderer, and a speed comparison, where Vulkan must come

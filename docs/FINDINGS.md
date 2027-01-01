@@ -14,7 +14,7 @@ in [UPSTREAM.md](./UPSTREAM.md).
 
 **With VSync on, the Vulkan renderer waited for the display on the RTX 5070. It could not finish more flips than the
 display has refreshes, and it also lost speed below that: in a test that draws for about 7.5 ms a frame, 72 flips a second instead of 133. Fixed; the
-test now reaches the same rate with VSync on as with it off. Not yet seen in the game.**
+test now reaches the same rate with VSync on as with it off, and the limit is gone in the game too.**
 
 *How it was noticed.* In two sessions of play with VSync on, Vulkan never counted more flips than the display's refresh rate of about
 144 Hz. In one on Direct3D 11 the count went far above it. The play was not matched, and these are flips, not distinct world frames:
@@ -52,10 +52,16 @@ The window showed 144 pictures a second in every row with VSync on. The Radeon's
 *Tests.* `--present-wait`, which the fixture now runs, requires more than two flips for each refresh. It fails with the old
 code on the RTX 5070 (144.0 flips, 141.5 pictures) and passes with the new on both cards, without validation errors.
 
+*In the game with the fix* (`f95a1aa`, one Vulkan session of 90 seconds, same card and settings, through the tutorial and with the
+zoom): the last six 10-second rates were 205 to 397 flips a second, where the two sessions before never passed 144. The window
+showed 12,300 pictures in that time and none was a stand-in for a dropped one. The log has no new kind of message. The play was not matched
+with any other session, so this shows that the limit is gone, not how much faster the game is. The user: "felt good no issues".
+
 *Not covered:*
 
-- The game. Whether a player notices it is open. The renderer now runs as fast as it can with VSync on, as Direct3D 11 does, which also means more
-  work for the graphics card than before.
+- A resize or fullscreen in the game with the fix; the log has only the first swap chain. The fixture covers both.
+- The renderer now runs as fast as it can with VSync on, as Direct3D 11 does, which also means more
+  work for the graphics card than before. That was not measured.
 - The [readback measurement of 2026-12-02](#2026-12-02-per-flip-colour-readback-cost-vulkan-and-d3d11) was made with this fault, VSync on
   and the same card. Its Vulkan times (7.6 to 12.5 ms a flip) are probably too high. It has not been repeated.
 - The slow Vulkan run of the November pair (17.469 flips a second in movement, [PERFPLAN](PERFPLAN.md)) was made before Vulkan had its own

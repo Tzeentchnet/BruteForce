@@ -4,11 +4,11 @@ The rendering architecture is in [RENDERING.md](RENDERING.md),
 the performance plan is in [PERFPLAN.md](PERFPLAN.md), measured
 results are in [FINDINGS.md](FINDINGS.md), and framework work is
 tracked in [UPSTREAM.md](UPSTREAM.md). The current framework pin is xboxrecomp
-v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 64 local patches
+v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 65 local patches
 and two selected upstream pull requests: open PR #405 (keyboard rebinding)
 and open PR #406 (mouse-layer fixes, aim-only mode and smoothing, three
 commits). Its reconstructed tree is
-`b416c5ec4cb85e6cd7adc6bbec9d9803a139e5c2`: the rebase's tree
+`fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6`: the rebase's tree
 `9575e4dbf5a410d0553bb2a40f35268203062118` plus patches 0053 (CPU clear
 rectangle), 0054 (EEPROM defaults comment), 0055 (controller remapping),
 0056-0058 (mouse aim), 0059 (the presenter's FSR 1), 0060 (a
@@ -19,10 +19,11 @@ changes), 0065 (the staged walk reports its position before every command),
 0066 (a window overlay, with options that change while the game runs),
 0067 (the audio output opens again after the device is lost), 0068 (no depth is
 written while the depth test is off), 0069 (a clear of depth alone reaches the GPU renderers)
-and 0070 (frames can be recorded and replayed),
-with presenter-capture fixture stubs added to 0052 and 0057. 0059-0070 change
+0070 (frames can be recorded and replayed) and 0071 (the CPU rasterizer's fill rule),
+with presenter-capture fixture stubs added to 0052 and 0057. 0059-0071 change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0070 was
+regeneration. The tree before 0071 was
+`b416c5ec4cb85e6cd7adc6bbec9d9803a139e5c2`, before 0070
 `c8656d4eabdb9ee90b17940280048cb4d5d1439e`, before 0069
 `4440f8b133173143d70e0849791a47c9c89d5640`, before 0068
 `555a11b6461a9b78ba9b1b5a10328e39d801e9f1`, before 0067
@@ -1637,10 +1638,14 @@ Steps, in order:
    readback; list any remaining difference with its reviewed cause.
    *Method (2026-12-31):* frames recorded in one game session and replayed on every
    renderer, so that all of them get exactly the same input
-   ([how](DEVELOPMENT.md#comparing-recorded-frames)). The recorder, the replay program and the
-   comparison are ready and pass their synthetic tests on WARP, NVIDIA and AMD. The session itself
-   needs the user's go-ahead. A replay stops at the finished picture: what the presenters add after it (scaling,
-   PVIDEO, FSR 1) has its own synthetic comparison.
+   ([how](DEVELOPMENT.md#comparing-recorded-frames)). A replay stops at the finished picture: what the presenters add
+   after it (scaling, PVIDEO, FSR 1) has its own synthetic comparison.
+   *Done 2026-12-31:* 21 frames of one session compared at scale 1 and 4.5 on the RTX 5070 and the integrated Radeon
+   ([FINDINGS](FINDINGS.md#2026-12-31-recorded-frames-compared-on-all-three-renderers)). Two faults came out of it and are fixed: D3D11
+   had no border address mode, and the CPU renderer drew pixels on a triangle's edge twice. The differences that remain
+   are listed there with their causes.
+   The user accepted them on 2026-12-31. The recorded frames have no main menu, fade or PVIDEO picture, and
+   native scale and Intel were not tried.
    *Gate:* no unreviewed difference over 8/255 outside animated content,
    and every listed difference is accepted by the user.
 6. **F-V6: Performance acceptance.** First attribute the movement gap

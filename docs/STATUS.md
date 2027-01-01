@@ -78,9 +78,11 @@ North American executable.
   ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)).
   With VSync on, Vulkan waited for the display on the RTX 5070 and lost speed by it. That is fixed, and a
   session in the game no longer stops at the refresh rate ([FINDINGS](FINDINGS.md#2026-12-31-vsync-held-the-vulkan-renderer-back)).
+  21 frames recorded in the game were then drawn by all three renderers. On the same graphics card at most 136 of
+  6.2 million pixels differ by more than 8/255 between Vulkan and Direct3D 11 at 4.5x
+  ([FINDINGS](FINDINGS.md#2026-12-31-recorded-frames-compared-on-all-three-renderers)).
   **Vulkan is still marked experimental.** What is left before that
-  can go is a start from each launcher's window, a comparison of matched frames
-  with Direct3D 11 and the CPU renderer, and a speed comparison, where Vulkan must come
+  can go is a start from each launcher's window and a speed comparison, where Vulkan must come
   within 10% of Direct3D 11 (user decision, 2026-12-31). Direct3D 11 remains the default.
 - A Vulkan-first default with D3D12 startup fallback remains the gated design
   direction. D3D12 and production `auto` selection are not implemented, and
@@ -347,6 +349,9 @@ North American executable.
 - Direct3D 11 and Vulkan ignored the game's polygon offset, which marks on walls also use. Fixed and tested. The user found
   bullet marks good on Vulkan and the picture good on Direct3D 11. They were not compared with the time before the fix
   ([FINDINGS](FINDINGS.md#2026-12-31-the-gpu-renderers-ignored-polygon-offset)).
+- Two small drawing faults are fixed (2026-12-31) and not yet seen in the game: on Direct3D 11 the blur of the zoom was
+  too bright in the last rows at the picture's edges, and the CPU renderer drew the diagonals of HUD pictures twice and text a row too tall
+  ([FINDINGS](FINDINGS.md#2026-12-31-recorded-frames-compared-on-all-three-renderers)).
 - **Sound that stayed off after Windows lost the audio device should now come back by itself.** Seen in
   two sessions; the fix passes its tests, but has not been tried in the game with a real device change
   ([FINDINGS](FINDINGS.md#2026-12-31-the-sound-comes-back-after-windows-loses-the-audio-device)). A game started without any audio

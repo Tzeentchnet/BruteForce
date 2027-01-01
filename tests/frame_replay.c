@@ -35,7 +35,8 @@ static struct {
     enum Renderer renderer;
     const char *prefix;
     Target target;              /* the largest drawn to since the last flip */
-    uint32_t draws, frame, pass;
+    uint32_t draws, pass;       /* draws and clears */
+    uint32_t primitives;        /* draws alone */
     uint32_t dump_draw;         /* write the picture after this draw, and stop */
     int pending;                /* a draw has been handed to the executor */
     int failed;
@@ -244,7 +245,9 @@ static int write_pictures(const char *name)
     snprintf(path, sizeof path, "%s-%s.bmp", s.prefix, name);
     if (!read_back(&s.target) || !write_guest_picture(&s.target, path))
         return 0;
-    if (s.renderer == RENDERER_CPU || gpu_scale_value() == 1.0f)
+    /* With nothing drawn the picture is the title's own pixels in guest memory,
+     * as a movie's is. The GPU may not have them, and there is no larger one. */
+    if (s.renderer == RENDERER_CPU || gpu_scale_value() == 1.0f || !s.primitives)
         return 1;
     snprintf(path, sizeof path, "%s-%s-full.bmp", s.prefix, name);
     return write_full_picture(&s.target, path);
@@ -281,6 +284,7 @@ static void before_word(void *context, uint32_t method, uint32_t param)
     }
     if (method == 0x1D94 || (method == 0x17FC && !param)) {     /* a clear, a draw */
         s.draws++;
+        s.primitives += method == 0x17FC;
         s.pending = 1;
     }
 }
@@ -290,6 +294,9 @@ static int after_flip(void *context, uint32_t frame)
     char name[32];
 
     (void)context;
+    /* A movie's frame is the title's own pixels, with nothing drawn. */
+    if (!s.target.va)
+        s.target = current_target();
     if (s.pass)
         snprintf(name, sizeof name, "%u-pass%u", frame, s.pass);
     else
@@ -298,7 +305,7 @@ static int after_flip(void *context, uint32_t frame)
     printf("frame %u pass %u: %u draws and clears, %ux%u\n", frame, s.pass, s.draws,
            s.target.width, s.target.height);
     memset(&s.target, 0, sizeof s.target);
-    s.draws = 0;
+    s.draws = s.primitives = 0;
     return !s.failed;
 }
 

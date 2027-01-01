@@ -10,6 +10,56 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 Recorded frames compared on all three renderers
+
+**Setup.** One session of the retail game (commit `7427b15`, generation `20261230-230818-9602b677`) on Direct3D 11 at
+4.5x (RTX 5070, 428 seconds, normal exit) recorded 21 frames: five of
+the opening movies and 16 drawn scenes of 18 to 1,589 draws. They are the loading screen, the tutorial's opening and panels, play
+with the HUD, the zoom, shots being fired and cutscenes. Each was replayed
+([how](DEVELOPMENT.md#comparing-recorded-frames)) on the CPU renderer at 480p, and on Direct3D 11 (RTX 5070) and Vulkan (RTX 5070 and
+integrated Radeon) at 480p and 4.5x, with the launcher's default settings. All renderers got exactly the same input. There is no
+main menu, fade or PVIDEO picture among them, and the presenters are not part of a replay.
+
+**Faults found, all fixed:**
+
+- **Direct3D 11 had no border address mode.** The blur of the zoom reads two small pictures with a black border around them, and
+  Direct3D 11 repeated their last row and column instead. In the zoom scene that changed 660 pixels at the bottom of the
+  480p picture by up to 16/255, and in another scene 12 at its right edge. The CPU renderer and Vulkan agreed.
+  Direct3D 11 now uses the color that the game sets.
+- **Vulkan's border was always transparent black**, whatever the game sets. In these frames only the shadow map
+  asks for another color (white), and it has code of its own, so nothing showed. Vulkan now uses black, white or transparent black, and
+  reports any other color.
+- **The CPU renderer drew pixels on a triangle's edge twice** if the edge runs exactly through their center: the diagonal of HUD
+  pictures, and a row too many under small text, by up to 114/255. That was known from synthetic tests and is now fixed in the
+  framework (patch 0071, [UPSTREAM](UPSTREAM.md) item 78). The renderers' counts of visible pixels are equal now too.
+
+**What remains** (accepted by the user on 2026-12-31), as the number of pixels that differ by more than 8/255 in the 16 drawn
+scenes:
+
+| Compared | Scale | Most in one scene | Largest difference | Cause |
+| --- | --- | --- | --- | --- |
+| Vulkan and Direct3D 11, both RTX 5070 | 480p | 1 (0.0003%) | 12 | Rounding |
+| The same | 4.5x | 17 (0.0003%) | 191 | The end of the health bar is cut off by a threshold, which falls one enlarged row higher or lower |
+| Vulkan and Direct3D 11, both Radeon (six scenes) | 4.5x | 136 (0.002%) | 210 | Not traced further |
+| Vulkan on the Radeon and Direct3D 11 on the RTX 5070 | 480p | 1,853 (0.60%) | 140 | The card, see below |
+| The same | 4.5x | 13,149 (0.21%) | 223 | The card, see below |
+| RTX 5070 and CPU renderer, mipmaps off | 480p | 427 (0.14%) | 205 | Edges of objects and leaves, see below |
+| RTX 5070 and CPU renderer, default settings | 480p | 94,204 (31%) | 237 | Mipmaps, which the CPU renderer does not have |
+
+- **The card, not the renderer.** In a temporary build, Direct3D 11 drew six of the scenes on the Radeon. It then differed from Vulkan on the
+  Radeon in 0 to 136 pixels, and from Vulkan on the RTX 5070 in 3,987 to 13,105. The differences are in leaves and grass, where a small
+  difference in filtering decides whether a pixel is drawn.
+- **Edges against the CPU renderer.** The cards round the corners of triangles to 1/256 of a pixel, and the CPU renderer does not. With
+  that rounding added for a test, the differing pixels in all scenes together fell from 1,902 to 958. Most of the rest
+  are leaves and strongly enlarged textures (9 to 12/255), where the filters' precision differs. The console's own rounding is not known
+  here, so the CPU renderer was left as it is.
+- **Movies.** At 480p every renderer shows exactly the game's pixels, and so does Vulkan at 4.5x. Direct3D 11 at 4.5x enlarges the
+  picture first, and reading it back at 480p then differs from the original in 34 to 5,661 pixels (1.8%), by up to 39/255. The
+  two renderers are documented to do this differently ([RENDERING](RENDERING.md#upscaling)).
+- **Small steps.** Direct3D 11 is on average about half a step of 255 away from the other two. No cause was looked for.
+
+The recordings and pictures hold the game's artwork and stay local.
+
 ## 2026-12-31 VSync held the Vulkan renderer back
 
 **With VSync on, the Vulkan renderer waited for the display on the RTX 5070. It could not finish more flips than the
@@ -6316,8 +6366,8 @@ wall-clock breakdown.
 ### Rendering equivalence (G4)
 
 On synthetic WARP fixtures the GPU path matches the CPU rasterizer within
-2/255 except for pixels whose centre lies exactly on a triangle edge (the
-CPU rasterizer includes both sides; D3D's top-left rule does not). This
+2/255. (Until patch 0071, 2026-12-31, pixels whose centre lies exactly on a
+triangle edge were an exception: the CPU rasterizer included both sides.) This
 holds with the vertex program interpreted on the CPU and run on the GPU,
 with combiners, a swizzled texture, depth testing, blending, render to
 texture without readback, a texture rewritten at the same address and a

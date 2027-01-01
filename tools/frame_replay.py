@@ -108,6 +108,8 @@ def compare_recording(recording, out, variants, settings=None, passes=1, exe=Non
     """Replay one recording on every variant. Returns {comparison: measure}."""
     folder = Path(out) / Path(recording).stem
     folder.mkdir(parents=True, exist_ok=True)
+    for old in folder.glob("*.bmp"):        # a stale picture must not be compared
+        old.unlink()
     frames = 0
     for name, renderer, scale, device in variants:
         text = replay(recording, folder / name, environment(renderer, scale, device, settings),
@@ -121,7 +123,10 @@ def compare_recording(recording, out, variants, settings=None, passes=1, exe=Non
         for frame in range(frames):
             opened = {}
             for name, *_ in at_scale:
-                with Image.open(folder / f"{name}-{frame}{suffix}.bmp") as picture:
+                path = folder / f"{name}-{frame}{suffix}.bmp"
+                if not path.exists():       # a movie's frame, which is never scaled
+                    path = folder / f"{name}-{frame}.bmp"
+                with Image.open(path) as picture:
                     opened[name] = picture.convert("RGB")
             names = list(opened)
             pictures = [(name, opened[name]) for name in names]
@@ -138,7 +143,7 @@ def compare_recording(recording, out, variants, settings=None, passes=1, exe=Non
             for name in names:          # a second pass has warm caches, and no excuse
                 for again in range(1, passes):
                     other = folder / f"{name}-{frame}-pass{again}{suffix}.bmp"
-                    if other.read_bytes() != (
+                    if other.exists() and other.read_bytes() != (
                             folder / f"{name}-{frame}{suffix}.bmp").read_bytes():
                         results[f"{name} pass {again}, frame {frame}"] = "differs from pass 0"
     return results

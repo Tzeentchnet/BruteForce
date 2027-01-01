@@ -4115,8 +4115,8 @@ static ID3D11DepthStencilState *get_required_ds(const Nv2aRenderState *rs, int h
     return state;
 }
 
-static ID3D11SamplerState *get_sampler(uint32_t addr_u, uint32_t addr_v, uint32_t filter,
-                                       uint32_t control0, unsigned levels)
+static ID3D11SamplerState *get_sampler(uint32_t addr_u, uint32_t addr_v, uint32_t border,
+                                       uint32_t filter, uint32_t control0, unsigned levels)
 {
     D3D11_SAMPLER_DESC sd;
     unsigned warnings;
@@ -4124,7 +4124,7 @@ static ID3D11SamplerState *get_sampler(uint32_t addr_u, uint32_t addr_v, uint32_
 
     if (scale_test_failure("sampler-state"))
         return NULL;
-    warnings = gpu_texture_sampler_desc(&sd, addr_u, addr_v, filter, control0,
+    warnings = gpu_texture_sampler_desc(&sd, addr_u, addr_v, border, filter, control0,
                                         levels, s_tex_mips, s_tex_aniso, s_mip_bias);
     if (warnings) {
         static unsigned reports;
@@ -4179,11 +4179,16 @@ static void update_mip_bias(uint32_t output_height)
                     " %u-line picture\n", bias, gpu_scale_value(), output_height);
 }
 
-static ID3D11SamplerState *get_required_sampler(uint32_t addr_u, uint32_t addr_v,
-                                                uint32_t filter, uint32_t control0,
+static ID3D11SamplerState *get_required_sampler(const Nv2aTexture *texture, int stage,
                                                 unsigned levels)
 {
-    ID3D11SamplerState *state = get_sampler(addr_u, addr_v, filter, control0, levels);
+    const uint32_t registers = stage * 0x40;
+    const uint32_t format = nv2a_backend_reg(0x1B04 + registers);
+    ID3D11SamplerState *state = get_sampler(
+        gpu_texture_address(texture->addr_u, format),
+        gpu_texture_address(texture->addr_v, format),
+        nv2a_backend_reg(0x1B24 + registers), texture->filter,
+        nv2a_backend_reg(0x1B0C + registers), levels);
     if (!state) {
         fprintf(stderr, "[GPU-D3D11] cannot create sampler state; refusing to"
                         " draw with a missing sampler, stopping\n");
@@ -4580,9 +4585,7 @@ static void d3d_draw(const Nv2aSurface *s, const Nv2aBatch *b)
         if (!srv && (s_texture_hard_reject || required_depth_alias(b->texture, 0)))
             return;
         if (srv) {
-            ss = get_required_sampler(b->texture->addr_u, b->texture->addr_v,
-                                      b->texture->filter, nv2a_backend_reg(0x1B0C),
-                                      mip_levels);
+            ss = get_required_sampler(b->texture, 0, mip_levels);
             mip_census(b->texture, nv2a_backend_reg(0x1B0C), mip_levels);
         }
     }
@@ -4757,9 +4760,7 @@ static int xdraw_prepare(const Nv2aSurface *s, const Nv2aXBatch *b)
             key.tex_depth[st] = GPU_DEPTH_FILTERED;
             key.shadow_func = nv2a_backend_reg(0x1E6C) & 7;
         }
-        ss[st] = get_required_sampler(b->tex[st].addr_u, b->tex[st].addr_v,
-                                      b->tex[st].filter,
-                                      nv2a_backend_reg(0x1B0C + st * 0x40), mip_levels);
+        ss[st] = get_required_sampler(&b->tex[st], st, mip_levels);
         mip_census(&b->tex[st], nv2a_backend_reg(0x1B0C + st * 0x40), mip_levels);
         c.texinfo[st][0] = 1.0f / tw;
         c.texinfo[st][1] = 1.0f / th;
@@ -7039,7 +7040,7 @@ ID3D11SamplerState *bruteforce_d3d11_test_sampler(uint32_t addr_u, uint32_t addr
                                                    uint32_t filter, uint32_t control0,
                                                    unsigned levels)
 {
-    return get_sampler(addr_u, addr_v, filter, control0, levels);
+    return get_sampler(addr_u, addr_v, 0, filter, control0, levels);
 }
 #endif
 

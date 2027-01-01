@@ -1351,6 +1351,12 @@ region per subresource and creates one multi-level 2D or cube image. Failure
 or approximation paths report bounded `[GPU-MIPS]`, `[GPU-D3D11]` or
 `[GPU-Vulkan]` diagnostics.
 
+An axis in the BORDER address mode reads `SET_TEXTURE_BORDER_COLOR` outside the
+texture if the format word names the color as the border's source. Otherwise the
+border would be texels of the texture's own, which no renderer here reads, and
+the axis is clamped. Direct3D 11 takes any color. Vulkan has transparent black, black and
+white, and reports another color once per sampler, up to 16 times. Until 2026-12-31 Direct3D 11 always clamped.
+
 The sampler maps minification, magnification and mip filtering separately.
 Non-mip minification remains at level zero; unknown filters use point and
 convolution filters approximate linear, with diagnostics. For mip filters,
@@ -1805,8 +1811,11 @@ depend on the frame:
 
 The third row is read from the code (`sync_guest_surface` in the D3D11
 backend, and the source suppression for pending guest uploads in the Vulkan
-one). No capture compares the two, and it is a difference between the
-renderers that the shared filter rules do not cover.
+one). It is a difference between the renderers that the shared filter rules do
+not cover. In five recorded movie frames at 4.5x (2026-12-31), Vulkan kept the
+guest's pixels exactly, and Direct3D 11's readback differed from them by more than
+8/255 in 34 to 5,661 of 307,200 pixels
+([FINDINGS](FINDINGS.md#2026-12-31-recorded-frames-compared-on-all-three-renderers)).
 
 **Render size.** A fixed preset has a fixed height, so how far it is enlarged
 depends on the display. The quality modes fix the enlargement instead, at the

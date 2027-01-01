@@ -338,6 +338,7 @@ typedef struct VulkanSamplerKey {
     uint32_t levels;
     uint32_t addr_u;
     uint32_t addr_v;
+    uint32_t border;        /* 0 unless an axis reads it */
 } VulkanSamplerKey;
 
 typedef struct VulkanSampler {
@@ -608,9 +609,6 @@ typedef struct VulkanState {
 } VulkanState;
 
 static VulkanState s_vk;
-
-static VkSampler create_sampler(const Nv2aTexture *texture,
-                                uint32_t control0, uint32_t levels);
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL validation_message(
     VkDebugUtilsMessageSeverityFlagBitsEXT severity,
@@ -3221,14 +3219,30 @@ static VkFilter vulkan_filter(GpuTextureFilterMode mode)
                                               : VK_FILTER_NEAREST;
 }
 
-static VkSampler create_sampler(const Nv2aTexture *texture,
-                                uint32_t control0, uint32_t levels)
+/* Vulkan has these three without an extension. Another color gets the nearest
+ * of them, and a report. */
+static VkBorderColor border_color(uint32_t argb)
+{
+    const unsigned light = ((argb >> 16) & 0xFFu) + ((argb >> 8) & 0xFFu) + (argb & 0xFFu);
+
+    if (argb && argb != 0xFF000000u && argb != 0xFFFFFFFFu) {
+        static unsigned reports;
+        if (reports++ < 16)
+            fprintf(stderr, "[GPU-Vulkan] texture border color %08X is approximated\n", argb);
+    }
+    if (argb >> 24 < 0x80u)
+        return VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    return light < 3u * 0x80u ? VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+                              : VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+}
+
+static VkSampler create_sampler(const VulkanSamplerKey *key)
 {
     VkSamplerCreateInfo info = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
     GpuTextureFilterState state;
     VkSampler sampler = VK_NULL_HANDLE;
     unsigned warnings = gpu_texture_filter_state(
-        &state, texture->filter, control0, levels, s_vk.texture_mips,
+        &state, key->filter, key->control0, key->levels, s_vk.texture_mips,
         s_vk.texture_aniso, s_vk.mip_bias);
     float bias_limit = s_vk.properties.limits.maxSamplerLodBias;
     float aniso_limit = s_vk.properties.limits.maxSamplerAnisotropy;
@@ -3244,7 +3258,7 @@ static VkSampler create_sampler(const Nv2aTexture *texture,
         static unsigned reports;
         if (reports++ < 16) {
             fprintf(stderr, "[GPU-MIPS] Vulkan sampler filter 0x%08X:",
-                    texture->filter);
+                    key->filter);
             if (warnings & GPU_SAMPLER_UNKNOWN_MIN)
                 fprintf(stderr, " unknown minification filter, using point;");
             if (warnings & GPU_SAMPLER_UNKNOWN_MAG)
@@ -3264,8 +3278,8 @@ static VkSampler create_sampler(const Nv2aTexture *texture,
     info.mipmapMode = state.mip_filter == GPU_TEXTURE_FILTER_LINEAR
                     ? VK_SAMPLER_MIPMAP_MODE_LINEAR
                     : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    info.addressModeU = address_mode(texture->addr_u);
-    info.addressModeV = address_mode(texture->addr_v);
+    info.addressModeU = address_mode(key->addr_u);
+    info.addressModeV = address_mode(key->addr_v);
     info.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     info.mipLodBias = state.lod_bias;
     info.minLod = state.min_lod;
@@ -3276,23 +3290,26 @@ static VkSampler create_sampler(const Nv2aTexture *texture,
         info.maxAnisotropy = (float)state.max_anisotropy < aniso_limit
                            ? (float)state.max_anisotropy : aniso_limit;
     }
-    info.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
+    info.borderColor = border_color(key->border);
     if (s_vk.fn.CreateSampler(s_vk.device, &info, NULL, &sampler) != VK_SUCCESS)
         runtime_failure("creating a texture sampler", VK_ERROR_OUT_OF_DEVICE_MEMORY);
     return sampler;
 }
 
-static VkSampler get_sampler(const Nv2aTexture *texture,
-                             uint32_t control0, uint32_t levels)
+static VkSampler get_sampler(const Nv2aTexture *texture, uint32_t stage, uint32_t levels)
 {
+    const uint32_t format = nv2a_backend_reg(0x1B04 + stage * 0x40);
     VulkanSamplerKey key;
     unsigned i;
 
     key.filter = texture->filter;
-    key.control0 = control0;
+    key.control0 = nv2a_backend_reg(0x1B0C + stage * 0x40);
     key.levels = levels;
-    key.addr_u = texture->addr_u;
-    key.addr_v = texture->addr_v;
+    key.addr_u = gpu_texture_address(texture->addr_u, format);
+    key.addr_v = gpu_texture_address(texture->addr_v, format);
+    key.border = key.addr_u == GPU_TEXTURE_ADDRESS_BORDER ||
+                 key.addr_v == GPU_TEXTURE_ADDRESS_BORDER
+               ? nv2a_backend_reg(0x1B24 + stage * 0x40) : 0;
     for (i = 0; i < s_vk.sampler_count; ++i)
         if (!memcmp(&s_vk.samplers[i].key, &key, sizeof key))
             return s_vk.samplers[i].sampler;
@@ -3300,7 +3317,7 @@ static VkSampler get_sampler(const Nv2aTexture *texture,
         runtime_failure("caching texture samplers", VK_ERROR_OUT_OF_HOST_MEMORY);
     s_vk.samplers[s_vk.sampler_count].key = key;
     s_vk.samplers[s_vk.sampler_count].sampler =
-        create_sampler(texture, control0, levels);
+        create_sampler(&key);
     return s_vk.samplers[s_vk.sampler_count++].sampler;
 }
 
@@ -4164,7 +4181,6 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
     uint32_t face;
     uint32_t level;
     uint32_t region_count = 0;
-    uint32_t control0 = nv2a_backend_reg(0x1B0C + stage * 0x40);
     int cache_hit;
     uint64_t perf_start;
 
@@ -4189,7 +4205,7 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
           ? texture_source_depth(texture, &depth_width, &depth_height) : NULL;
     if (depth) {
         *view = prepare_depth_texture(slot, depth, texture, depth_width, depth_height);
-        *sampler = get_sampler(texture, control0, 1);
+        *sampler = get_sampler(texture, stage, 1);
         return 1;
     }
     alias = faces == 1 ? texture_source_surface(texture, &layout) : NULL;
@@ -4203,7 +4219,7 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
             (texture->levels > 1 || mip_filter_requested(texture->filter)))
             mip_fallback("render-target alias is level 0 only", texture, stage);
         *view = prepare_surface_texture(slot, alias, target, texture);
-        *sampler = get_sampler(texture, control0, 1);
+        *sampler = get_sampler(texture, stage, 1);
         return 1;
     }
     if (texture->color == 0x2E) {
@@ -4287,7 +4303,7 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
         entry->last_use = ++s_vk.texture_serial;
         s_vk.texture_hits++;
         *view = entry->image.view;
-        *sampler = get_sampler(texture, control0, entry->image.levels);
+        *sampler = get_sampler(texture, stage, entry->image.levels);
         return 1;
     }
     perf_start = vulkan_perf_begin();
@@ -4403,7 +4419,7 @@ static int prepare_texture(VulkanCommandSlot *slot, VulkanSurface *target,
                     reports == 32 ? " (further mip upload reports suppressed)" : "");
     }
     *view = entry->image.view;
-    *sampler = get_sampler(texture, control0, layout.levels);
+    *sampler = get_sampler(texture, stage, layout.levels);
     vulkan_perf_finish_call(
         perf_start, &s_vk.perf.upload_ticks, &s_vk.perf.upload_calls);
     return 1;
@@ -7437,7 +7453,7 @@ int bruteforce_vulkan_test_surface_pixels(uint32_t color_va, uint32_t *pixels)
     VkBufferImageCopy copy;
     size_t bytes;
 
-    if (!surface)
+    if (!surface || surface->guest_pending_upload)
         return 0;
     bytes = (size_t)surface->pw * surface->ph * sizeof *pixels;
     slot = begin_commands();

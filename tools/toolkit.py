@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLKIT_DIR = ROOT / ".deps" / "xboxrecomp"
 TOOLKIT_URL = "https://github.com/sp00nznet/xboxrecomp.git"
 TOOLKIT_BASE = "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2"
-TOOLKIT_TREE = "b416c5ec4cb85e6cd7adc6bbec9d9803a139e5c2"
+TOOLKIT_TREE = "fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6"
 LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0002-model-wbinvd.patch",
     ROOT / "patches" / "xboxrecomp" / "0003-synchronize-semaphore-target.patch",
@@ -79,6 +79,7 @@ LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0068-no-depth-writes-without-the-test.patch",
     ROOT / "patches" / "xboxrecomp" / "0069-depth-clear-without-color-surface.patch",
     ROOT / "patches" / "xboxrecomp" / "0070-record-and-replay-frames.patch",
+    ROOT / "patches" / "xboxrecomp" / "0071-top-left-fill-rule.patch",
 )
 
 # v0.19.0 includes #371 and #365, which retired local patches 0037 and 0046.

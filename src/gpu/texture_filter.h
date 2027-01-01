@@ -48,4 +48,16 @@ unsigned gpu_texture_filter_state(GpuTextureFilterState *state,
                                   unsigned levels, int enable_mips,
                                   int enable_aniso, float upscale_bias);
 
+/* SET_TEXTURE_ADDRESS's BORDER mode, for one axis. */
+#define GPU_TEXTURE_ADDRESS_BORDER 4u
+
+/* The address mode of an axis, given the texture's FORMAT word. BORDER reads
+ * SET_TEXTURE_BORDER_COLOR only if the format's border source is the color
+ * (bit 3). Otherwise the border is texels of the texture's own, which no
+ * renderer here reads: the axis is clamped, as the CPU renderer does. */
+static inline uint32_t gpu_texture_address(uint32_t address, uint32_t format)
+{
+    return address == GPU_TEXTURE_ADDRESS_BORDER && !(format & 8u) ? 3u : address;
+}
+
 #endif

@@ -2722,9 +2722,7 @@ static int scene(const char *out_path, int program, int gpu)
                                  {44, 44, 0, 1}, {40, 44, 0, 1}};
         static const uint32_t c[4] = {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu};
         static const float uv[4][2] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
-        static const uint32_t cpu_counts[6] = {20, 40, 20, 20, 0, 1400};
-        static const uint32_t gpu_counts[6] = {16, 32, 16, 16, 0, 1120};
-        const uint32_t *expected = gpu ? gpu_counts : cpu_counts;
+        static const uint32_t expected[6] = {16, 32, 16, 16, 0, 1120};
         unsigned j;
         int complete;
         method(0x030C, 0);

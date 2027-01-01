@@ -19,6 +19,7 @@ needs_exe = pytest.mark.skipif(
 
 WIDTH, HEIGHT = 64, 48
 COLOR, ZETA, TEXTURE, POSITIONS, COLORS = 0x10000, 0x20000, 0x30000, 0x40000, 0x41000
+TEXCOORDS, BORDERED = 0x42000, 0x31000
 MEMORY = 0x80000
 REGISTERS, PROGRAM, CONSTANTS, LOAD, WRITE, WORDS, END = range(1, 8)
 
@@ -39,11 +40,17 @@ def words(*pairs):
     return chunk(WORDS, b"".join(struct.pack("<II", *pair) for pair in pairs))
 
 
-def rectangle(left, top, right, bottom, color, z=0.0):
+def rectangle(left, top, right, bottom, color, z=0.0, texels=None):
     """Six vertices in the arrays, and the draw."""
     corners = ((left, top), (right, top), (right, bottom),
                (left, top), (right, bottom), (left, bottom))
-    return (write(POSITIONS, b"".join(struct.pack("<3f", x, y, z) for x, y in corners))
+    data = b""
+    if texels:
+        low, high = texels
+        data = write(TEXCOORDS, b"".join(
+            struct.pack("<2f", high if x == right else low, high if y == bottom else low)
+            for x, y in corners))
+    return (data + write(POSITIONS, b"".join(struct.pack("<3f", x, y, z) for x, y in corners))
             + write(COLORS, struct.pack("<I", color) * 6)
             + words((0x17FC, 5), (0x1810, 5 << 24), (0x17FC, 0)))
 
@@ -71,7 +78,28 @@ def program():
     return b"".join(chunk(PROGRAM, struct.pack("<5I", 4 + row, *code[row])) for row in range(2))
 
 
-def recording(path, frames=2, cut=0):
+def edge_cases(x_border, source_is_color, border):
+    """The draws of test_edges_and_borders_match_the_cpu_renderer."""
+    def blend(on):
+        return words((0x0304, on), (0x0344, 1), (0x0348, 1))    # adds
+
+    # Diagonals and edges through the centers of pixels, each drawn over black.
+    body = blend(1)
+    body += rectangle(0, 0, 16, 16, 0xFF103010)
+    body += rectangle(18.5, 2.5, 30.5, 13.5, 0xFF301010)
+    body += rectangle(30.5, 2.5, 20.5, 13.5, 0xFF101030)
+    body += blend(0)
+    # A 4x4 texture drawn from -2 to 6 texels, so that it ends halfway.
+    body += write(BORDERED, struct.pack("<I", 0xFF2060C0) * 16)
+    body += words((0x0288, 8), (0x1B00, BORDERED),
+                  (0x1B04, 0x12 << 8 | 1 << 16 | 2 << 4 | (8 if source_is_color else 0)),
+                  (0x1B08, x_border | 4 << 8), (0x1B10, 16 << 16), (0x1B14, 2 << 24 | 2 << 16),
+                  (0x1B1C, 4 << 16 | 4), (0x1B24, border),
+                  (0x1744, TEXCOORDS), (0x1784, 2 | 2 << 4 | 8 << 8))
+    return body + rectangle(0, 20, 24, 44, 0, texels=(-2.0, 6.0))
+
+
+def recording(path, frames=2, cut=0, draws=None):
     identity = [1.0 if row == column else 0.0 for row in range(4) for column in range(4)]
     state = [
         (0x0208, 0x0128), (0x0200, WIDTH << 16), (0x0204, HEIGHT << 16),
@@ -92,6 +120,11 @@ def recording(path, frames=2, cut=0):
     body += program()
     body += chunk(CONSTANTS, b"".join(struct.pack("<4f", *row) for row in constants))
     body += chunk(LOAD, struct.pack("<II", 24, 92 * 4))
+    if draws is not None:
+        body += words((0x1D90, 0xFF000000), (0x1D94, 0xF0)) + draws
+        body += words((0x012C, 0), (0x0130, 0)) + chunk(END)
+        path.write_bytes(struct.pack("<7I", 0x4156324E, 1, MEMORY, 1, 7, 4, 0) + body)
+        return path
     for frame in range(frames):
         body += words((0x1D90, 0xFF200000 + frame * 0x40), (0x1D94, 0xF0))
         body += rectangle(0, 0, 16, 16, 0xFFFF0000)
@@ -110,8 +143,10 @@ def recording(path, frames=2, cut=0):
     return path
 
 
-def replay(tmp_path, source, name, renderer, scale="1", *options, device=None, warp=True):
+def replay(tmp_path, source, name, renderer, scale="1", *options, device=None, warp=True,
+           extra=()):
     env = frame_replay.environment(renderer, scale, device)
+    env.update(extra)
     if warp:
         env["RECOMP_D3D11_WARP"] = "1"
     if renderer == "vulkan":
@@ -183,6 +218,55 @@ def test_a_pixel_is_followed_from_draw_to_draw(tmp_path, renderer):
     assert part.getpixel((24, 8)) == (0, 255, 0)
     assert part.getpixel((40, 8)) == (0x20, 0, 0)
     assert not (tmp_path / "part-0.bmp").exists()
+
+
+@needs_exe
+@pytest.mark.parametrize("renderer", RENDERERS[1:])
+@pytest.mark.parametrize("x_border,source_is_color,border", [
+    (4, True, 0x00000000), (4, True, 0xFFFFFFFF), (3, True, 0xFF000000), (4, False, 0xFFFFFFFF),
+])
+def test_edges_and_borders_match_the_cpu_renderer(tmp_path, renderer, x_border,
+                                                  source_is_color, border):
+    source = recording(tmp_path / "frame.nv2a",
+                       draws=edge_cases(x_border, source_is_color, border))
+    device = renderer[6:] if renderer.startswith("vulkan") else None
+    filtered = {"RECOMP_TEX_BILINEAR": "1"}
+    replay(tmp_path, source, "cpu", "cpu", extra=filtered)
+    replay(tmp_path, source, "gpu", "vulkan" if device else renderer, device=device,
+           warp=False, extra=filtered)
+    cpu, gpu = picture(tmp_path / "cpu-0.bmp"), picture(tmp_path / "gpu-0.bmp")
+    for shown in cpu, gpu:
+        # Both triangles of a box are drawn, and their common edge only once.
+        assert {shown.getpixel((x, y)) for x in range(16) for y in range(16)} == {
+            (0x10, 0x30, 0x10)}
+        inside = {(x, y) for x in range(17, 33) for y in range(17)
+                  if shown.getpixel((x, y)) != (0, 0, 0)}
+        assert inside == {(x, y) for x in range(18, 30) for y in range(2, 13)}
+        assert shown.getpixel((19, 7)) == (0x30, 0x10, 0x10)
+        assert {shown.getpixel((x, y)) for x in range(20, 30) for y in range(2, 13)} == {
+            (0x40, 0x20, 0x40)}
+        assert shown.getpixel((12, 32)) == (0x20, 0x60, 0xC0)
+        outside = (border >> 16 & 255, border >> 8 & 255, border & 255)
+        assert shown.getpixel((12, 21)) == (outside if source_is_color else (0x20, 0x60, 0xC0))
+        assert shown.getpixel((1, 32)) == (
+            outside if source_is_color and x_border == 4 else (0x20, 0x60, 0xC0))
+    assert frame_replay.measure(cpu, gpu)["max"] <= 3
+
+
+@needs_exe
+def test_a_movies_frame_is_the_titles_own_pixels(tmp_path):
+    pixels = b"".join(struct.pack("<I", 0xFF000000 | x << 18 | y << 10 | 0x55)
+                      for y in range(HEIGHT) for x in range(WIDTH))
+    source = recording(tmp_path / "frame.nv2a", draws=write(COLOR, pixels))
+    variants = frame_replay.make_variants(["1", "2.25"], VULKAN.split())
+    (tmp_path / "out" / "frame").mkdir(parents=True)
+    (tmp_path / "out" / "frame" / "d3d11-x2.25-0-full.bmp").write_bytes(b"from an earlier run")
+    results = frame_replay.compare_recording(source, tmp_path / "out", variants, exe=EXE)
+    assert "d3d11-x1 against cpu, frame 0" in results
+    for key, found in results.items():
+        assert found["max"] <= ("x2.25" in key), (key, found)     # it is read back resampled
+    assert picture(tmp_path / "out" / "frame" / "cpu-0.bmp").getpixel((3, 5)) == (12, 20, 0x55)
+    assert not list((tmp_path / "out").rglob("*-full.bmp"))
 
 
 @needs_exe

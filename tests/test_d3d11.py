@@ -36,8 +36,7 @@ def render(mode, output):
     assert len(data) == SIZE * SIZE * 4
     zpass = re.findall(r"^zpass (\d+)$", result.stdout, re.MULTILINE)
     assert zpass == ["1296"], "visibility test counts the 36x36 quad's pixels"
-    counts = "16 32 16 16 0 1120" if mode.startswith("gpu") else "20 40 20 20 0 1400"
-    assert f"visibility {counts}" in result.stdout
+    assert "visibility 16 32 16 16 0 1120" in result.stdout
     return data
 
 
@@ -63,16 +62,9 @@ def test_gpu_matches_cpu_reference(tmp_path, cpu_mode, gpu_mode):
         d = max(abs(a - b) for a, b in zip(cpu[4 * i:4 * i + 3], gpu[4 * i:4 * i + 3]))
         if d > 2:
             diffs.append((i % SIZE, i // SIZE))
-    # Known difference: pixels whose centre lies exactly on a triangle edge
-    # (the CPU rasteriser includes both sides; D3D's top-left rule does not).
-    # The fixture has two such diagonal edges, about 50 pixels; everything
-    # else, including the textured, blended, depth-tested, render-to-texture
-    # and rewritten-texture regions, must match within 2/255.
-    assert len(diffs) <= 64, diffs
-    for x, y in diffs:
-        on_triangle_edge = x + y == 85               # the blended triangle
-        on_target_edge = 6 <= x <= 22 and 42 <= y <= 62   # the sampled render target
-        assert on_triangle_edge or on_target_edge, (x, y)
+    # The textured, blended, depth-tested, render-to-texture and rewritten-texture
+    # regions, and the two diagonal edges that run through pixel centres.
+    assert not diffs
 
 
 @pytest.mark.parametrize("mode", ["gpu", "gpu-scale2-warp", "gpu-scale2-async"])

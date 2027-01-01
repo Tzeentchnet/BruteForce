@@ -48,6 +48,10 @@ $env:RECOMP_GPU = "cpu"
 `--draw N` writes the picture after the Nth draw or clear and ends. Started by hand like this the program has only the
 variables that are set; `tools\frame_replay.py` has a function, `environment`, that gives the launcher's.
 
+A movie's frame is the game's own pixels, with nothing drawn. It has no enlarged picture, so the 480p one is compared at every scale.
+A card other than the first is only available with Vulkan. Mipmaps make most of the difference from the CPU renderer, which has none:
+`--set texture_filtering=0 --scales 1` leaves them out.
+
 `tests/test_frame_replay.py` replays a made-up recording on each renderer. Set `BRUTEFORCE_TEST_FRAME_REPLAY` to the
 program and `BRUTEFORCE_TEST_FRAME_REPLAY_VULKAN` to the Vulkan device numbers to use, for example `0 1`.
 
@@ -474,7 +478,8 @@ foreach ($fixture in @("nv2a_pb_constants", "nv2a_pb_segment", "nv2a_pb_walk",
                        "nv2a_segments", "pgraph_trap", "nv2a_pfb_flush",
                        "nv2a_shadow_map", "nv2a_tex_filter", "nv2a_zclamp",
                        "nv2a_near_clip", "nv2a_persp_color", "nv2a_poly_offset",
-                       "nv2a_rhw0_quad", "nv2a_ffp_backend", "xaudio2")) {
+                       "nv2a_rhw0_quad", "nv2a_ffp_backend", "nv2a_fill_rule",
+                       "xaudio2")) {
   $build = "build\v019-$fixture"
   cmake -S ".deps\xboxrecomp\tests\$fixture" -B $build `
     -G "Visual Studio 17 2022" -A x64
@@ -631,6 +636,11 @@ recording could lose is in the picture: state set in earlier frames, the last of
 a constant upload that goes on from the frame before, vertices and a texture changed between two draws, and pixels that
 the title wrote into the surface. Memory, registers, program and constants are overwritten before each replay. Build it
 like `nv2a_clear_rect`.
+
+`nv2a_fill_rule` (patch 0071) counts how often the CPU rasterizer draws each pixel of boxes, closed fans and pairs of triangles
+whose edges run through pixel centers. Each must be drawn exactly once: on a top or a left edge, and not on a right or a
+bottom one. It runs with one raster thread and with four. With the old rule it reports 73 failures. Build it like
+`nv2a_clear_rect`.
 
 `xaudio2` (patch 0067 adds the lost device, Windows) compiles the real XAudio2
 output against stand-ins for Windows' audio calls and its clock, so it needs no

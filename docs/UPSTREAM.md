@@ -45,7 +45,7 @@ A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
 and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patches
-0062 to 0070 have since changed the tree; see NEXTSTEPS.)
+0062 to 0071 have since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -1530,8 +1530,8 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     reports, active counting, clears, empty intervals, and more than 64
     counting intervals on WARP and hardware. New sync and async synthetic
     cases span failed and successful native resizes and mixed-AA targets.
-    CPU and D3D counts differ on the shared triangle edge, as expected from
-    their rasterization rules.
+    CPU and D3D counts differed on the shared triangle edge until patch 0071
+    (item 78) and are equal now.
     *Overlap:* #184's GPU series and #306's backend contract discussion; no
     matching visibility-report PR was found in the PR listing checked
     2026-11-11.
@@ -4118,8 +4118,32 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     [#389](https://github.com/sp00nznet/xboxrecomp/pull/389) records controller input, and open
     [#477](https://github.com/sp00nznet/xboxrecomp/pull/477) is about dumping a back end's pictures.
     [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) is where a shared way to compare back ends would be discussed.
-    *Before filing:* use it on a real title's frames, search upstream again, and request explicit user approval before any issue,
+    *Used on a real title (2026-12-31):* 21 frames of a 428-second session, no offset outside contiguous memory. They showed two
+    faults that no synthetic test had (item 78, and one in this project's D3D11 renderer).
+    *Before filing:* search upstream again, and request explicit user approval before any issue,
     pull request or comment.
+    *Status:* local framework patch. Not filed.
+
+78. **The CPU rasterizer draws a pixel on a shared edge twice.**
+    *Problem:* `raster_triangle` and `xf_rows` count every edge as inside. A pixel whose center lies exactly on the edge between
+    two triangles is drawn by both, and a quad whose right and bottom edges run through centers is a column and a row too large. D3D's
+    rule, which back ends on a GPU follow, gives such a pixel to a top or a left edge only. Visible with blending: the
+    diagonal of a transparent quad is drawn twice. Visibility counts are too high for the same reason: 20 for a 4x4 quad.
+    *Evidence:* in 15 of this title's 16 recorded frames (item 77) the CPU picture differed from D3D11 and Vulkan on the diagonals of HUD
+    quads and in the last row of text placed on half pixels, by up to 114/255. With the change those differences are gone.
+    That the NV2A itself follows the rule is taken from Direct3D's, and was not measured on a console.
+    *Change:* [0071-top-left-fill-rule.patch](../patches/xboxrecomp/0071-top-left-fill-rule.patch). A center exactly on an edge is
+    drawn if it is a top or a left one, for either winding. Both triangles on an edge measure from the same end of it, so that they get
+    exactly opposite values and rounding neither draws a pixel twice nor leaves it out. No switch: it is a plain bug fix.
+    *Tests:* the new `tests/nv2a_fill_rule` adds boxes (both diagonals, all windings and first corners, on whole, half and quarter
+    pixels), closed fans, and 2,000 edges that run through a center as nearly as floats allow, and counts how often each pixel
+    is drawn, with one raster thread and with four. The old code and seven deliberate faults each fail it. The other 18 executor fixtures run
+    unchanged.
+    *Overlap:* checked 2026-12-31 by title and by search ("fill rule", "top-left", "shared edge"): none offers it. Open
+    [#511](https://github.com/sp00nznet/xboxrecomp/pull/511),
+    [#470](https://github.com/sp00nznet/xboxrecomp/pull/470) and
+    [#231](https://github.com/sp00nznet/xboxrecomp/pull/231) rework the same pixel loops and would need the same rule.
+    *Before filing:* search upstream again, measure the cost in a CPU-rendered run, and request explicit user approval.
     *Status:* local framework patch. Not filed.
 
 ### Open upstream work to select or coordinate with

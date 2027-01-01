@@ -1,0 +1,381 @@
+diff --git a/src/kernel/nv2a_pb_exec.c b/src/kernel/nv2a_pb_exec.c
+index 53572c5..942b2a1 100644
+--- a/src/kernel/nv2a_pb_exec.c
++++ b/src/kernel/nv2a_pb_exec.c
+@@ -2110,6 +2110,46 @@ static uint32_t aniso_taps(const float a[2], const float b[2], const float c[2],
+     return aniso_footprint(gx, gy, max_taps, start, step);
+ }
+ 
++/* One edge of a triangle, for the pixels whose centre it runs through.
++ *
++ * Such a centre belongs to the triangle if the edge is a top or a left one
++ * (D3D's rule, and the NV2A's), so of two triangles that share the edge exactly
++ * one draws the pixel. Drawn by both, a blended quad shows its diagonal, and a
++ * quad whose far edges pass through centres is a row and a column too large. */
++typedef struct {
++    float x, y, dx, dy;
++    float side;                 /* 1 or -1: the sign of edge_at() inside */
++    int keep;                   /* a top or a left edge */
++} TriEdge;
++
++/* The edge from p to q of a triangle with this signed area. Both triangles on
++ * an edge measure from the same end of it, so that they get exactly opposite
++ * values and rounding can neither draw a pixel twice nor leave it out. */
++static TriEdge tri_edge(const float p[2], const float q[2], float area)
++{
++    const float *from = p[1] < q[1] || (p[1] == q[1] && p[0] < q[0]) ? p : q;
++    TriEdge e;
++
++    e.x = from[0];
++    e.y = from[1];
++    e.dx = q[0] - p[0];
++    e.dy = q[1] - p[1];
++    e.side = area < 0.0f ? -1.0f : 1.0f;
++    e.keep = e.dy * e.side < 0.0f || (e.dy == 0.0f && e.dx * e.side > 0.0f);
++    return e;
++}
++
++/* Twice the signed area of the edge and the point. */
++static float edge_at(const TriEdge *e, float px, float py)
++{
++    return e->dx * (py - e->y) - e->dy * (px - e->x);
++}
++
++static int edge_covers(const TriEdge *e, float w)
++{
++    return w * e->side > 0.0f || (w == 0.0f && e->keep);
++}
++
+ /* Half-space fill. Barycentric edge functions rather than scanline slopes:
+  * the same test decides both windings, so a title that emits clockwise
+  * triangles does not silently render nothing. */
+@@ -2125,6 +2165,7 @@ static void raster_triangle(const float a[2], const float b[2],
+     int bilinear = 0, aniso = 0;
+     uint32_t taps = 1;
+     float tap_start[2] = {0.0f, 0.0f}, tap_step[2] = {0.0f, 0.0f};
++    TriEdge ab, bc, ca;
+ 
+     if (bpp != 4 && bpp != 2) {
+         GPU_AUDIT(nv2a_gpu_audit_rejection(NV2A_AUDIT_INVALID_SURFACE_FORMAT));
+@@ -2169,14 +2210,16 @@ static void raster_triangle(const float a[2], const float b[2],
+         return;
+     }
+ 
++    ab = tri_edge(a, b, area);
++    bc = tri_edge(b, c, area);
++    ca = tri_edge(c, a, area);
+     for (y = miny; y < maxy; y++) {
+         for (x = minx; x < maxx; x++) {
+             float px = (float)x + 0.5f, py = (float)y + 0.5f;
+-            float w0 = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
+-            float w1 = (c[0] - b[0]) * (py - b[1]) - (c[1] - b[1]) * (px - b[0]);
+-            float w2 = (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0]);
+-            if (!((w0 >= 0 && w1 >= 0 && w2 >= 0)
+-               || (w0 <= 0 && w1 <= 0 && w2 <= 0)))
++            float w0 = edge_at(&ab, px, py);
++            float w1 = edge_at(&bc, px, py);
++            float w2 = edge_at(&ca, px, py);
++            if (!edge_covers(&ab, w0) || !edge_covers(&bc, w1) || !edge_covers(&ca, w2))
+                 continue;
+             if (!window_clip_allows(x, y))
+                 continue;
+@@ -3385,6 +3428,7 @@ typedef struct {
+     uint32_t bpp;
+     const Nv2aVshOutput *va, *vb, *vc;
+     const float *a, *b, *c;
++    TriEdge ab, bc, ca;
+     float iw[3], uv[3][2], stc[3][4][4], vfog[3], fogc[4], inv_area;
+     float dl[3][2];                  /* d(l0,l1,l2)/dx and /dy, for texel gradients */
+     float zlo, zhi;                  /* the corners' depth range */
+@@ -3440,13 +3484,13 @@ static void xf_rows(const XfTri *T, int y0, int step, XfCount *cnt)
+     for (y = y0; y < T->maxy; y += step) {
+         for (x = T->minx; x < T->maxx; x++) {
+             float px = (float)x + 0.5f, py = (float)y + 0.5f;
+-            float w0 = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
+-            float w1 = (c[0] - b[0]) * (py - b[1]) - (c[1] - b[1]) * (px - b[0]);
+-            float w2 = (a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0]);
++            float w0 = edge_at(&T->ab, px, py);
++            float w1 = edge_at(&T->bc, px, py);
++            float w2 = edge_at(&T->ca, px, py);
+             float l0, l1, l2, z, col[4], pw;
+             uint32_t argb;
+-            if (!((w0 >= 0 && w1 >= 0 && w2 >= 0)
+-               || (w0 <= 0 && w1 <= 0 && w2 <= 0)))
++            if (!edge_covers(&T->ab, w0) || !edge_covers(&T->bc, w1)
++                    || !edge_covers(&T->ca, w2))
+                 continue;
+             if (!window_clip_allows(x, y))
+                 continue;
+@@ -3976,6 +4020,9 @@ static void raster_xf_triangle(const Nv2aVshOutput *va, const Nv2aVshOutput *vb,
+     }
+     s_gpu.xf_drawn++;
+     T.inv_area = 1.0f / area;
++    T.ab = tri_edge(a, b, area);
++    T.bc = tri_edge(b, c, area);
++    T.ca = tri_edge(c, a, area);
+     /* The edge functions are linear, so a barycentric moves by a constant per
+      * pixel step. l0 = w1/area, l1 = w2/area, l2 = w0/area as in xf_rows. */
+     T.dl[0][0] = -(c[1] - b[1]) * T.inv_area;  T.dl[0][1] = (c[0] - b[0]) * T.inv_area;
+diff --git a/tests/nv2a_fill_rule/CMakeLists.txt b/tests/nv2a_fill_rule/CMakeLists.txt
+new file mode 100644
+index 0000000..a1d2459
+--- /dev/null
++++ b/tests/nv2a_fill_rule/CMakeLists.txt
+@@ -0,0 +1,19 @@
++cmake_minimum_required(VERSION 3.20)
++project(nv2a_fill_rule_regression C)
++enable_testing()
++add_executable(nv2a-fill-rule-test nv2a_fill_rule_test.c
++    ../../src/kernel/nv2a_pb_exec.c
++    ../../src/kernel/nv2a_frame_stats.c
++    ../../src/kernel/nv2a_census.c
++    ../../src/kernel/nv2a_gpu_audit.c
++    ../../src/kernel/nv2a_vsh_interp.c
++    ../../src/kernel/nv2a_combiner.c
++    ../../src/kernel/nv2a_flip_hold.c)
++target_include_directories(nv2a-fill-rule-test PRIVATE ../../src/kernel ../../src)
++if(MSVC)
++    target_compile_definitions(nv2a-fill-rule-test PRIVATE _CRT_SECURE_NO_WARNINGS)
++elseif(NOT WIN32)
++    target_link_libraries(nv2a-fill-rule-test PRIVATE m pthread)
++endif()
++add_test(NAME nv2a-fill-rule COMMAND nv2a-fill-rule-test)
++add_test(NAME nv2a-fill-rule-threads COMMAND nv2a-fill-rule-test threads)
+diff --git a/tests/nv2a_fill_rule/nv2a_fill_rule_test.c b/tests/nv2a_fill_rule/nv2a_fill_rule_test.c
+new file mode 100644
+index 0000000..13934cb
+--- /dev/null
++++ b/tests/nv2a_fill_rule/nv2a_fill_rule_test.c
+@@ -0,0 +1,232 @@
++/* Which pixels a triangle draws on the software rasteriser when its edges run
++ * exactly through their centres: those on a top or a left edge, and no others
++ * (D3D's rule, and the NV2A's). Every triangle adds to what is there, so a
++ * pixel drawn twice, or not at all, shows in its value.
++ *
++ * Counting every edge as inside, a blended quad shows its diagonal, and text
++ * placed on half pixels gets a row and a column too many. */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "nv2a_backend.h"
++
++#define W 32
++#define H 32
++#define COLOR_AT  0x10000u
++#define POS_AT    0x40000u
++#define DIFF_AT   0x42000u
++#define MEM_BYTES 0x50000u
++static uint8_t s_mem[MEM_BYTES];
++
++/* ---- what the executor expects the runtime to provide ------------------ */
++ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem; }
++uint32_t g_xbox_image_lo, g_xbox_image_hi;
++uint32_t g_xbox_stack_base, g_xbox_stack_size;
++uint32_t xbox_ContiguousAllocatedBytes(void) { return 0; }
++/* Memory model 2 is off here. */
++int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { (void)pa; (void)va; return 0; }
++int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
++void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
++uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
++int nv2a_pb_dma_walk(void) { return 1; }
++void xbox_FramebufferWindowStart(void) {}
++void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
++void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++#if defined(_WIN32)
++struct RecompPresentTag;
++void xbox_FramebufferWindowPresentTagged(uint32_t va, uint32_t pitch,
++                                         const struct RecompPresentTag *tag)
++{ (void)va; (void)pitch; (void)tag; }
++#endif
++/* The local software trap (RECOMP_PGRAPH_IRQ): never raised here. */
++int xbox_Nv2aGraphSoftwareTrap(uint32_t subch, uint32_t method, uint32_t data)
++{ (void)subch; (void)method; (void)data; return 0; }
++void xbox_Nv2aFrameCounterFlip(void) {}
++int nv2a_pb_scan_in_call(void) { return 0; }
++uint32_t xbox_VblankCount(void) { return 0; }
++uint64_t xbox_HostNowNs(void) { return 0; }
++uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
++void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
++void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
++int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
++int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
++volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
++
++extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
++static void m(uint32_t method, uint32_t param) { nv2a_pb_exec_method(0, method, param); }
++static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
++static void mf(uint32_t method, float f) { m(method, f2u(f)); }
++
++static int s_fail;
++#define CHECK(cond, ...) do { if (!(cond)) { s_fail++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
++
++
++#define ADD 0x10u
++
++/* Draws count / 3 triangles through the vertex arrays, adding ADD per pixel. */
++static void draw(const float (*corners)[2], uint32_t count)
++{
++    uint32_t i, colour = 0xFF000000u | ADD;
++
++    memset(s_mem + COLOR_AT, 0, W * H * 4u);
++    for (i = 0; i < count; i++) {
++        float pos[3] = { corners[i][0], corners[i][1], 0.0f };
++        memcpy(s_mem + POS_AT + 12u * i, pos, 12);
++        memcpy(s_mem + DIFF_AT + 4u * i, &colour, 4);
++    }
++    m(0x17FC, 5);                                  /* BEGIN_END: triangles */
++    m(0x1810, (count - 1) << 24);                  /* DRAW_ARRAYS */
++    m(0x17FC, 0);
++}
++
++static uint32_t times(int x, int y)
++{
++    uint32_t p;
++    memcpy(&p, s_mem + COLOR_AT + 4u * (uint32_t)(y * W + x), 4);
++    return (p & 0xFFu) / ADD;
++}
++
++/* Every pixel of [x0, x1) x [y0, y1) once, and no other. */
++static void check_box(const char *what, int x0, int y0, int x1, int y1)
++{
++    int x, y, wrong = 0, wx = 0, wy = 0;
++
++    for (y = 0; y < H; y++)
++        for (x = 0; x < W; x++)
++            if (times(x, y) != (uint32_t)(x >= x0 && x < x1 && y >= y0 && y < y1)) {
++                if (!wrong++) { wx = x; wy = y; }
++            }
++    CHECK(!wrong, "%s: %d pixels wrong, the first (%d,%d) drawn %u times", what, wrong,
++          wx, wy, times(wx, wy));
++}
++
++/* A box as two triangles: either diagonal, either winding, from any corner. */
++static void check_quads(const char *what, float left, float top, float right, float bottom,
++                        int x0, int y0, int x1, int y1)
++{
++    const float corner[4][2] = { {left, top}, {right, top}, {right, bottom}, {left, bottom} };
++    int variant, i;
++
++    for (variant = 0; variant < 24; variant++) {
++        static const int order[6] = { 0, 1, 2, 0, 2, 3 };
++        float v[6][2];
++        char name[96];
++        for (i = 0; i < 6; i++) {
++            int at = i;
++            if (variant & 1)                       /* the second triangle turned over */
++                at = i < 3 ? i : 8 - i;
++            if (variant & 2)                       /* both turned over */
++                at = at < 3 ? 2 - at : 8 - at;
++            at = at / 3 * 3 + (at % 3 + variant / 8) % 3;
++            memcpy(v[i], corner[(order[at] + (variant >> 2 & 1)) & 3], sizeof v[i]);
++        }
++        draw((const float (*)[2])v, 6);
++        snprintf(name, sizeof name, "%s, variant %d", what, variant);
++        check_box(name, x0, y0, x1, y1);
++    }
++}
++
++/* A fan round a centre, closed: every pixel inside is drawn once. */
++static void check_fan(float cx, float cy)
++{
++    static const float rim[8][2] = { {3, 2}, {15.5f, 2.5f}, {29, 3.3f}, {28.7f, 16.1f},
++                                     {27.5f, 27.5f}, {14.9f, 29}, {2.5f, 28.5f}, {1.5f, 15.5f} };
++    float v[24][2];
++    int i, x, y, twice = 0, gaps = 0;
++
++    for (i = 0; i < 8; i++) {
++        v[3 * i][0] = cx;
++        v[3 * i][1] = cy;
++        memcpy(v[3 * i + 1], rim[i], sizeof rim[i]);
++        memcpy(v[3 * i + 2], rim[(i + 1) % 8], sizeof rim[i]);
++    }
++    draw((const float (*)[2])v, 24);
++    for (y = 0; y < H; y++)
++        for (x = 0; x < W; x++) {
++            twice += times(x, y) > 1;
++            gaps += x >= 4 && x < 26 && y >= 4 && y < 26 && !times(x, y);
++        }
++    CHECK(!twice && !gaps, "fan round (%g,%g): %d pixels drawn twice, %d left out", cx, cy,
++          twice, gaps);
++}
++
++/* Two triangles on an edge that runs through a centre, as nearly as floats can
++ * say so. Worked out from its two ends the edge function may then round to
++ * either side of it, and the pixel would be drawn by both or by neither. */
++static void check_shared_edge(float x, float y, float t)
++{
++    const float cx = 15.5f, cy = 15.5f;
++    const float p[2] = { x, y }, q[2] = { cx + (cx - x) * t, cy + (cy - y) * t };
++    const float nx = (q[1] - p[1]) * 0.5f, ny = (p[0] - q[0]) * 0.5f;
++    const float v[6][2] = { {p[0], p[1]}, {q[0], q[1]}, {cx + nx, cy + ny},
++                            {q[0], q[1]}, {p[0], p[1]}, {cx - nx, cy - ny} };
++    int i, twice = 0;
++
++    draw(v, 6);
++    for (i = 0; i < W * H; i++)
++        twice += times(i % W, i / W) > 1;
++    CHECK(!twice && times(15, 15) == 1, "edge (%g,%g)-(%g,%g): its centre is drawn %u times,"
++          " %d pixels twice", p[0], p[1], q[0], q[1], times(15, 15), twice);
++}
++
++int main(int argc, char **argv)
++{
++    /* Screen x and y as they come in, w = 1. */
++    static const float M[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 0, 0,  0, 0, 0, 1 };
++    uint32_t i, seed = 1;
++
++    (void)argv;
++#ifdef _WIN32
++    _putenv(argc > 1 ? "RECOMP_RASTER_THREADS=4" : "RECOMP_RASTER_THREADS=1");
++#else
++    setenv("RECOMP_RASTER_THREADS", argc > 1 ? "4" : "1", 1);
++#endif
++
++    m(0x0208, 0x0028);                             /* SURFACE_FORMAT: A8R8G8B8, Z24S8 */
++    m(0x0200, (uint32_t)W << 16);                  /* CLIP_HORIZONTAL */
++    m(0x0204, (uint32_t)H << 16);                  /* CLIP_VERTICAL */
++    m(0x020C, ((W * 4u) << 16) | (W * 4u));        /* SURFACE_PITCH */
++    m(0x0210, COLOR_AT);                           /* SET_SURFACE_COLOR_OFFSET */
++    m(0x0358, 0x01010101u);                        /* SET_COLOR_MASK: all */
++    m(0x030C, 0);                                  /* DEPTH_TEST_ENABLE: off */
++    m(0x035C, 0);                                  /* DEPTH_MASK: off */
++    m(0x0304, 1);                                  /* BLEND_ENABLE */
++    m(0x0344, 1);  m(0x0348, 1);                   /* ONE, ONE */
++    m(0x0350, 0x8006);                             /* ADD */
++    for (i = 0; i < 16; i++)
++        mf(0x0680 + 4 * i, M[i]);                  /* composite */
++    m(0x1E94, 0);                                  /* TRANSFORM_EXECUTION_MODE: fixed */
++    m(0x1720, POS_AT);  m(0x1760, 2 | (3 << 4) | (12 << 8));       /* attr 0: float3 */
++    m(0x172C, DIFF_AT); m(0x176C, 0 | (4 << 4) | (4 << 8));        /* attr 3: D3DCOLOR */
++
++    /* The diagonal runs through centres. */
++    check_quads("a 16x16 box on whole pixels", 8, 8, 24, 24, 8, 8, 24, 24);
++    /* So do all four edges: the top row and left column are in, the others out. */
++    check_quads("a box on half pixels", 8.5f, 4.5f, 15.5f, 21.5f, 8, 4, 15, 21);
++    check_quads("a box between centres", 8.25f, 4.75f, 15.75f, 21.25f, 8, 5, 16, 21);
++
++    check_fan(15.5f, 15.5f);
++    for (i = 0; i < 200 && !s_fail; i++) {         /* on 1/16 pixel and off it */
++        float cx, cy;
++        seed = seed * 1103515245u + 12345u;
++        cx = 8.0f + (float)(seed >> 16 & 255u) / 16.0f;
++        seed = seed * 1103515245u + 12345u;
++        cy = 8.0f + (float)(seed >> 16 & 255u) / 16.0f;
++        check_fan(i & 1 ? cx : cx + 0.0137f, i & 1 ? cy : cy + 0.0291f);
++    }
++    for (i = 0; i < 2000 && s_fail < 20; i++) {
++        float x, y;
++        seed = seed * 1103515245u + 12345u;
++        x = 3.0f + (float)(seed >> 8 & 0xFFFFu) / 6553.0f;
++        seed = seed * 1103515245u + 12345u;
++        y = 3.0f + (float)(seed >> 8 & 0xFFFFu) / 6553.0f;
++        check_shared_edge(x, y, 0.3f + (float)(i % 7) * 0.1f);
++    }
++
++    if (!s_fail)
++        printf("nv2a fill rule: ok\n");
++    return s_fail ? 1 : 0;
++}

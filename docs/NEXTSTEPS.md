@@ -87,15 +87,24 @@ Open from the base work:
   but its exact writer is unresolved; keep GPU-wins conflicts and mandatory
   readback (F7). The subthreshold cross-API drift at Basic Controls is not
   isolated.
-- No rebase is due: on 2026-12-22 upstream `main` was still the pinned
+- No rebase is due: on 2026-12-31 upstream `main` was still the pinned
   v0.19.0. At the next release, re-cut patch 0036 on #400 if it is included,
-  and settle #440's bumper swap and #473's `RECOMP_USB=0` change first.
-  Before then, consider selecting #461 (CPU stencil test) to give the M01_b
-  stencil hypothesis a CPU reference
-  ([UPSTREAM](UPSTREAM.md#2026-12-22-recheck-no-rebase-target-400-now-covers-the-pfb-flush)).
-- The software-interrupt ABI fix is the strongest small upstream candidate,
-  followed by the immediate-entry guard, firmware-exit half of patch 0032 and
-  patch 0013. The remaining rebase decision is whether to retire
+  and settle #440's bumper swap and #473's `RECOMP_USB=0` change first. The
+  other points to settle then are listed in
+  [UPSTREAM](UPSTREAM.md#watch-at-the-next-rebase).
+- Decide whether to select any of these open pull requests before then
+  ([UPSTREAM](UPSTREAM.md#pull-requests-to-consider-selecting)):
+  - #491 with #481 and #482 correct where positioned sounds come out. They may
+    explain the report that speech and effects sound centred. One logged run
+    must first show how the title orders its routes, and a listening comparison
+    must confirm the result.
+  - #488 removes a log line every 200 draws from the renderer's thread.
+  - #461 adds the CPU stencil test, which would give the M01_b stencil
+    hypothesis a CPU reference. It conflicts with the local stack.
+- The immediate-entry guard (J1) is the strongest small upstream candidate,
+  followed by the firmware-exit half of patch 0032 and patch 0013. Open #494
+  covers the software-interrupt fix, and open #452 may replace 0013. The
+  remaining rebase decision is whether to retire
   0008's legacy `RECOMP_PGRAPH_IRQ` trap now that the framework trap has
   passed them, or to keep it for comparison until movement and longer
   sessions have run under `RECOMP_PGRAPH_TRAP`. Patch 0007
@@ -895,10 +904,12 @@ sound returns, and the log names the loss and the return.
    off-thread device-rebuild and MMCSS policy against the existing XAudio2
    reference, then consider native DSP only with interpreter lockstep and the
    existing GPL obligations.
-7. Do not cherry-pick draft sp00nznet/xboxrecomp#344. Brute Force explicitly
-   selects eight buffers, so its proposed six-buffer Windows default would not
-   alter this title's path. Repeat host-continuity and listening checks on
-   v0.18's merged #341 before changing queue or worker policy.
+7. Keep the explicit choice of eight buffers. Merged
+   sp00nznet/xboxrecomp#344 (v0.19.0) changes only the Windows default, to six,
+   so it does not alter this title's path. Repeat host-continuity and listening
+   checks on the pinned release, which contains #341, before changing queue or
+   worker policy. Open #445 raises the audio thread's priority as retired patch
+   0033 did; measure it before restoring that patch.
 
 *Done when:* after audio work resumes, a human listener signs off the fixed
 Simple scene list above, the Accurate defect is either fixed or remains

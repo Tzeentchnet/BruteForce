@@ -596,8 +596,12 @@ Done before writing renderer code. All evidence stays local.
    - [#231](https://github.com/sp00nznet/xboxrecomp/pull/231), for the CPU
      reference path.
 
-   Select open #231 only if it measurably helps and its tree verifies. None
-   of this work replaces Phase 1.
+   Select open #231, or #470, its newer opt-in rebase, only if it measurably
+   helps and its tree verifies. For the CPU reference path, also measure open
+   #511 (a faster pixel loop) and #512 (vertex programs for eight vertices at a
+   time); #511 would undo patches 0068 and 0071 while it is on. Open #488 takes
+   a log line every 200 draws off the renderer's thread (checked 2026-12-31).
+   None of this work replaces Phase 1.
    The 2026-10-31
    [JSRF-PC review](./UPSTREAM.md#jsrf-pc-prior-art-review) adds one
    non-PR candidate to the same measurement gate: batch non-incrementing

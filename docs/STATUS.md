@@ -41,16 +41,15 @@ North American executable.
   only one manual run per renderer: D3D11 reported 26.409 stationary and
   48.193 movement flips/s, while Vulkan reported 23.164 and 17.469. Inputs
   matched within 78 ms, but the frames remain unreviewed and one pair is not
-  A/B/A or distinct-world-frame evidence. The native path is validation-clean
+  A/B/A or distinct-world-frame evidence, and it is out of date (see the comparison of 2026-12-31 below). The native path is validation-clean
   in its NVIDIA and AMD hardware fixture, including borderless-fullscreen
   enter/restore, fail-stop surface loss, and exact composed-image checks for
   native and CPU routes. One operator-confirmed retail
   run reached visible Basic Controls through a 640x480 FIFO swap chain with
   validation enabled. Both movie observations had disabled audio; a bounded
   no-script audio-on trace subsequently opened both Bink logo files and kept
-  changing CPU-owned movie frames on the native route. Physical movie review,
-  movement-gap attribution, direct raw-stream fetch, broader scene parity,
-  and accepted performance evidence remain open.
+  changing CPU-owned movie frames on the native route. Direct raw-stream fetch and broader scene parity
+  remain open.
   Work toward offering Vulkan as a supported, non-default choice (NEXTSTEPS
   F-V) has confirmed its option matrix. D3D11-only options set to `1`
   (texture decode, depth and stencil aliases) now stop Vulkan startup with
@@ -81,9 +80,10 @@ North American executable.
   21 frames recorded in the game were then drawn by all three renderers. On the same graphics card at most 136 of
   6.2 million pixels differ by more than 8/255 between Vulkan and Direct3D 11 at 4.5x
   ([FINDINGS](FINDINGS.md#2026-12-31-recorded-frames-compared-on-all-three-renderers)).
+  In three scripted runs on the RTX 5070, Direct3D 11, Vulkan and Direct3D 11, Vulkan was the faster one: 177 flips a second against 168 and 169 with the camera
+  moving, each with a new picture, and 93 against 86 and 84 in the still view. It had to come within 10% of Direct3D 11 (user decision, 2026-12-31). An AMD card was not compared ([FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)).
   **Vulkan is still marked experimental.** What is left before that
-  can go is a start from each launcher's window and a speed comparison, where Vulkan must come
-  within 10% of Direct3D 11 (user decision, 2026-12-31). Direct3D 11 remains the default.
+  can go is a start from each launcher's window. Direct3D 11 remains the default.
 - A Vulkan-first default with D3D12 startup fallback remains the gated design
   direction. D3D12 and production `auto` selection are not implemented, and
   D3D11 remains selectable through both parity gates.

@@ -10,6 +10,43 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 Vulkan's speed against Direct3D 11
+
+**In three scripted runs in a row, Direct3D 11, Vulkan and Direct3D 11, Vulkan finished 4.8% more flips than Direct3D 11 with the camera moving and 9.7% more
+in the still view. Every moving flip had a new picture. That meets the user's goal of at most 10% less (NEXTSTEPS F-V6), on one computer with an RTX 5070.**
+
+*The runs.* Commit `502a1eb`, executable `2dfdb5f23fef`, generation `20261230-230818-9602b677`, 12 raster threads, one run each and no retries. Both renderers had the launcher's
+default settings: 4.5x, window 2x, Smooth, mipmaps, VSync on, no frame rate limit, sound on. `tools/bench.py --scene movement --readiness screens` went to the
+tutorial by itself and gave the same input every time, with the sampling profiler on and without captures.
+
+| | Direct3D 11 | Vulkan | Direct3D 11 | Vulkan against the average of both |
+| --- | --- | --- | --- | --- |
+| Moving, flips/s over 40 s | 168.3 | 176.7 | 169.1 | +4.8% |
+| Moving, slowest 1%, flips/s | 101.2 | 112.6 | 100.5 | +11.7% |
+| Moving, longest frame | 36 ms | 18 ms | 172 ms | |
+| Still view, flips/s over 120 flips | 85.8 | 93.4 | 84.4 | +9.7% |
+| Still view, slowest 1%, flips/s | 74.2 | 70.6 | 73.8 | -4.6% |
+| Processor time of the game while moving, cores | 2.45 | 2.20 | 2.51 | -11% |
+
+*Are these distinct world frames?* Each finished picture was hashed, and the vertex constants that went into it too:
+
+- Moving, no flip repeated the picture before it, in any run. All 6,731, 7,071 and 6,764 pictures were different.
+- The tutorial's text or an effect could change a picture without the world. A stricter count takes only flips with other vertex constants than the flip before. In the 30 seconds in
+  which the script turns the camera these are 164, 172 and 169 a second, so Vulkan is 3% ahead. In the last 10 seconds the camera stands still and the constants repeat in short
+  cycles on both renderers. Over all 40 seconds this count gives 162, 157 and 165, so Vulkan is 4% behind, still within the goal.
+- The still view is one unchanged picture by its nature, so its figures are flips only.
+- Nobody reviewed pictures of these runs, which the benchmark asks for before it calls a rate one of world frames. Captures would have changed the speed.
+
+*Was the comparison disturbed?* Another program used the graphics card from 7 seconds into the movement of the first run and from 11 seconds into that of the second. It did not run during
+the third, which still has two pauses of 172 and 135 ms with an unknown cause. The work matches: in every stretch of 5 seconds the runs have the same draws and vertices a flip within a few percent
+(the largest difference is 9%, in the third stretch). Vulkan's rate in these eight stretches is 0.995 to 1.13 times the average of Direct3D 11. Even against the better Direct3D 11 run of each
+stretch it is 3.5% ahead over all.
+
+*Where the time goes.* On both renderers the GPU thread is the limit (83 to 85% busy), and the game's main thread polls for it 54 to 61% of its time.
+
+*Not known:* an AMD card, a handheld or another scene; the speed without the profiler and the picture hash, which both renderers had.
+The rates of the November pair (48.2 and 17.5 flips/s) are out of date.
+
 ## 2026-12-31 What the processor does while the renderer waits
 
 **About two thirds of the game thread's time is a loop that asks the GPU thread, as fast as the processor can, whether it is done. In a model of the two

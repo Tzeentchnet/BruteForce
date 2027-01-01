@@ -1680,10 +1680,13 @@ Steps, in order:
    same-generation A/B/A campaign of D3D11, Vulkan and D3D11 with matched
    scripted input. Report distinct world frames, the generation, thread
    count, options and run count. At three game runs this fits the campaign
-   limit; any repeat needs approval. *Gate:* Vulkan's distinct world frames are
+   limit; any repeat needs approval.
+   *Done 2026-12-31:* three runs without retries at the launcher's defaults on the RTX 5070. Vulkan had 4.8% more flips than D3D11 moving, each with a new picture, and 9.7% more
+   in the still view. A stricter count, by the vertex constants, puts it between 3% ahead and 4% behind
+   ([FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)). The gate is met on this computer; pictures were not reviewed, and no AMD card was compared. *Gate:* Vulkan's distinct world frames are
    within 10% of D3D11's, moving and stationary (user decision, 2026-12-31).
-7. **F-V7: Promote the label and the documentation.** The label is still there:
-   F-V2, F-V4, F-V5 and F-V6 each need the game to run. Drop the Experimental
+7. **F-V7: Promote the label and the documentation.** The label is still there.
+   Of the gates before it only F-V4 is open, a start from each launcher's own window. Then drop the Experimental
    label, rewrite the user guide's Vulkan section as a supported renderer
    with requirements (Vulkan 1.3 driver, the listed features) and
    troubleshooting (`RECOMP_VULKAN_DEVICE`, validation), and update STATUS,

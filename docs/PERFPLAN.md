@@ -75,7 +75,8 @@ producer/worker fixture passes, and rebuilt executable
 reached movie draws in three no-retry D3D11 checks; one continued through
 operator-confirmed Basic Controls. The replacement same-build pair completed
 without retries: D3D11 reported 26.409 stationary and 48.193 movement
-flips/s; Vulkan reported 23.164 and 17.469. All 15 runtime input dispatches
+flips/s; Vulkan reported 23.164 and 17.469 (out of date: on 2026-12-31 Vulkan was
+4.8% faster moving, [FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)). All 15 runtime input dispatches
 matched within 78 ms. There was no continuous capture or profiling, and all
 movement frames remain unreviewed, so these are mechanism diagnostics rather
 than world FPS or A/B/A evidence. Do not spend six more manual runs on this

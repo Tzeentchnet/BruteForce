@@ -1508,6 +1508,10 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
     - *Checked:* `test_edges_and_borders_match_the_cpu_renderer` on D3D11 and both cards with Vulkan, and the framework
       fixture `nv2a_fill_rule`. Both fail with the old code.
     - *In the game:* not seen yet.
+12. **F-V6, the speed comparison (2026-12-31; three game runs).** Direct3D 11, Vulkan and Direct3D 11 with the same scripted input and the
+    launcher's defaults on the RTX 5070: 168.3, 176.7 and 169.1 flips a second moving, each with a new picture, and 85.8, 93.4 and 84.4 in the still view.
+    The user's goal was at most 10% less than Direct3D 11 ([FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)).
+    - *Open:* an AMD card, and pictures reviewed by a person.
 
 ## G. Asset formats
 

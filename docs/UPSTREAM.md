@@ -1409,6 +1409,8 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     `RECOMP_PFB_FLUSH_COMPARE=<seconds>`, which takes turns between polling and the event wait, so that one session of a title measures both in one scene.
     *Power* (2026-12-31, a model of the two threads, not a title): the polling thread's core draws 8 to 10 W and the waiting one's 1 to 2 W at the same
     speed, while the GPU thread is the slower one ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)).
+    One session of this title with turns of 15 seconds: 4 to 5 W less for the whole processor package, the same flips under a frame rate limit that holds, and about 3% fewer
+    flips where the GPU thread is the slower one. One session on one desktop computer.
     *Tests:* five native helper cases and six project wrapper cases cover
     disabled, normal, spurious, lost-event/timer recovery, reuse, flip-held
     and invalid-value behavior. Fence/semaphore, interrupt, PGRAPH trap,

@@ -747,8 +747,9 @@ switches default-off with G2–G5 unclaimed.
 
 *Power, 2026-12-31:* a model of the two threads shows a reason for step 1 other than speed. The title's poll draws 8 to 10 W on its
 core and the event wait 1 to 2 W, at the same speed, while the GPU thread is the slower one
-([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)). One session with
-`RECOMP_PFB_FLUSH_COMPARE` can measure that in the game without the 24 runs. Turning the switch on by default, always or only with the frame rate limit, remains a project
+([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)). One session of the game with
+`RECOMP_PFB_FLUSH_COMPARE`, without the 24 runs, confirmed the direction: 4 to 5 W less for the processor package, the same flips where the frame rate limit held, and about 3% fewer where
+the GPU thread could not reach it. So step 1 costs a little speed there, and claims no gate. Turning the switch on by default, always or only with the frame rate limit, remains a project
 decision for the user. Step 2 gains nothing while the GPU thread has enough to do.
 
 1. **Event-driven flush acknowledgement.** Identify the KickOff routine

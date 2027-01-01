@@ -861,7 +861,9 @@ changes slightly. Every new option is off by default.
     *Found 2026-12-31:* a large part of that is the game's polling for the PFB flush. In a model of the two threads, sleeping instead
     (`RECOMP_PFB_FLUSH_WAIT=1`, built in November, off by default) saves 6 to 9 W at the same speed while the GPU thread is the slower one, as in the profile
     ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)). The wait now also survives a computer that sleeps (patch 0072).
-    *Open:* one session with `RECOMP_PFB_FLUSH_COMPARE` to measure it in the game; then the user's decision whether it becomes the default, which
+    *Measured in the game 2026-12-31:* one Direct3D 11 session that took turns between the two waits. Sleeping took 4 to 5 W off the processor and the game thread from
+    0.84 to 0.17 cores. Where the limit held, the flips were the same; where the renderer could not reach it, about 3% fewer.
+    *Open:* the user's decision whether the sleeping wait becomes the default, always or only while the frame rate limit is on, which
     PERFPLAN Phase 4 asks for; the user's judgement of the limit's feel; then a handheld. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
     do not reach the full one.
     *Gate:* a test shows that flips follow the refresh rate, with

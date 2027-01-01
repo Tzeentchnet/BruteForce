@@ -13,8 +13,9 @@ in [UPSTREAM.md](./UPSTREAM.md).
 ## 2026-12-31 What the processor does while the renderer waits
 
 **About two thirds of the game thread's time is a loop that asks the GPU thread, as fast as the processor can, whether it is done. In a model of the two
-threads, at the load of that profile, the loop draws 8 to 10 W on its core. Sleeping until the answer comes draws 1 to 2 W, at the same speed. The sleeping wait exists since
-November as `RECOMP_PFB_FLUSH_WAIT=1`. It is still off by default and not yet measured in the game.**
+threads, at the load of that profile, the loop draws 8 to 10 W on its core. Sleeping until the answer comes draws 1 to 2 W, at the same speed. In one session of the game
+it took about 4 W off the whole processor and brought the game thread from 0.84 to 0.17 cores. Where the frame rate limit held, no frames were lost; where the GPU
+thread could not reach it, about 3% of the flips were. The sleeping wait exists since November as `RECOMP_PFB_FLUSH_WAIT=1` and is still off by default.**
 
 *Where the two cores go.* The profile of a scripted Direct3D 11 run (2026-12-30, generation `20261230-230818-9602b677`, no limit, about 156
 flips/s) has all threads together at 2.2 cores:
@@ -65,8 +66,27 @@ with "acknowledgement timed out". A fixture that suspends the waiting thread for
 counts for at most 100 ms, so only time really spent waiting leads to the error. A handshake that is really stuck still stops the program after 30 seconds. The
 polling loop never had such a limit. Real sleep of a computer has not been tested.
 
-*The comparison in the game* can be made in one session: `RECOMP_PFB_FLUSH_COMPARE=<seconds>` (patch 0073) takes turns between the poll and the event
-([USER_GUIDE](USER_GUIDE.md#experimental-nv2a-wait-and-segment-options)). It has only been used in its fixture so far.
+*In the game.* `RECOMP_PFB_FLUSH_COMPARE=<seconds>` (patch 0073) takes turns between the poll and the event in one session
+([USER_GUIDE](USER_GUIDE.md#experimental-nv2a-wait-and-segment-options)). One session of 193 seconds used it with turns of 15 seconds (2026-12-31, commit `ab20349`,
+generation `20261230-230818-9602b677`, Direct3D 11, RTX 5070, 4.5x, VSync and the frame rate limit on, 144 Hz). A recorder sampled once a second. The first 3.5
+seconds after each switch are left out, because the power reading lags by about 2. These are flips, not distinct world frames:
+
+| Part of the session | Wait | Seconds | Flips/s | Frame time, median and slowest 1% | Processor | Game, cores | Main thread | Graphics card |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Steady rate below the limit, four turns in a row | Poll | 22 | 115.4 (114.7 and 116.0) | 7.2 and 15.4 ms | 42.9 W | 2.12 | 0.84 | 60 W |
+| | Event | 22 | 111.6 (111.2 and 112.0) | 7.4 and 15.4 ms | 39.0 W | 1.45 | 0.17 | 60 W |
+| The limit holds (seconds with 139 flips or more) | Poll | 12 | 142.4 | 6.6 and 12.9 ms | 43.3 W | 1.99 | 0.85 | 65 W |
+| | Event | 15 | 142.7 | 6.5 and 13.5 ms | 38.5 W | 1.28 | 0.17 | 62 W |
+
+- *Power:* 4 to 5 W less for the whole processor package, with everything else that runs on the computer. Idle it takes about 24 W, so that is a fifth to a quarter
+  of what the game adds. It is less than the 6 to 9 W of the model, which read only its two cores. Why has not been looked into.
+- *Speed:* in the steady part the GPU thread is the slower one (0.9 cores), and both event turns have about 3% fewer flips than both poll turns. The model did not show this. It is
+  about 0.3 ms a frame, or 10 us for each of the 30 waits, so the time the game thread takes to wake up would explain it; that is not proven.
+- *Evenness:* the slowest 1% of frames are the same in the steady part. Where the limit holds they differ by 0.6 ms, over parts that did not show the same scene.
+- The program ended normally, with no spurious wake-ups and no new errors in the log.
+
+This is one session on a desktop computer, with two turns each way in the steady part, not the matched runs that PERFPLAN asks for before a claim about speed. A handheld shares its power between processor and graphics, so the
+saving may matter more there; that has not been measured.
 
 ## 2026-12-31 A frame rate limit at the screen's refresh rate
 

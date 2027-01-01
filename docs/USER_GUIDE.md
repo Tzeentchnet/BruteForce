@@ -1766,7 +1766,13 @@ equivalence and may change guest interrupt timing. The 24-run Phase 4
 comparison is deferred. Do not use this as a general performance preset or
 start that campaign without a new project decision.
 The wait now stops with an error after 30 seconds if the real busy bit remains
-set; it does not clear the bit on timeout.
+set; it does not clear the bit on timeout. Time in which the computer sleeps or
+the process is suspended does not count.
+
+To compare it with polling like the game's own in one session, set `RECOMP_PFB_FLUSH_COMPARE=20` as well (1 to 600 seconds; off by
+default). The game then takes turns of that length, the polling first, and logs each one, with the time it starts in milliseconds since 1970:
+`[PFB-COMPARE] turn 1 at 1798769849205: event`. Record the power or the frames at the same time, for example with
+`RECOMP_GPU_FRAME_TIME`, and stay in one scene. Without `RECOMP_PFB_FLUSH_WAIT=1` the program stops with an error.
 
 To investigate a long event-driven wait, set `RECOMP_NV2A_WAIT_DIAG=1` as
 well. It logs the still-busy register, elapsed time, last observed flip hold

@@ -10,6 +10,64 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 What the processor does while the renderer waits
+
+**About two thirds of the game thread's time is a loop that asks the GPU thread, as fast as the processor can, whether it is done. In a model of the two
+threads, at the load of that profile, the loop draws 8 to 10 W on its core. Sleeping until the answer comes draws 1 to 2 W, at the same speed. The sleeping wait exists since
+November as `RECOMP_PFB_FLUSH_WAIT=1`. It is still off by default and not yet measured in the game.**
+
+*Where the two cores go.* The profile of a scripted Direct3D 11 run (2026-12-30, generation `20261230-230818-9602b677`, no limit, about 156
+flips/s) has all threads together at 2.2 cores:
+
+| Thread | Busy | Of it waiting |
+| --- | --- | --- |
+| The game's main thread | 92% | **65%** in `sub_00372180`, the PFB flush poll |
+| The GPU thread | 88% | Little: this is the walk of the pushbuffer and the renderer. About 16% was the benchmark's own GPU timing. |
+| The graphics driver's threads | 24% and 8% | Not known |
+| The kernel timer thread | 6% | Not known |
+
+After each piece of a frame the game sets the flush bit and reads it again and again, with no pause in between, until the GPU thread clears it. That happens about
+30 times a frame. When the GPU thread sleeps, as it does for the frame rate limit, the game goes on asking. This explains why the limit
+saved power on the graphics card and hardly any on the processor.
+
+*The model.* A test program outside the project plays both threads: 30 pieces a frame, each with 60 us of game work and 190 us of
+GPU thread work on average, as in the profile. It uses the framework's real wait modules. The power is that of the two cores they are pinned to
+(Ryzen 7 9800X3D), from the processor's own energy counters. Medians of two or three runs of 1.2 to 1.5 seconds; another program was using a third core:
+
+| Case | How the game thread waits | Frames/s | Its time, cores | Its core | Both cores |
+| --- | --- | --- | --- | --- | --- |
+| Limit at 144 | Poll (today) | 142 | 1.00 | 8.6 W | 11.5 W |
+| | Event | 142 | 0.26 | 1.8 W | 4.9 W |
+| Limit at 60 | Poll | 60 | 0.99 | 9.8 W | 11.2 W |
+| | Event | 60 | 0.12 | 1.4 W | 2.5 W |
+| No limit, the GPU thread is the slower one | Poll | 169 | 0.99 | 7.8 W | 11.6 W |
+| | Event | 168 | 0.34 | 1.7 W | 5.2 W |
+| No limit, both equal (120 and 120 us) | Poll | 197 | 0.99 | 4.9 W | 8.4 W |
+| | Event | 196 | 0.72 | 2.5 W | 6.0 W |
+| No limit, the game thread is the slower one (190 and 40 us) | Poll | 172 | 1.00 | 3.1 W | 7.7 W |
+| | Event | 170 | 0.95 | 3.0 W | 7.7 W |
+
+- *Speed:* the differences of up to 1.5% are within what the runs vary.
+- *Evenness:* at 100 frames/s, with time to spare, the slowest 1% of frames are the same (10.4 and 10.5 ms). At 144, which the
+  GPU thread only just reaches, they are 7.8 ms with the poll and 8.9 ms with the event (four runs of 2 seconds).
+- *Other ways tried:* polling 10 to 50 us before sleeping gains nothing. A pause instruction in the poll saves half. AMD's wait on a memory address (`MWAITX`)
+  saves as much as the event, but exists on AMD only, and Windows still counts the thread as busy.
+- *The GPU thread's own idle wait* (`RECOMP_NV2A_IDLE_WAIT=1`) saves nothing when that thread has enough to do. It saves about 3 W where the game
+  thread is the slower one, and costs about 3% of the speed there.
+
+These are figures of the model, not of the game. Its work is arithmetic only, and a handheld's processor sleeps and wakes differently. The authors of the
+related upstream [#400](https://github.com/sp00nznet/xboxrecomp/pull/400) report 30 to 40% less processor time for another game on a Steam Deck, and in
+some scenes a longer slowest 1% of frames.
+
+*Fixed on the way: the sleeping wait would have closed the game after the computer slept.* It gives up after 30 seconds, by a clock that goes on
+while the computer sleeps or the process is suspended. The game thread is in this wait most of the time, so a handheld that wakes up would often have ended the game
+with "acknowledgement timed out". A fixture that suspends the waiting thread for longer than the limit reproduced it. Since patch 0072 one pass of the wait
+counts for at most 100 ms, so only time really spent waiting leads to the error. A handshake that is really stuck still stops the program after 30 seconds. The
+polling loop never had such a limit. Real sleep of a computer has not been tested.
+
+*The comparison in the game* can be made in one session: `RECOMP_PFB_FLUSH_COMPARE=<seconds>` (patch 0073) takes turns between the poll and the event
+([USER_GUIDE](USER_GUIDE.md#experimental-nv2a-wait-and-segment-options)). It has only been used in its fixture so far.
+
 ## 2026-12-31 A frame rate limit at the screen's refresh rate
 
 **With VSync on, both renderers went on drawing frames that the window never showed. The new option Frame rate limit
@@ -70,7 +128,7 @@ not matched, and these are flips, not distinct world frames:
 With the limit no second had more than 145 flips. Both with and without it there were seconds of about 87, where the game itself was slower. The power is that of the
 whole card and the whole processor package, with everything else that runs on the computer. The idle card takes 27 W and the processor about 24 W. The
 card's saving is clear in both directions. The processor's is small: the game keeps about two cores busy, although by these
-rates the renderer should be waiting for a quarter of the time or more. What they do in that time has not been looked at. The log has no errors, and the program ended normally.
+rates the renderer should be waiting for a quarter of the time or more. The cause is a [polling loop](#2026-12-31-what-the-processor-does-while-the-renderer-waits). The log has no errors, and the program ended normally.
 
 *Not known:* heat; a handheld's own power and screen; variable refresh rate; a
 screen that changes its rate while the game runs, which was only tested with a made-up clock; and a

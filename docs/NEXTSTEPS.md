@@ -19,10 +19,13 @@ changes), 0065 (the staged walk reports its position before every command),
 0066 (a window overlay, with options that change while the game runs),
 0067 (the audio output opens again after the device is lost), 0068 (no depth is
 written while the depth test is off), 0069 (a clear of depth alone reaches the GPU renderers)
-0070 (frames can be recorded and replayed) and 0071 (the CPU rasterizer's fill rule),
-with presenter-capture fixture stubs added to 0052 and 0057. 0059-0071 change
+0070 (frames can be recorded and replayed), 0071 (the CPU rasterizer's fill rule),
+0072 (the flush wait's limit ignores the time a computer sleeps) and 0073 (a comparison of the flush waits in one session),
+with presenter-capture fixture stubs added to 0052 and 0057. 0059-0073 change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0071 was
+regeneration. The tree before 0073 was
+`16e14b5160fdf78980693f30ca1f74c263c10f69`, before 0072
+`fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6`, before 0071
 `b416c5ec4cb85e6cd7adc6bbec9d9803a139e5c2`, before 0070
 `c8656d4eabdb9ee90b17940280048cb4d5d1439e`, before 0069
 `4440f8b133173143d70e0849791a47c9c89d5640`, before 0068
@@ -855,7 +858,11 @@ changes slightly. Every new option is off by default.
     ([FINDINGS](FINDINGS.md#2026-12-31-a-frame-rate-limit-at-the-screens-refresh-rate)).
     *In the game 2026-12-31:* one Direct3D 11 session switched it off, on, off and on. It held 144 Hz and saved about 7 W on the graphics card, but
     little on the processor, where the game keeps about two cores busy while the renderer waits.
-    *Open:* the user's judgement of the feel; what those two cores do, since a handheld would gain most there; then a handheld. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
+    *Found 2026-12-31:* a large part of that is the game's polling for the PFB flush. In a model of the two threads, sleeping instead
+    (`RECOMP_PFB_FLUSH_WAIT=1`, built in November, off by default) saves 6 to 9 W at the same speed while the GPU thread is the slower one, as in the profile
+    ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)). The wait now also survives a computer that sleeps (patch 0072).
+    *Open:* one session with `RECOMP_PFB_FLUSH_COMPARE` to measure it in the game; then the user's decision whether it becomes the default, which
+    PERFPLAN Phase 4 asks for; the user's judgement of the limit's feel; then a handheld. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
     do not reach the full one.
     *Gate:* a test shows that flips follow the refresh rate, with
     steady spacing, and that a frame longer than a refresh is not slowed down further (done); the user tries it in the game.

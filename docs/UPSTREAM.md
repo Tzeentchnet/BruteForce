@@ -45,7 +45,7 @@ A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
 and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patches
-0062 to 0071 have since changed the tree; see NEXTSTEPS.)
+0062 to 0073 have since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -1374,6 +1374,9 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     waitable timer or until a KickOff wakes it. Blood Wake's `bw_ack_idle`
     is prior art.
     *Tests:* latency from PUT to walk start, and an idle CPU-time bound.
+    *Evidence* (2026-12-31, a model of the two threads): the local form, `RECOMP_NV2A_IDLE_WAIT=1` (patch 0045), saves nothing while the GPU thread has
+    enough to do. Where the title's thread is the slower one it saves about 3 W and costs about 3% of the speed.
+    *Overlap:* open [#513](https://github.com/sp00nznet/xboxrecomp/pull/513) (`RECOMP_GPU_REST=1`), checked 2026-12-31.
 
 17. **Signal the PFB flush acknowledgement.**
     *Problem:* XDK KickOff sets bit 16 of `0x100410` and spins until it
@@ -1398,6 +1401,14 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     [0042-bounded-nv2a-diagnostics.patch](../patches/xboxrecomp/0042-bounded-nv2a-diagnostics.patch)
     adds default-off, at-most-eight prolonged-wait reports without clearing
     the bit or altering the acknowledgement.
+    [0072-flush-wait-limit-ignores-sleep.patch](../patches/xboxrecomp/0072-flush-wait-limit-ignores-sleep.patch)
+    (2026-12-31) is a plain bug fix of the 30-second limit from 0045. It went by a clock that goes on while the computer sleeps or the process is
+    suspended, so a wake-up during the wait ended the program. One pass of the wait now counts for at most 100 ms. The `suspended` fixture
+    suspends the waiting thread for longer than the limit; it failed before the fix, and a stuck handshake still stops (`deadline`).
+    [0073-compare-flush-waits.patch](../patches/xboxrecomp/0073-compare-flush-waits.patch) adds the default-off diagnostic
+    `RECOMP_PFB_FLUSH_COMPARE=<seconds>`, which takes turns between polling and the event wait, so that one session of a title measures both in one scene.
+    *Power* (2026-12-31, a model of the two threads, not a title): the polling thread's core draws 8 to 10 W and the waiting one's 1 to 2 W at the same
+    speed, while the GPU thread is the slower one ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)).
     *Tests:* five native helper cases and six project wrapper cases cover
     disabled, normal, spurious, lost-event/timer recovery, reuse, flip-held
     and invalid-value behavior. Fence/semaphore, interrupt, PGRAPH trap,
@@ -1417,7 +1428,11 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     concerns pre-snapshot readback and does not overlap. Rechecked
     2026-12-22: open [#400](https://github.com/sp00nznet/xboxrecomp/pull/400)
     now notifies from this acknowledgement and supersedes 0036's private
-    event, but not its 200 us backstop, safe point or diagnostics.
+    event, but not its 200 us backstop, safe point or diagnostics. Rechecked
+    2026-12-31: #400 is unchanged and has no such 30-second limit, so 0072 concerns only this project's wait.
+    [#520](https://github.com/sp00nznet/xboxrecomp/pull/520) answered the flush at the register write and let
+    the GPU thread sleep; its author closed it on 2026-12-25 in favor of #513 and #400. Completing the flush at the write is the
+    shortcut that PERFPLAN rules out here.
     *Before filing:* do not file a competing primitive; build on #400. If the
     campaign is resumed, run and review
     poll/event/poll/event/poll/event, explain the timer/recheck counts and

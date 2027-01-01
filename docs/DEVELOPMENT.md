@@ -1120,7 +1120,9 @@ case runs the same exact rewrite fixture with `RECOMP_GPU_TEX_INDEX=0` and
 checks logical-range registration/reuse and mapping reset; `nv2a_ffp_backend`
 checks checked CPU decoding, input/output overlap and bounded verification
 skips; `nv2a_pfb_flush` checks diagnostic
-bounds and the real handshake; `display_awake` substitutes window and power
+bounds, the real handshake, and on Windows that a waiter suspended for longer than the limit
+goes on waiting (patch 0072), and that `RECOMP_PFB_FLUSH_COMPARE` takes turns between the polling and the
+event wait (patch 0073); `display_awake` substitutes window and power
 APIs. These do not prove retail behavior, unsynchronized write coherence,
 real display policy or actual device loss.
 

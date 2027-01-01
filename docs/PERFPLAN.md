@@ -745,6 +745,12 @@ counters, and the CPU reference before applying any gate. The matrix is
 currently deferred: do not schedule it as active work, and leave all three
 switches default-off with G2–G5 unclaimed.
 
+*Power, 2026-12-31:* a model of the two threads shows a reason for step 1 other than speed. The title's poll draws 8 to 10 W on its
+core and the event wait 1 to 2 W, at the same speed, while the GPU thread is the slower one
+([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)). One session with
+`RECOMP_PFB_FLUSH_COMPARE` can measure that in the game without the 24 runs. Turning the switch on by default, always or only with the frame rate limit, remains a project
+decision for the user. Step 2 gains nothing while the GPU thread has enough to do.
+
 1. **Event-driven flush acknowledgement.** Identify the KickOff routine
    containing or calling the PFB flush poll at `0x00372180`. Replace its
    polling with a wait on an event that the ack path signals when it clears

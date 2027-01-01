@@ -185,7 +185,9 @@ again) `555a11b6461a9b78ba9b1b5a10328e39d801e9f1`, with 0068 (no depth is writte
 while the depth test is off) `4440f8b133173143d70e0849791a47c9c89d5640`, with 0069 (a
 clear of depth alone reaches the GPU renderers) `c8656d4eabdb9ee90b17940280048cb4d5d1439e`, and with 0070 (frames can be
 recorded and replayed) `b416c5ec4cb85e6cd7adc6bbec9d9803a139e5c2`, and with 0071 (the CPU rasterizer's fill
-rule) `fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6`.
+rule) `fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6`, and with 0072 (the flush wait's limit
+ignores the time a computer sleeps) `16e14b5160fdf78980693f30ca1f74c263c10f69`, and with 0073 (a comparison of the flush waits in one session)
+`c4bce2db2f3808eb600895081e6a49fb1d798b9d`.
 
 The preceding v0.18.0 pin (`37b61d589168adee3680fabd51805ee81427bf07`, 47
 patches, tree `a4ff697fa73b7b17347f6dc277a8d58bec6afc96`) passed its clean

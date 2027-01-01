@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLKIT_DIR = ROOT / ".deps" / "xboxrecomp"
 TOOLKIT_URL = "https://github.com/sp00nznet/xboxrecomp.git"
 TOOLKIT_BASE = "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2"
-TOOLKIT_TREE = "fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6"
+TOOLKIT_TREE = "c4bce2db2f3808eb600895081e6a49fb1d798b9d"
 LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0002-model-wbinvd.patch",
     ROOT / "patches" / "xboxrecomp" / "0003-synchronize-semaphore-target.patch",
@@ -80,6 +80,8 @@ LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0069-depth-clear-without-color-surface.patch",
     ROOT / "patches" / "xboxrecomp" / "0070-record-and-replay-frames.patch",
     ROOT / "patches" / "xboxrecomp" / "0071-top-left-fill-rule.patch",
+    ROOT / "patches" / "xboxrecomp" / "0072-flush-wait-limit-ignores-sleep.patch",
+    ROOT / "patches" / "xboxrecomp" / "0073-compare-flush-waits.patch",
 )
 
 # v0.19.0 includes #371 and #365, which retired local patches 0037 and 0046.

@@ -138,6 +138,8 @@ North American executable.
   shows, on both hardware renderers. In synthetic tests usually at least 96% of a 144 Hz screen's refreshes then show one
   new frame, and slower frames are not slowed down further. In one run of the game it held 144 Hz and
   took about 7 W of 72 off the graphics card, and little off the processor ([FINDINGS](FINDINGS.md#2026-12-31-a-frame-rate-limit-at-the-screens-refresh-rate)).
+  A large part of the latter is explained: the game polls for the GPU thread at full speed. An existing test switch that sleeps instead saves 6 to 9 W in a model of the two
+  threads at the load of the profile, but has not been measured in the game and is off ([FINDINGS](FINDINGS.md#2026-12-31-what-the-processor-does-while-the-renderer-waits)).
   On a fast GPU a lower resolution does not make the game faster. In one still
   tutorial scene, an RTX 5070 needed 5.0 ms per frame at 720, 960 and 1440
   lines and 5.1 ms at 2160, while each frame took 30 ms because of the CPU

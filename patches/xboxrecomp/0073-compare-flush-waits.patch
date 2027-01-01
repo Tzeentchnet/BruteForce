@@ -1,0 +1,240 @@
+diff --git a/docs/runtime/environment-variables.md b/docs/runtime/environment-variables.md
+index fba05fa..d2d377a 100644
+--- a/docs/runtime/environment-variables.md
++++ b/docs/runtime/environment-variables.md
+@@ -91,6 +91,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
+ | `RECOMP_PB_SCAN` | off | Read-only survey of the pushbuffer; ranks what is not implemented. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
+ | `RECOMP_PB_WALK=dma` | off | Walks the pushbuffer as the DMA engine does, which delivers D3D's software-method interrupt. | `nv2a_pb_scan.c` |
+ | `RECOMP_PFB_FLUSH_WAIT=1` | off | Waits for the real PFB acknowledgement with an event and 200 µs IRQ backstop; aborts after 30 seconds of waiting, not counting time in which the computer sleeps, without clearing the busy bit. A title must call the wait API at its actual flush site. | `nv2a_pfb_flush.c` |
++| `RECOMP_PFB_FLUSH_COMPARE=<seconds>` | off | With `RECOMP_PFB_FLUSH_WAIT=1`, takes turns of that length (up to 600) between polling the register and the event wait, and logs when each turn starts, to measure both in one session. | `nv2a_pfb_flush.c` |
+ | `RECOMP_NV2A_IDLE_WAIT=1` | off | Waits independently when the NV2A worker is idle, with a retained wake event and 200 µs timer backstop. | `nv2a_idle_wait.c` |
+ | `RECOMP_NV2A_SEGMENTS=1` | off | Windows-only guarded, bounded queue of producer-published PUTs. Requires `RECOMP_PB_EXEC`, `RECOMP_PB_WALK=staged`, `RECOMP_PGRAPH_IRQ=1`, and a title integration that intercepts real PUT stores. Unsupported writes, resets and queue timeouts abort rather than skipping work. | `nv2a_segments.c`, `nv2a_user_page.c` |
+ | `RECOMP_NV2A_TRACE` | off | Shows whether `DMA_PUT` moves at all. | `xbox_memory_layout.c` |
+diff --git a/src/kernel/nv2a_pfb_flush.c b/src/kernel/nv2a_pfb_flush.c
+index a31a3d7..1bd6806 100644
+--- a/src/kernel/nv2a_pfb_flush.c
++++ b/src/kernel/nv2a_pfb_flush.c
+@@ -5,11 +5,11 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ 
+ #if !defined(_WIN32)
+ #include <errno.h>
+ #include <pthread.h>
+-#include <time.h>
+ #endif
+ 
+ #define PFB_FLUSH_BACKSTOP_NS 200000u
+@@ -43,6 +43,7 @@ static volatile LONG s_last_report_ms;
+ static volatile LONG s_wait_diag;
+ static volatile LONG s_wait_diag_reports;
+ static volatile LONG s_last_flip_held = -1;
++static uint64_t s_compare_ms, s_compare_started;
+ 
+ static void counter_increment(volatile LONGLONG *counter)
+ {
+@@ -87,6 +88,57 @@ static int parse_wait_diag(void)
+     abort();
+ }
+ 
++static uint64_t unix_ms(void)
++{
++    struct timespec now;
++
++    if (timespec_get(&now, TIME_UTC) != TIME_UTC)
++        return 0;
++    return (uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u;
++}
++
++/* RECOMP_PFB_FLUSH_COMPARE=<seconds>: take turns of that length between polling
++ * the register, as a title does without the wait, and the wait itself. One
++ * session then measures both in the same scene. */
++static void parse_compare(int enabled)
++{
++    const char *value = getenv("RECOMP_PFB_FLUSH_COMPARE");
++    char *end;
++    unsigned long seconds;
++
++    if (!value || !*value || strcmp(value, "0") == 0)
++        return;
++    seconds = strtoul(value, &end, 10);
++    if (value[0] < '0' || value[0] > '9' || *end || seconds > 600) {
++        fprintf(stderr, "[PFB-WAIT] RECOMP_PFB_FLUSH_COMPARE must be 0 to 600 seconds\n");
++        fflush(stderr);
++        abort();
++    }
++    if (!enabled) {
++        fprintf(stderr, "[PFB-WAIT] RECOMP_PFB_FLUSH_COMPARE needs RECOMP_PFB_FLUSH_WAIT=1\n");
++        fflush(stderr);
++        abort();
++    }
++    s_compare_started = unix_ms();
++    s_compare_ms = (uint64_t)seconds * 1000u;
++}
++
++/* Whether this is a polling turn. Each turn is logged with the time it starts. */
++static int polling_turn(void)
++{
++    static volatile LONG logged = -1;
++    uint64_t now = unix_ms();
++    LONG turn = now < s_compare_started
++        ? 0 : (LONG)((now - s_compare_started) / s_compare_ms);
++
++    if (turn != logged && InterlockedExchange(&logged, turn) != turn) {
++        fprintf(stderr, "[PFB-COMPARE] turn %ld at %llu: %s\n", (long)turn,
++                (unsigned long long)now, turn & 1 ? "event" : "poll");
++        fflush(stderr);
++    }
++    return !(turn & 1);
++}
++
+ static int reserve_wait_diag_report(void)
+ {
+     LONG count = InterlockedCompareExchange(&s_wait_diag_reports, 0, 0);
+@@ -130,6 +182,7 @@ static BOOL CALLBACK pfb_flush_init(PINIT_ONCE once, PVOID parameter,
+                         "(200 us IRQ backstop)\n");
+         fflush(stderr);
+     }
++    parse_compare(enabled);
+     InterlockedExchange(&s_wait_diag, diagnostic);
+     InterlockedExchange(&s_enabled, enabled);
+     return TRUE;
+@@ -229,6 +282,7 @@ static void pfb_flush_init(void)
+                         "(200 us IRQ backstop)\n");
+         fflush(stderr);
+     }
++    parse_compare(enabled);
+     InterlockedExchange(&s_wait_diag, diagnostic);
+     InterlockedExchange(&s_enabled, enabled);
+ }
+@@ -355,6 +409,11 @@ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
+         abort();
+     }
+ 
++    if (s_compare_ms && polling_turn()) {
++        while (*reg & NV2A_PFB_FLUSH_BUSY_MASK)
++            ;
++        return;
++    }
+     counter_increment(&s_waits);
+     diagnostic = InterlockedCompareExchange(&s_wait_diag, 0, 0) == 1;
+     previous = GetTickCount();
+diff --git a/tests/nv2a_pfb_flush/CMakeLists.txt b/tests/nv2a_pfb_flush/CMakeLists.txt
+index b1267e2..37a0f5a 100644
+--- a/tests/nv2a_pfb_flush/CMakeLists.txt
++++ b/tests/nv2a_pfb_flush/CMakeLists.txt
+@@ -17,6 +17,9 @@ target_compile_definitions(nv2a_pfb_flush_diag_test PRIVATE
+     NV2A_PFB_DIAG_INTERVAL_MS=1 NV2A_PFB_WAIT_LIMIT_MS=50)
+ target_link_libraries(nv2a_pfb_flush_diag_test PRIVATE platform)
+ enable_testing()
++add_test(NAME nv2a_pfb_flush_compare_refused
++    COMMAND ${CMAKE_COMMAND} -DTEST_EXEC=$<TARGET_FILE:nv2a_pfb_flush_test>
++            -P ${CMAKE_CURRENT_SOURCE_DIR}/check_compare.cmake)
+ if(WIN32)
+     # A limit above the most that one interrupted pass may count.
+     add_executable(nv2a_pfb_flush_suspend_test
+@@ -28,7 +31,7 @@ if(WIN32)
+     target_link_libraries(nv2a_pfb_flush_suspend_test PRIVATE platform)
+     add_test(NAME nv2a_pfb_flush_suspended COMMAND nv2a_pfb_flush_suspend_test suspended)
+ endif()
+-foreach(mode IN ITEMS disabled normal spurious timeout reuse)
++foreach(mode IN ITEMS disabled normal spurious timeout reuse compare)
+     add_test(NAME nv2a_pfb_flush_${mode}
+              COMMAND nv2a_pfb_flush_test ${mode})
+ endforeach()
+diff --git a/tests/nv2a_pfb_flush/check_compare.cmake b/tests/nv2a_pfb_flush/check_compare.cmake
+new file mode 100644
+index 0000000..17361fe
+--- /dev/null
++++ b/tests/nv2a_pfb_flush/check_compare.cmake
+@@ -0,0 +1,16 @@
++foreach(case IN ITEMS "compare-bad=must be 0 to 600 seconds"
++                      "compare-alone=needs RECOMP_PFB_FLUSH_WAIT=1")
++    string(FIND "${case}" "=" at)
++    string(SUBSTRING "${case}" 0 ${at} mode)
++    math(EXPR at "${at} + 1")
++    string(SUBSTRING "${case}" ${at} -1 message)
++    execute_process(COMMAND "${TEST_EXEC}" ${mode}
++        RESULT_VARIABLE result OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 5)
++    if("${result}" STREQUAL "0")
++        message(FATAL_ERROR "${mode} was accepted: ${out}\n${err}")
++    endif()
++    string(FIND "${err}" "${message}" found)
++    if(found EQUAL -1)
++        message(FATAL_ERROR "${mode} did not say why it stopped: ${err}")
++    endif()
++endforeach()
+diff --git a/tests/nv2a_pfb_flush/test_main.c b/tests/nv2a_pfb_flush/test_main.c
+index 2767f9f..33403b6 100644
+--- a/tests/nv2a_pfb_flush/test_main.c
++++ b/tests/nv2a_pfb_flush/test_main.c
+@@ -139,6 +139,37 @@ static void test_reuse(void)
+     }
+ }
+ 
++/* One-second turns, polling first. Only the wait runs safe points, so they tell
++ * which of the two a call used; calls near the end of a turn prove nothing. */
++static void test_compare(void)
++{
++    DWORD started = GetTickCount(), at;
++    int polls = 0, waits = 0, wrong = 0;
++
++    while ((at = GetTickCount() - started) < 2500) {
++        HANDLE thread = start_wait(0);
++
++        Sleep(5);
++        if (s_completed)
++            wrong++;
++        nv2a_pfb_flush_ack(&s_reg, 0);
++        if (WaitForSingleObject(thread, 5000) != WAIT_OBJECT_0)
++            abort();
++        CloseHandle(thread);
++        if (at % 1000 < 150 || at % 1000 > 850)
++            continue;
++        if (at / 1000 % 2) {
++            waits++;
++            wrong += s_safe_points == 0;
++        } else {
++            polls++;
++            wrong += s_safe_points != 0;
++        }
++    }
++    check(polls >= 10 && waits >= 5, "both ways of waiting had their turns");
++    check(!wrong, "each turn uses its own way, and both wait for the bit");
++}
++
+ #if defined(_WIN32)
+ /* A computer that sleeps, or a process that is suspended, stops both sides of
+  * the handshake while the clock moves on. That time is not a stuck GPU. */
+@@ -174,6 +205,20 @@ int main(int argc, char **argv)
+         (void)nv2a_pfb_flush_wait_enabled();
+         return 0;
+     }
++    if (strncmp(mode, "compare", 7) == 0) {
++#if defined(_WIN32)
++        if (_putenv_s("RECOMP_PFB_FLUSH_COMPARE",
++                      strcmp(mode, "compare-bad") == 0 ? "1x" : "1") != 0)
++#else
++        if (setenv("RECOMP_PFB_FLUSH_COMPARE",
++                   strcmp(mode, "compare-bad") == 0 ? "1x" : "1", 1) != 0)
++#endif
++            abort();
++        if (strcmp(mode, "compare-alone") == 0) {
++            (void)nv2a_pfb_flush_wait_enabled();
++            return 0;
++        }
++    }
+     if (strcmp(mode, "disabled") == 0) {
+         set_option("0");
+         check(!nv2a_pfb_flush_wait_enabled(),
+@@ -189,6 +234,8 @@ int main(int argc, char **argv)
+             test_timeout();
+         else if (strcmp(mode, "reuse") == 0)
+             test_reuse();
++        else if (strcmp(mode, "compare") == 0)
++            test_compare();
+ #if defined(_WIN32)
+         else if (strcmp(mode, "suspended") == 0)
+             test_suspended();

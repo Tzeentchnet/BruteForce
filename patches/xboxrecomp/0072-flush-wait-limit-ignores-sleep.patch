@@ -1,0 +1,153 @@
+diff --git a/docs/runtime/environment-variables.md b/docs/runtime/environment-variables.md
+index 5a80277..fba05fa 100644
+--- a/docs/runtime/environment-variables.md
++++ b/docs/runtime/environment-variables.md
+@@ -90,7 +90,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
+ | `RECOMP_PB_EXEC` | off | Executes the title's pushbuffer. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
+ | `RECOMP_PB_SCAN` | off | Read-only survey of the pushbuffer; ranks what is not implemented. | `nv2a_pb_scan.c`, `xbox_memory_layout.c` |
+ | `RECOMP_PB_WALK=dma` | off | Walks the pushbuffer as the DMA engine does, which delivers D3D's software-method interrupt. | `nv2a_pb_scan.c` |
+-| `RECOMP_PFB_FLUSH_WAIT=1` | off | Waits for the real PFB acknowledgement with an event and 200 µs IRQ backstop; aborts after 30 seconds without clearing the busy bit. A title must call the wait API at its actual flush site. | `nv2a_pfb_flush.c` |
++| `RECOMP_PFB_FLUSH_WAIT=1` | off | Waits for the real PFB acknowledgement with an event and 200 µs IRQ backstop; aborts after 30 seconds of waiting, not counting time in which the computer sleeps, without clearing the busy bit. A title must call the wait API at its actual flush site. | `nv2a_pfb_flush.c` |
+ | `RECOMP_NV2A_IDLE_WAIT=1` | off | Waits independently when the NV2A worker is idle, with a retained wake event and 200 µs timer backstop. | `nv2a_idle_wait.c` |
+ | `RECOMP_NV2A_SEGMENTS=1` | off | Windows-only guarded, bounded queue of producer-published PUTs. Requires `RECOMP_PB_EXEC`, `RECOMP_PB_WALK=staged`, `RECOMP_PGRAPH_IRQ=1`, and a title integration that intercepts real PUT stores. Unsupported writes, resets and queue timeouts abort rather than skipping work. | `nv2a_segments.c`, `nv2a_user_page.c` |
+ | `RECOMP_NV2A_TRACE` | off | Shows whether `DMA_PUT` moves at all. | `xbox_memory_layout.c` |
+diff --git a/src/kernel/nv2a_pfb_flush.c b/src/kernel/nv2a_pfb_flush.c
+index 3660e12..a31a3d7 100644
+--- a/src/kernel/nv2a_pfb_flush.c
++++ b/src/kernel/nv2a_pfb_flush.c
+@@ -19,6 +19,11 @@
+ #ifndef NV2A_PFB_WAIT_LIMIT_MS
+ #define NV2A_PFB_WAIT_LIMIT_MS 30000u
+ #endif
++/* The most one pass adds to the time waited. A pass is a 200 us timer wait, so
++ * a much longer one is a computer that slept or a process that was suspended:
++ * the thread that acknowledges did not run either, and a clock that moved on
++ * without both says nothing about a stuck handshake. */
++#define PFB_FLUSH_STEP_MS 100u
+ 
+ enum PfbWake {
+     PFB_WAKE_EVENT,
+@@ -340,7 +345,7 @@ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
+                          Nv2aPfbFlushSafePoint safe_point)
+ {
+     int diagnostic;
+-    DWORD started, last;
++    DWORD previous, waited = 0, reported = 0;
+     if (!reg || !safe_point) {
+         fprintf(stderr, "[PFB-WAIT] flush register and safe point are required\n");
+         abort();
+@@ -352,7 +357,7 @@ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
+ 
+     counter_increment(&s_waits);
+     diagnostic = InterlockedCompareExchange(&s_wait_diag, 0, 0) == 1;
+-    started = last = GetTickCount();
++    previous = GetTickCount();
+     while ((uint32_t)InterlockedCompareExchange((volatile LONG *)reg, 0, 0)
+            & NV2A_PFB_FLUSH_BUSY_MASK) {
+         enum PfbWake wake = pfb_flush_wait_once();
+@@ -371,22 +376,26 @@ void nv2a_pfb_flush_wait(volatile uint32_t *reg,
+         if ((uint32_t)InterlockedCompareExchange((volatile LONG *)reg, 0, 0)
+             & NV2A_PFB_FLUSH_BUSY_MASK) {
+             DWORD now = GetTickCount();
+-            if ((DWORD)(now - started) >= NV2A_PFB_WAIT_LIMIT_MS) {
++            DWORD step = now - previous;
++
++            previous = now;
++            waited += step < PFB_FLUSH_STEP_MS ? step : PFB_FLUSH_STEP_MS;
++            if (waited >= NV2A_PFB_WAIT_LIMIT_MS) {
+                 fprintf(stderr, "[PFB-WAIT] acknowledgement timed out after %lu ms:"
+                                 " register=%08X last_flip_hold=%ld; busy bit remains set\n",
+-                        (unsigned long)(DWORD)(now - started),
++                        (unsigned long)waited,
+                         (unsigned)InterlockedCompareExchange((volatile LONG *)reg, 0, 0),
+                         (long)InterlockedCompareExchange(&s_last_flip_held, 0, 0));
+                 fflush(stderr);
+                 abort();
+             }
+-            if (diagnostic && (DWORD)(now - last) >= NV2A_PFB_DIAG_INTERVAL_MS) {
+-                last = now;
++            if (diagnostic && waited - reported >= NV2A_PFB_DIAG_INTERVAL_MS) {
++                reported = waited;
+                 if (reserve_wait_diag_report()) {
+                     fprintf(stderr, "[NV2A-WAIT] PFB flush still busy after %lu ms:"
+                                     " register=%08X last_flip_hold=%ld waits=%lld acks=%lld"
+                                     " rechecks=%lld%s\n",
+-                            (unsigned long)(DWORD)(now - started), (unsigned)*reg,
++                            (unsigned long)waited, (unsigned)*reg,
+                             (long)InterlockedCompareExchange(&s_last_flip_held, 0, 0),
+                             (long long)counter_read(&s_waits),
+                             (long long)counter_read(&s_acks),
+diff --git a/tests/nv2a_pfb_flush/CMakeLists.txt b/tests/nv2a_pfb_flush/CMakeLists.txt
+index 3ddd7f9..b1267e2 100644
+--- a/tests/nv2a_pfb_flush/CMakeLists.txt
++++ b/tests/nv2a_pfb_flush/CMakeLists.txt
+@@ -17,6 +17,17 @@ target_compile_definitions(nv2a_pfb_flush_diag_test PRIVATE
+     NV2A_PFB_DIAG_INTERVAL_MS=1 NV2A_PFB_WAIT_LIMIT_MS=50)
+ target_link_libraries(nv2a_pfb_flush_diag_test PRIVATE platform)
+ enable_testing()
++if(WIN32)
++    # A limit above the most that one interrupted pass may count.
++    add_executable(nv2a_pfb_flush_suspend_test
++        test_main.c
++        ../../src/kernel/nv2a_pfb_flush.c)
++    target_include_directories(nv2a_pfb_flush_suspend_test PRIVATE ../../src ../../src/kernel)
++    target_compile_definitions(nv2a_pfb_flush_suspend_test PRIVATE
++        NV2A_PFB_WAIT_LIMIT_MS=1000)
++    target_link_libraries(nv2a_pfb_flush_suspend_test PRIVATE platform)
++    add_test(NAME nv2a_pfb_flush_suspended COMMAND nv2a_pfb_flush_suspend_test suspended)
++endif()
+ foreach(mode IN ITEMS disabled normal spurious timeout reuse)
+     add_test(NAME nv2a_pfb_flush_${mode}
+              COMMAND nv2a_pfb_flush_test ${mode})
+diff --git a/tests/nv2a_pfb_flush/test_main.c b/tests/nv2a_pfb_flush/test_main.c
+index a4b0105..2767f9f 100644
+--- a/tests/nv2a_pfb_flush/test_main.c
++++ b/tests/nv2a_pfb_flush/test_main.c
+@@ -6,6 +6,10 @@
+ #include <string.h>
+ #include <signal.h>
+ 
++#ifndef NV2A_PFB_WAIT_LIMIT_MS
++#define NV2A_PFB_WAIT_LIMIT_MS 30000u
++#endif
++
+ static volatile uint32_t s_reg;
+ static volatile LONG s_started;
+ static volatile LONG s_completed;
+@@ -135,6 +139,25 @@ static void test_reuse(void)
+     }
+ }
+ 
++#if defined(_WIN32)
++/* A computer that sleeps, or a process that is suspended, stops both sides of
++ * the handshake while the clock moves on. That time is not a stuck GPU. */
++static void test_suspended(void)
++{
++    HANDLE thread = start_wait(0);
++
++    Sleep(5);
++    check(SuspendThread(thread) != (DWORD)-1, "the waiter can be suspended");
++    Sleep(NV2A_PFB_WAIT_LIMIT_MS + 200u);
++    check(ResumeThread(thread) != (DWORD)-1, "the waiter can be resumed");
++    Sleep(20);
++    check(!s_completed && (s_reg & NV2A_PFB_FLUSH_BUSY_MASK),
++          "time spent suspended neither ends the wait nor counts as a stall");
++    nv2a_pfb_flush_ack(&s_reg, 0);
++    join_wait(thread);
++}
++#endif
++
+ static void deadline_abort(int sig)
+ {
+     (void)sig;
+@@ -166,6 +189,10 @@ int main(int argc, char **argv)
+             test_timeout();
+         else if (strcmp(mode, "reuse") == 0)
+             test_reuse();
++#if defined(_WIN32)
++        else if (strcmp(mode, "suspended") == 0)
++            test_suspended();
++#endif
+         else if (strcmp(mode, "deadline") == 0) {
+             signal(SIGABRT, deadline_abort);
+             s_reg = NV2A_PFB_FLUSH_BUSY_MASK;

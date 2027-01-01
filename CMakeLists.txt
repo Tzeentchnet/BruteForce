@@ -240,7 +240,8 @@ add_executable(bruteforce_pfb_flush_test EXCLUDE_FROM_ALL
     "${XBOXRECOMP_DIR}/tests/nv2a_pfb_flush/test_main.c"
     "${XBOXRECOMP_DIR}/src/kernel/nv2a_pfb_flush.c")
 target_compile_definitions(bruteforce_pfb_flush_test PRIVATE
-    WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
+    NV2A_PFB_WAIT_LIMIT_MS=1000)
 target_include_directories(bruteforce_pfb_flush_test PRIVATE
     "${XBOXRECOMP_DIR}/src"
     "${XBOXRECOMP_DIR}/src/kernel")

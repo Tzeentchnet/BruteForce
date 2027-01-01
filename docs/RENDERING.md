@@ -104,7 +104,7 @@ and [packed-alias investigation](./FINDINGS.md#packed-depthstencil-aliases-and-s
 | Method runs (upstream #365; local patch 0046 retired) | [patch 0008](../patches/xboxrecomp/0008-experimental-pgraph-and-staged-walker.patch), [patch 0025](../patches/xboxrecomp/0025-gpu-audit.patch) |
 | Default-off zero-delay guest-poll backoff | [patch 0047](../patches/xboxrecomp/0047-zero-delay-sleep.patch), [main.c](../src/main.c), [build.py](../tools/build.py) |
 | Default-off null-handle skip in wait-any waits | [patch 0061](../patches/xboxrecomp/0061-wait-any-skip-null.patch), [main.c](../src/main.c), [build.py](../tools/build.py) |
-| Event-driven PFB flush wait | [patch 0036](../patches/xboxrecomp/0036-event-driven-pfb-flush-wait.patch) |
+| Event-driven PFB flush wait | [patch 0036](../patches/xboxrecomp/0036-event-driven-pfb-flush-wait.patch), [patch 0072](../patches/xboxrecomp/0072-flush-wait-limit-ignores-sleep.patch) |
 | Near-plane modes, including HUD-safe | [patch 0011](../patches/xboxrecomp/0011-experimental-program-near-plane.patch), [patch 0029](../patches/xboxrecomp/0029-hud-safe-near-plane.patch) |
 | CPU clear rectangle | [patch 0053](../patches/xboxrecomp/0053-cpu-clear-rect.patch) |
 | Host-owned framebuffer presentation provider | [patch 0048](../patches/xboxrecomp/0048-present-provider.patch) |

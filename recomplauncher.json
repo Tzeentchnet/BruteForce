@@ -170,10 +170,10 @@
     },
     {
       "id": "renderer", "label": "Renderer", "group": "Game",
-      "help": "What draws the game. Direct3D 11 is the safe choice. Vulkan is experimental and needs a Vulkan 1.3 driver; if it can't start, the game says why, and you can choose Direct3D 11 in the launcher.",
+      "help": "What draws the game. Direct3D 11 works on more computers. Vulkan needs a Vulkan 1.3 driver; if it can't start, the game says why, and you can choose Direct3D 11 in the launcher.",
       "choices": [
         { "label": "Direct3D 11", "set": { "settings/renderer": "\"d3d11\"", "settings/hardware_renderer": "\"1\"" } },
-        { "label": "Vulkan (experimental)", "set": { "settings/renderer": "\"vulkan\"", "settings/hardware_renderer": "\"1\"" } },
+        { "label": "Vulkan", "set": { "settings/renderer": "\"vulkan\"", "settings/hardware_renderer": "\"1\"" } },
         { "label": "CPU (slow, for reference)", "set": { "settings/renderer": "\"cpu\"", "settings/hardware_renderer": "\"0\"" } }
       ],
       "defaults": { "settings/renderer": "\"d3d11\"", "settings/hardware_renderer": "\"1\"" }

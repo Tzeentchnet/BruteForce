@@ -13,8 +13,8 @@ European executable is untested. Visual Studio 2026 Build Tools can build
 the project. Unless marked otherwise, the results below were measured on the
 North American executable.
 
-- Direct3D 11 is the current default renderer; the CPU reference remains
-  available. An explicit, non-default Vulkan 1.3 backend now covers
+- Direct3D 11 is the default renderer. Vulkan 1.3 is the other supported one, and the CPU reference remains
+  available. The Vulkan backend covers
   the base and CPU-transformed extended draw contracts, four texture stages,
   register combiners, cube maps, default-off supplied mip chains, exact
   texture caching, compatible color render-target aliases, precise visibility,
@@ -50,8 +50,8 @@ North American executable.
   no-script audio-on trace subsequently opened both Bink logo files and kept
   changing CPU-owned movie frames on the native route. Direct raw-stream fetch and broader scene parity
   remain open.
-  Work toward offering Vulkan as a supported, non-default choice (NEXTSTEPS
-  F-V) has confirmed its option matrix. D3D11-only options set to `1`
+  **Vulkan is a supported, non-default choice since 2026-12-31**, without the "experimental" label
+  ([NEXTSTEPS F-V](NEXTSTEPS.md#f-v-vulkan-as-a-first-class-renderer-choice-planned-2026-12-14)). That work confirmed its option matrix. D3D11-only options set to `1`
   (texture decode, depth and stencil aliases) now stop Vulkan startup with
   a readable reason instead of being ignored. Vulkan now implements 8x
   anisotropic filtering with mipmaps, checked in synthetic tests on NVIDIA
@@ -60,12 +60,12 @@ North American executable.
   rules as D3D11, matching it within 2/255 in synthetic tests on NVIDIA and
   AMD. Two older presentation synchronization defects were fixed in that
   work; one left black blocks on the AMD iGPU. The user has reviewed all three in
-  play, on the RTX 5070 only, and prefers Catmull-Rom (Smooth), the default. Both launchers now offer Vulkan as an experimental
-  renderer with native presentation, disable the options it does not use
+  play, on the RTX 5070 only, and prefers Catmull-Rom (Smooth), the default. Both launchers offer Vulkan
+  with native presentation, disable the options it does not use
   with the reason shown, and report a failed Vulkan start with its stage
   and reason (exit code 122 from `--play`). This is covered by launcher
-  tests; the launcher's play command has also started the game on Vulkan, but
-  the launchers' windows have not. In the first reviewed session (2026-12-31) the
+  tests; the launcher's play command has also started the game on Vulkan. A start with Vulkan from
+  the two launchers' own windows has not been reported; the user decided to skip the one from RecompLauncher. In the first reviewed session (2026-12-31) the
   movies, menus and the start of the tutorial looked right, and then zooming closed the
   game. That is fixed: a second session of five minutes zoomed, went to
   fullscreen and back, restarted from the menu and quit normally, without errors, and
@@ -82,8 +82,7 @@ North American executable.
   ([FINDINGS](FINDINGS.md#2026-12-31-recorded-frames-compared-on-all-three-renderers)).
   In three scripted runs on the RTX 5070, Direct3D 11, Vulkan and Direct3D 11, Vulkan was the faster one: 177 flips a second against 168 and 169 with the camera
   moving, each with a new picture, and 93 against 86 and 84 in the still view. It had to come within 10% of Direct3D 11 (user decision, 2026-12-31). An AMD card was not compared ([FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)).
-  **Vulkan is still marked experimental.** What is left before that
-  can go is a start from each launcher's window. Direct3D 11 remains the default.
+  The Vulkan sessions that the user reviewed were on that one RTX 5070; the integrated Radeon ran scripted play. Intel graphics and handhelds are untried. Direct3D 11 remains the default.
 - A Vulkan-first default with D3D12 startup fallback remains the gated design
   direction. D3D12 and production `auto` selection are not implemented, and
   D3D11 remains selectable through both parity gates.
@@ -120,8 +119,9 @@ North American executable.
   (`RECOMP_GPU_UPSCALE=fsr1`), and the framework presenter's stretch at 480p
   and with the CPU renderer (`RECOMP_PRESENT_FILTER=fsr1`, toolkit patch
   0059). Both launchers offer it as Upscaling: FSR 1, with a sharpening
-  choice. Smooth stays the default. It has passed synthetic WARP and
-  hardware fixtures but has not been reviewed in retail play. It does
+  choice. Smooth stays the default. FSR 1 has passed synthetic WARP and
+  hardware fixtures. In two Vulkan sessions on 2026-12-31 the user found it fine, and
+  prefers Smooth; it has not been reviewed on Direct3D 11. It does
   nothing at the 4K default unless the display is larger than 4K. The
   Ultra Quality (2026-12-31), Quality, Balanced and Performance resolutions
   (2026-12-30) draw 77%, 67%, 59% and 50% of the window's picture height,

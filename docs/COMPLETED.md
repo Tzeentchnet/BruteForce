@@ -1512,6 +1512,26 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
     launcher's defaults on the RTX 5070: 168.3, 176.7 and 169.1 flips a second moving, each with a new picture, and 85.8, 93.4 and 84.4 in the still view.
     The user's goal was at most 10% less than Direct3D 11 ([FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)).
     - *Open:* an AMD card, and pictures reviewed by a person.
+13. **F-V4, Vulkan in both launchers (code and tests 2026-12-14; closed 2026-12-31 by the user's decision).** Each
+    setting lists the renderers it applies to. Resolution, vertex programs, visibility and texture filtering apply to
+    D3D11 and Vulkan. Texture decoding, the shader cache, shared presentation and both aliases are D3D11-only: they are
+    disabled for Vulkan with the reason shown, and sent as `0`. Saved D3D11 choices are kept.
+    - RecompLauncher's `when` takes exact values only, with no "or", so settings version 7 added a derived
+      `hardware_renderer` key. The launcher always recomputes it from the renderer and writes it back once on
+      upgrade. The manifest declares Vulkan 1.3 under `system.windows.graphics`.
+    - A failed start is read from the game's `[GPU] explicit Vulkan startup ...` line. The window shows the stage
+      and reason, and `--play` prints them and returns 122, which the manifest explains.
+    - *Checked:* launcher tests for the mapping, the migration, the disabled options and their reasons, the manifest's
+      conditions and the failure report. `"Brute Force.cmd" --play`, the command RecompLauncher uses, has started the
+      game on Vulkan in several sessions.
+    - *Not tried:* a start with Vulkan from RecompLauncher, which the user decided to skip. None has been reported from the
+      project's own launcher window either.
+14. **F-V7, Vulkan without the "experimental" label (2026-12-31).** The option is called **Vulkan** in both launchers and in the
+    game's menu. The user guide has a [section for players](USER_GUIDE.md#vulkan-renderer) with the requirements and
+    what to try when it doesn't start. Direct3D 11 stays the default.
+    - *Evidence it rests on:* F-V2 (sessions reviewed by the user), F-V5 (recorded frames) and F-V6 (speed). The sessions
+      that the user reviewed were on one RTX 5070.
+    - The Direct3D 11 options for depth texture and depth/stencil aliases are still experimental and not available with Vulkan.
 
 ## G. Asset formats
 

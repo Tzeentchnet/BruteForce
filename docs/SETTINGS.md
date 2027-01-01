@@ -85,7 +85,7 @@ changes last until the game closes.
 | Frame rate limit | Off | At once | Draws no more frames than your screen can show, to save a handheld's battery; see below. |
 | Window mode | Window | At once | A window or borderless fullscreen. F11 and Alt+Enter also switch, without saving. |
 | Window size | 2x | At once | 1x to 3x the console's 640 x 480. It shrinks to fit the desktop. |
-| Renderer | Direct3D 11 | After a restart | Direct3D 11, [Vulkan](#vulkan-in-the-launchers) (experimental) or the CPU reference. |
+| Renderer | Direct3D 11 | After a restart | Direct3D 11, [Vulkan](#vulkan-in-the-launchers) or the CPU reference. |
 | Language | English | After a restart | Text, menus and speech: English, Español, Français, Deutsch or Italiano, the five languages on the supported disc. |
 | Sound | On | After a restart | Music, speech, effects and cutscene sound. |
 
@@ -129,6 +129,20 @@ Catmull-Rom. **FSR 1** (experimental) uses AMD FidelityFX Super Resolution 1 in
 both places. It helps only when the resolution is below the window's: with
 Ultra Quality, Quality, Balanced or Performance, with 720p or 1080p on a 1440p or 4K display,
 at 480p, or with the CPU renderer. At 4K on a smaller display it does nothing.
+
+FSR 1 is the only version of FSR in the game. These four **Resolution** choices are its
+quality modes. They work with Direct3D 11 and Vulkan:
+
+| Mode | Drawn at | Enlarged by |
+| --- | --- | --- |
+| Ultra Quality | 77% of the window's height | 1.3x |
+| Quality | 67% | 1.5x |
+| Balanced | 59% | 1.7x |
+| Performance | 50% | 2x |
+
+FSR 3.1 and FSR 4, with its "Lite" model for handhelds, are planned for Vulkan only
+and aren't in the game yet
+([plan](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)).
 
 **Sharper textures** (experimental) picks the texture levels that a picture at the
 window's size would use, so enlarged floors and walls lose less detail. It works
@@ -296,8 +310,8 @@ defaults and Save settings buttons are the same on every tab.
 
 ## Vulkan in the launchers
 
-**Vulkan (experimental)** is one of the renderers. It needs a graphics driver
-with Vulkan 1.3; the build supplies everything else. The launcher sets
+**Vulkan** is a supported renderer beside Direct3D 11, which stays the default. It needs
+a graphics driver with Vulkan 1.3; the build supplies everything else. The launcher sets
 `RECOMP_GPU=vulkan` with native Vulkan presentation
 (`RECOMP_VULKAN_PRESENT=1`, also the game's own default). Resolution, vertex programs, visibility reports,
 texture filtering, upscaling, VSync, the frame rate limit, the window options and the options menu
@@ -316,8 +330,9 @@ Direct3D 11. If Vulkan cannot start, the game stops before it runs, so its
 options menu can't be reached; it never falls back to another renderer. The
 launcher window then shows the stage and reason from the game's log, and
 `--play` prints them and returns exit code 122. Choose Direct3D 11 in the
-launcher to play without Vulkan. Retail review of Vulkan presentation is still
-open; see [STATUS](STATUS.md).
+launcher to play without Vulkan. The user guide has the
+[requirements and what to try](USER_GUIDE.md#vulkan-renderer) when it doesn't start, and
+[STATUS](STATUS.md) says where it has been tried.
 
 ## What the launchers send to the game
 

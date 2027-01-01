@@ -21,7 +21,7 @@ xboxrecomp runtime walks and executes those commands, using either its
 software rasterizer or a registered rendering backend. The Direct3D 11
 backend, the launchers' default, translates the relevant state and draws
 into host GPU resources; it does not replace the game engine with a native
-PC renderer. An experimental Vulkan backend does the same work.
+PC renderer. The Vulkan backend does the same work and can be chosen instead.
 
 ```text
   Statically recompiled guest game
@@ -54,8 +54,9 @@ The accepted 2026-11-20 direction is to make Vulkan the fresh graphical
 default, with Direct3D 12 as an automatic startup fallback. An explicit
 Vulkan 1.3 backend now implements the base contract, CPU-transformed extended
 batches, four texture stages, register combiners, cube maps, precise
-visibility, render scaling and mandatory guest readback. Since 2026-12-14
-both launchers offer it as an experimental renderer.
+visibility, render scaling and mandatory guest readback. Both launchers have offered
+it since 2026-12-14, and since 2026-12-31 as a supported renderer without the
+"experimental" label. Direct3D 11 is still their default.
 Eligible untransformed vertex-program batches also run on the GPU from gathered
 float inputs, with a compute readback verifier. Since 2026-12-30 each vertex
 program and each combiner state gets its own shader; before, one shader
@@ -170,7 +171,7 @@ to the rendering backend and its single-threaded D3D11 immediate context
 are serialized on the NV2A thread. A separate worker compiles vertex-shader
 bytecode; it does not own the rendering context.
 
-The Vulkan bring-up backend registers the official base interface and the
+The Vulkan backend registers the official base interface and the
 existing local transformed-draw, untransformed vertex-program, readback and
 visibility callbacks. Eligible vertex programs execute in Vulkan from
 framework-gathered float inputs. `vsh_raw_ok` remains unset, so raw guest
@@ -2011,7 +2012,7 @@ two over random settings files.
 
 | Setting | Fresh launcher default | Notes |
 | --- | --- | --- |
-| Renderer | D3D11 hardware | The launcher and graphical `build.py` runs select D3D11 unless `RECOMP_GPU` explicitly selects `vulkan`, `cpu` or `null`. Vulkan is an experimental choice in both launchers and presents its own frames unless `RECOMP_VULKAN_PRESENT=0`; CPU remains the correctness reference, and `null` is a probe. `RECOMP_D3D11_WARP=1` selects the D3D11 software device. |
+| Renderer | D3D11 hardware | The launcher and graphical `build.py` runs select D3D11 unless `RECOMP_GPU` explicitly selects `vulkan`, `cpu` or `null`. Vulkan is a supported choice in both launchers and presents its own frames unless `RECOMP_VULKAN_PRESENT=0`; CPU remains the correctness reference, and `null` is a probe. `RECOMP_D3D11_WARP=1` selects the D3D11 software device. |
 | Internal resolution | 2160p (`RECOMP_GPU_SCALE=4.5`) | Native, Ultra Quality, Quality, Balanced, Performance, 1440p, 1080p, 720p and 480p guest are available for D3D11 and Vulkan. The first five follow the window and set `RECOMP_GPU_SCALE=native` with a `RECOMP_GPU_SCALE_RATIO`. The CPU renderer remains at guest resolution. The executable without a launcher, and the benchmarks, keep scale 1. |
 | Vertex programs / texture decoding | GPU / GPU where supported | CPU fallbacks remain; `RECOMP_GPU_VSH=0` and `RECOMP_GPU_TEX_DECODE=0` are comparison switches. |
 | Guest mipmaps / anisotropy | On / off | **Texture filtering** sets `RECOMP_GPU_MIPS=1` (supported supplied chains on D3D11 and Vulkan) and optionally `RECOMP_GPU_ANISO=1` (eligible samplers on D3D11 and Vulkan). The executable without a launcher, and the benchmarks, keep both off. |
@@ -2027,7 +2028,7 @@ two over random settings files.
 Confirmed 2026-12-14 (F-V1) by startup-only probes in
 [vulkan_test.c](../tests/vulkan_test.c), which reach the options check
 before the Vulkan loader and so run without a device. Since F-V4
-(2026-12-14) both launchers offer Vulkan as an experimental renderer: they
+(2026-12-14) both launchers offer Vulkan as a renderer: they
 disable the fails-closed and ignored options for it, with the reason shown,
 and send them as `0`, so a launcher start never reaches those classes. See
 the [settings guide](SETTINGS.md#vulkan-in-the-launchers). Each option the
@@ -2073,7 +2074,7 @@ alongside the device, mips, presentation and scale.
 
 The launcher starts the tutorial configuration. To compare the renderers
 from the command line after building, set `RECOMP_GPU` to `cpu`, `d3d11` or
-the experimental `vulkan` and run
+`vulkan` and run
 `python tools\build.py run --experimental-tutorial`; keep all other settings
 and the scene controlled. Full setup and options are in the
 [user guide](./USER_GUIDE.md#d3d11-vulkan-and-benchmark-diagnostics).
@@ -2167,11 +2168,12 @@ replace matched gameplay or original-hardware validation.
   Two audio-off
   observations skipped the opening movies; a bounded audio-on trace opened
   both Bink files and produced changing CPU-owned native-route frames. It
-  still lacks physical movie review and direct raw guest-stream vertex
+  still lacks direct raw guest-stream vertex
   fetch. Fixed numeric and native-mode render scaling pass synthetic
   fixtures on both vendors and one validation-clean retail run each, without
-  a matched D3D11 comparison at the same scale. Surface layout changes after
-  creation fail rather than migrate. In one matched Basic Controls capture, 134 of
+  a matched D3D11 comparison at the same scale at that time; recorded frames have been compared
+  since ([FINDINGS](FINDINGS.md#2026-12-31-recorded-frames-compared-on-all-three-renderers)). Surfaces may change
+  their layout ([rules](#vulkan-surfaces-that-change-layout)). In one matched Basic Controls capture, 134 of
   307,200 pixels
   (0.0436%) exceed 8/255 versus D3D11; mean channel error is 0.374562 and the
   maximum is 29. That closes the first stationary full-pixel-pipeline

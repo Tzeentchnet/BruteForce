@@ -555,7 +555,7 @@ def test_window_controls_and_game_lifecycle(tmp_path, monkeypatch):
         assert str(app.boxes["resolution"]["state"]) == "disabled"
         assert str(app.boxes["stencil_alias"]["state"]) == "disabled"
         assert "Used only by the Direct3D 11 and Vulkan" in app.notes["resolution"]["text"]
-        app.variables["renderer"].set("Vulkan (experimental)")
+        app.variables["renderer"].set("Vulkan")
         app.refresh()
         assert str(app.boxes["resolution"]["state"]) == "readonly"
         assert str(app.boxes["texture_filtering"]["state"]) == "readonly"

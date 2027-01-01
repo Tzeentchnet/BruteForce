@@ -87,7 +87,8 @@ screen.*
   itself; window or fullscreen (Alt+Enter or F11 also switches); sound; and
   English, Spanish, French, German or Italian for text, menus and speech. High
   draws at 4K and is the default. If the game runs slowly, choose a lower
-  preset. Direct3D 11 is the renderer to use; Vulkan is experimental.
+  preset. Direct3D 11 is the default renderer. Vulkan is the other one, for
+  graphics drivers with Vulkan 1.3.
 - **Controls:** keyboard and mouse play, optional mouse aim (off by default)
   and the sticks. The keyboard, mouse and a controller all play as player 1.
 - **Keys & buttons:** the key and controller button for each action. Remapping

@@ -57,16 +57,16 @@ the framework's kernel and guest paths, and enters the statically recompiled
 guest. The guest opens disc bundles and cached resources; with graphics
 enabled, the launcher and `build.py` default to the D3D11 GPU backend. The
 CPU rasterizer remains available as the reference path. Explicit
-`RECOMP_GPU=vulkan` selects a non-default Vulkan 1.3 backend; it renders to
-backend-owned images, reads logical guest pixels back, and still uses the
-existing CPU-upload presenter. It consumes CPU-transformed extended batches,
+`RECOMP_GPU=vulkan`, or **Renderer** in the launchers and the menu, selects the supported, non-default Vulkan 1.3 backend; it renders to
+backend-owned images, reads logical guest pixels back, and shows its own
+frames. It consumes CPU-transformed extended batches,
 four texture stages, register-combiner state, cube maps and precise visibility
 through the existing local extended seam. The same default-off mip switch used
 by D3D11 exposes supplied 2D/cube chains through Vulkan. Its exact image cache
 and compatible full/self/subregion color-target aliases reach a near-matched
 retail Basic Controls capture. Eligible untransformed vertex-program batches
 now run as SPIR-V made for each program, with gathered float inputs and an opt-in
-compute readback verifier; direct raw guest-stream fetch, native presentation
+compute readback verifier; direct raw guest-stream fetch
 and broader state/scene parity remain open. Vulkan color surfaces also retain
 a guest shadow: clean CPU/PVIDEO changes survive readback and are uploaded
 before later GPU work, while dirty conflicts are reported and preserve the

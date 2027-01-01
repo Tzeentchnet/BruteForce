@@ -40,8 +40,8 @@ repository or an extracted release.
 ### Requirements
 
 - 64-bit Windows 10 or 11, a Direct3D 11-capable GPU, and sufficient disk space
-  for the extracted disc, generated C, and build. Explicit Vulkan testing
-  requires a Vulkan 1.3-capable driver; the default D3D11 path does not.
+  for the extracted disc, generated C, and build. The [Vulkan renderer](#vulkan-renderer)
+  needs a driver with Vulkan 1.3; the default, Direct3D 11, does not.
 - Python 3.10 or later with Tkinter for the launcher, Git, CMake 3.20 or
   later, and Visual Studio 2022 17.5 or later (or Visual Studio 2026) Build
   Tools with the C++ workload and Windows SDK. When CMake is not on `PATH`,
@@ -150,7 +150,7 @@ of seconds before running. The watchdog exits after that fixed time even if
 the game is making progress. Successful file reads are quiet by default; set
 `RECOMP_READ_TRACE=1` to enable their verbose logging and byte dumps. A
 graphical `build.py` run selects D3D11 unless `RECOMP_GPU` explicitly selects
-the Vulkan bring-up backend, CPU reference, or null probe. Failed
+the Vulkan renderer, CPU reference, or null probe. Failed
 reads remain logged. When running the executable directly, the toolkit writes
 `xbox_kernel.log` in the current directory and replaces any existing file with
 that name. Untranslated instructions and unresolved indirect calls stop the
@@ -599,6 +599,56 @@ python -m pytest -q -p no:cacheprovider -o tmp_path_retention_count=1000000 `
   -o tmp_path_retention_policy=all --basetemp $testdir tests\test_audio_analysis.py
 ```
 
+## Vulkan renderer
+
+Vulkan is a supported renderer beside Direct3D 11, which stays the default. Choose it
+under **Renderer** in either launcher, or in the game's options menu and then restart
+the game. The [settings guide](SETTINGS.md#vulkan-in-the-launchers) lists the few options
+that don't apply to it. To select it from the command line instead:
+
+```powershell
+$env:RECOMP_GPU = "vulkan"
+python tools\build.py run --experimental-tutorial
+Remove-Item Env:\RECOMP_GPU
+```
+
+On an RTX 5070 it looked like Direct3D 11 and was about as fast
+([FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)). It also runs on
+an integrated Radeon, where its speed hasn't been compared with Direct3D 11. Intel
+graphics and handhelds haven't been tried.
+
+**What it needs.** A graphics driver with Vulkan 1.3. The driver brings everything that is
+needed to play; you don't need the Vulkan SDK. The graphics chip must offer:
+
+- dynamic rendering and `shaderDemoteToHelperInvocation`;
+- geometry shaders, shader clip distances and precise occlusion queries;
+- `B8G8R8A8` and `A2B10G10R10` pictures that it can draw to, read and copy with scaling,
+  and the depth formats the game uses;
+- `VK_KHR_surface`, `VK_KHR_win32_surface` and `VK_KHR_swapchain`, to show the picture; and
+- `samplerAnisotropy`, only when **Texture filtering** is set to 8x anisotropic.
+
+**If it doesn't start,** the game stops before it runs and never changes to another
+renderer by itself. The launcher window shows the reason, and `--play` prints it and
+returns exit code 122. The [log](#data-folder) has it in a line that begins with
+`[GPU] explicit Vulkan startup`, and a line for each graphics chip that was turned down, such as
+`[GPU-Vulkan] physical device 1 "..." rejected: API 1.2 is older than 1.3`.
+
+1. Update the graphics driver. This is the first thing to try when the reason names
+   `vulkan-1.dll`, an older API or a missing feature.
+2. If the PC has more than one graphics chip, the game prefers a graphics card, then
+   integrated graphics. The line `[GPU-Vulkan] device="..."` names the one it uses. To
+   choose another, set `RECOMP_VULKAN_DEVICE` to its number, counted from 0, before you start
+   `Brute Force.cmd`. A number that doesn't exist or a chip that isn't suitable stops the game with the
+   reason.
+3. If the reason names the stage `options`, a variable that you set yourself asks for something
+   Vulkan doesn't have; [see below](#d3d11-vulkan-and-benchmark-diagnostics). The launchers don't send those.
+4. Otherwise choose **Direct3D 11** in the launcher to play, and
+   [open an issue](https://github.com/Tzeentchnet/BruteForce/issues) with the log.
+
+`RECOMP_VULKAN_VALIDATION=1` checks the game's use of Vulkan while it runs, for
+developers. It is slow, and needs `VK_LAYER_KHRONOS_validation` and
+`VK_EXT_debug_utils` from the Vulkan SDK, which the project doesn't include.
+
 ## D3D11, Vulkan, and benchmark diagnostics
 
 ```powershell
@@ -612,18 +662,12 @@ The launcher and graphical `build.py` runs select `d3d11` by default.
 `RECOMP_GPU=cpu` selects the CPU rasterizer, the correctness reference;
 `RECOMP_GPU=null` is a measurement probe that draws nothing.
 
-`RECOMP_GPU=vulkan` explicitly selects the non-default Vulkan 1.3 renderer:
-
-```powershell
-python tools\dependencies.py --verify
-$env:RECOMP_GPU = "vulkan"
-python tools\build.py run --experimental-tutorial
-Remove-Item Env:\RECOMP_GPU
-```
+`RECOMP_GPU=vulkan` selects the [Vulkan renderer](#vulkan-renderer).
 
 Vulkan presents its own frames, from a launcher and from the command line alike.
 `RECOMP_VULKAN_PRESENT=0` hands them to the framework's CPU presenter instead. That
-is a diagnostic: every frame then reaches the window at 640x480. (Before
+is a diagnostic: every frame then reaches the window at 640x480, and the driver needs no
+`VK_KHR` extensions for it. (Before
 2026-12-31 it was what the command line did unless told otherwise.)
 
 The native path owns its Win32 Vulkan surface and swap chain, preserves the
@@ -639,22 +683,6 @@ than the screen with the game's window shows. `0`, the default, draws as many as
 any other value stops startup. It is **Frame rate limit** in the
 [settings](SETTINGS.md#game). The log gives the rate once, and again when it changes:
 `[GPU] frame rate limited to the screen's 143.999 Hz`. Leave it off when you measure speed.
-
-The Vulkan runtime dynamically loads the system `vulkan-1.dll`; an end-user
-Vulkan SDK is not required. It automatically prefers discrete, integrated,
-virtual, then CPU devices. Set `RECOMP_VULKAN_DEVICE=<decimal-index>` to
-require a physical-device enumeration index. An invalid or unsuitable
-explicit index fails closed. A suitable device must provide Vulkan 1.3
-dynamic rendering, geometry shaders, shader clip distances, precise
-occlusion queries and the required color/depth formats.
-Native presentation additionally requires `VK_KHR_surface`,
-`VK_KHR_win32_surface`, `VK_KHR_swapchain`, source/destination blit
-support, and rendering to and sampling `B8G8R8A8` and `A2B10G10R10` images
-for its filters. `RECOMP_VULKAN_PRESENT=0` does without these.
-`RECOMP_VULKAN_VALIDATION=1` enables Vulkan
-validation, but requires `VK_LAYER_KHRONOS_validation` and
-`VK_EXT_debug_utils` to be installed; the project does not bundle the
-validation layer.
 
 Some D3D11 options have no Vulkan implementation. Setting
 `RECOMP_GPU_TEX_DECODE`, `RECOMP_GPU_DEPTH_TEXTURE` or
@@ -680,36 +708,11 @@ through the framework's presenter, where `RECOMP_PRESENT_FILTER` applies
 and `RECOMP_GPU_UPSCALE` does not. This is synthetic-tested on NVIDIA and
 AMD. In play, all three have been reviewed on an RTX 5070.
 
-The current Vulkan milestone supports base clears/draws, CPU-transformed
-extended batches, and gathered-input GPU execution of eligible NV2A vertex
-programs, plus blend/cull/alpha and depth/stencil state, four sampled
-texture stages, level-zero 2D/cube textures by default and supplied mip chains
-behind `RECOMP_GPU_MIPS=1`, the full general/final register
-combiners, precise visibility queries, RGB565 guest conversion, bounded
-command submission, exact snapshot-checked texture caching, compatible
-full/self/subregion color render-target aliases, and mandatory guest readback.
-The default-off native presenter copies completed flip images through a
-three-slot ownership queue while retaining that readback. Non-aliased
-`LIN_D24S8` stages explicitly sample white, matching the CPU reference's
-unsupported-format behavior. Validation-enabled rendering and native-presentation fixtures pass on NVIDIA
-and AMD. The native fixture covers exact frame identity, bounded READY-image
-coalescing, forced CPU fallback, resize, borderless-fullscreen enter/restore,
-fatal surface loss, final composed-image center/bar pixels, and explicit
-provider shutdown. This
-fixture evidence is synthetic and not a performance result. One operator-
-confirmed validation-enabled retail run reached visible Basic Controls
-through a 640x480 FIFO swap chain. Opening movies were not observed in that
-run or its focused retry because both used `RECOMP_AUDIO=0`. A later bounded
-no-script audio-on trace opened both Bink files and produced changing
-CPU-owned frames through the native provider. Physical movie review remains
-open. Vulkan has also captured the retail Basic Controls state through
-the CPU-presented route; the
-matched frame has 134 of 307,200 pixels over 8/255 versus D3D11. A reviewed
-component overlay places all 134 in animated world content visible outside
-the opaque tutorial panel. Three opaque panel regions have zero pixels over
-8/255 and maximum channel differences of four to six. This closes that
-threshold discrepancy for one stationary UI state, not exact numeric,
-movement, movie, fade or wider-scene parity.
+Vulkan draws with the game's vertex programs on the graphics card, all four texture stages,
+the full register combiners, and the depth buffer read as a picture for the zoom's blur and for
+shadows. Every finished frame is also copied back to the game's memory, as on Direct3D 11.
+Recorded frames drawn by all three renderers are compared in
+[FINDINGS](FINDINGS.md#2026-12-31-recorded-frames-compared-on-all-three-renderers).
 
 Tracked Vulkan color surfaces retain a guest shadow and allocation identity.
 If CPU code or PVIDEO changes a clean surface, readback preserves those bytes
@@ -753,13 +756,10 @@ slow diagnostic and is inactive unless requested.
 Window clipping remains an explicit, default-off path. Vulkan accepts fixed
 numeric `RECOMP_GPU_SCALE` values and `RECOMP_GPU_SCALE=native`; native mode
 follows the window, but not with `RECOMP_VULKAN_PRESENT=0`. The window is
-measured in real pixels; on a display scaled above 100% that has been checked
-with Direct3D 11 only. Vulkan has no direct raw guest-stream vertex
-fetch. Surface layout
-changes after creation and incompatible render-target overlaps fail
-explicitly. The retained matched tutorial capture predates the GPU-VSH path,
-so it does not establish GPU-VSH movement, movie, fade, PVIDEO, or full-game
-parity.
+measured in real pixels, also on a display scaled above 100%. Vulkan has no direct raw
+guest-stream vertex fetch. A surface may change its layout while the game runs
+([rules](RENDERING.md#vulkan-surfaces-that-change-layout)). Movies, fades and PVIDEO have not been
+compared with Direct3D 11 frame by frame.
 
 The Vulkan cache retains at most 2,048 entries and 128 MiB of exact source
 snapshots; P8 entries also compare exact palette bytes. Periodic
@@ -797,9 +797,8 @@ acceptance run.
 Without a launcher, synchronous precise visibility remains the executable's
 default; the launchers select asynchronous reports. Set
 `RECOMP_GPU_ZPASS=async` to select the exact ordered asynchronous report path;
-it never fabricates a count and retains bounded backpressure. D3D11 remains
-the graphical default and retail comparison path
-until native presentation, wider parity, stability and performance gates pass.
+it never fabricates a count and retains bounded backpressure. Direct3D 11 remains
+the default and the comparison path.
 
 The D3D11 renderer uses the D3DCompiler runtime
 (`d3dcompiler_47.dll`, part of Windows 10 and 11). `RECOMP_GPU_VSH=0` keeps

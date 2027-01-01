@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compile the Vulkan bring-up shaders with the pinned DXC."""
+"""Compile the Vulkan renderer's shaders with the pinned DXC."""
 
 import argparse
 from pathlib import Path

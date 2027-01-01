@@ -902,7 +902,7 @@ frames it accumulates.
    keeps the order above.
 5. **U6 onward goes ahead (user, 2026-12-31).** The user asked for more FSR
    options, FSR 4.1.2 with its lightweight model on the ROG Ally included, and for
-   Vulkan to leave its experimental state. That answers U1's question. U6's own
+   Vulkan to leave its experimental state (done the same day, F-V7). That answers U1's question. U6's own
    gate, a decision on the measured coverage, still applies.
 
 *Done when:* U1 to U5 meet their gates or are closed with a reason; FSR 3.1
@@ -1534,6 +1534,9 @@ world frames reported separately from flips.
 
 ### F-V. Vulkan as a first-class renderer choice (planned 2026-12-14)
 
+**Status (2026-12-31):** done except F-V8's records. Vulkan is a supported, non-default renderer,
+without the "experimental" label.
+
 F9 ties every user-facing Vulkan change to D3D12 and `auto`. This milestone
 splits off a nearer goal: make Vulkan a supported renderer that players can
 pick in both launchers, on equal terms with D3D11, without changing the
@@ -1626,30 +1629,12 @@ Steps, in order:
       [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 8.
    7. *Done 2026-12-31.* Shadow maps, likewise. See
       [COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 9.
-4. **F-V4: Launcher integration (exposed as experimental first; code and
-   tests done 2026-12-14, manual launches open).** Both launchers offer
-   **Vulkan (experimental)**, labelled so until F-V7. Each setting now lists
-   the renderers it applies to, replacing `gpu_only`: resolution, vertex
-   programs, visibility and texture filtering apply to D3D11 and Vulkan;
-   texture decode, the shader cache, shared presentation and both aliases
-   are D3D11-only, are disabled for Vulkan with the reason shown, and are
-   sent as `0` so they never reach F-V1's fails-closed or ignored classes.
-   Saved D3D11 choices are kept. The launcher sets
-   `RECOMP_VULKAN_PRESENT=1` for Vulkan. RecompLauncher's `when` takes exact
-   values only, with no "or", so settings version 7 adds a derived
-   `hardware_renderer` key that the launcher always recomputes from the
-   renderer and writes back once on upgrade; no saved choice changes. The
-   manifest declares Vulkan 1.3 under `system.windows.graphics` and
-   validates against the published schema. A failed Vulkan start is read
-   from the game's `[GPU] explicit Vulkan startup ...` line: the window
-   shows the stage and reason, and `--play` prints them and returns 122,
-   which the manifest explains. Launcher tests cover the mapping, the
-   migration, the disabled options and their reasons, the manifest
-   conditions and the failure report (65 passed).
-   *Gate, still open:* one manual launch per launcher reaches the title on
-   Vulkan. `"Brute Force.cmd" --play`, the command RecompLauncher uses, did on
-   2026-12-31. Starting from the launcher's own window and from RecompLauncher
-   is still to be done, and can share F-V2's operator-reviewed run.
+4. **F-V4: Launcher integration.** *Done 2026-12-31*
+   ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 13). Both launchers offer
+   Vulkan and disable the options it does not use. The gate asked for a start with Vulkan from each
+   launcher's own window. The user decided to skip the one from RecompLauncher, and no start from the project's own launcher
+   window has been reported. Both use the code behind `"Brute Force.cmd" --play`, which has started the
+   game on Vulkan.
 5. **F-V5: Matched-frame parity.** Compare matched CPU, D3D11 and Vulkan
    frames for the opening movies, menus, stationary Basic Controls,
    scripted movement, fades, HUD, render-to-texture, PVIDEO and CPU
@@ -1685,28 +1670,19 @@ Steps, in order:
    in the still view. A stricter count, by the vertex constants, puts it between 3% ahead and 4% behind
    ([FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)). The gate is met on this computer; pictures were not reviewed, and no AMD card was compared. *Gate:* Vulkan's distinct world frames are
    within 10% of D3D11's, moving and stationary (user decision, 2026-12-31).
-7. **F-V7: Promote the label and the documentation.** The label is still there.
-   Of the gates before it only F-V4 is open, a start from each launcher's own window. Then drop the Experimental
-   label, rewrite the user guide's Vulkan section as a supported renderer
-   with requirements (Vulkan 1.3 driver, the listed features) and
-   troubleshooting (`RECOMP_VULKAN_DEVICE`, validation), and update STATUS,
-   the README, the launcher help and the release notes. The default stays
-   D3D11 until F9.
+7. **F-V7: Promote the label and the documentation.** *Done 2026-12-31 at the user's request*
+   ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 14). The release notes should say so at the next
+   release. The default stays D3D11 until F9.
 8. **F-V8: Upstream records only.** Record in [UPSTREAM](UPSTREAM.md) any
    framework gap the work exposes, such as FSR 1 for a registered presenter
    provider and patch 0048's interaction with patch 0060. File nothing
    without approval.
 
-*Done when:* steps F-V1 to F-V7 meet their gates on the same generation, the
+*Done when:* steps F-V1 to F-V7 meet their gates, the
 CPU reference and D3D11 paths are unchanged, and STATUS lists Vulkan as a
-supported, non-default renderer.
-
-Decisions needed before the gated steps:
-
-- whether F-V4 may expose Vulkan as Experimental before F-V5 passes (the
-  plan assumes yes, to gain field reports); and
-- whether F-V takes priority over A2, E and B in the order below (the plan
-  places it immediately after the current F work).
+supported, non-default renderer. That is so since 2026-12-31, except for F-V4's starts from the launchers' own
+windows. Still untried: Intel graphics, a handheld, and Vulkan's speed
+on an AMD card next to Direct3D 11.
 
 ## G. Asset formats and Blender importer (descriptor formats decoded)
 
@@ -1813,8 +1789,8 @@ Still open: access to a native 4K display. Optional 5.1 output is deferred.
    patch 0060 and a matched scaled comparison without scheduling the
    deferred M5 campaign, and do not prioritize direct
    raw-stream fetch from the measured 0.56% backend vertex-copy cost alone.
-   Fold those open F6-F7 items into F-V1 to F-V7 to make Vulkan a
-   first-class, non-default launcher choice before D3D12.
+   F-V1 to F-V7 made Vulkan a supported, non-default launcher choice
+   (2026-12-31).
    Submit no upstream work without approval. Implement D3D12 in F8, promote
    `auto` only after F9, and retain D3D11 and CPU as F10 requires.
 3. Complete A1 and the single-view E1-E2 scope, then A2-A4 as the reference

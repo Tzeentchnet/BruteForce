@@ -2038,6 +2038,19 @@ def test_scale_and_upscaling_change_while_presenting(tmp_path):
     assert "not committed" not in result.stderr
 
 
+@pytest.mark.skipif(
+    not HARDWARE, reason="set BRUTEFORCE_TEST_D3D11_HARDWARE=1 for a hardware device"
+)
+def test_frame_limit_shows_one_new_frame_every_refresh(tmp_path):
+    result = render_compatibility_fixture(
+        "gpu-hardware-frame-limit-window", tmp_path / "unused.raw",
+        RECOMP_GPU_FRAME_LIMIT="refresh")
+    assert result.returncode == 0, result.stderr + result.stdout
+    if "refresh rate is not known" in result.stdout:
+        pytest.skip(result.stdout.strip())
+    assert "frame limit window verified" in result.stdout
+
+
 def test_upscale_mip_bias_and_fsr1_range(tmp_path):
     result = render_compatibility_fixture("scale-api-mip-bias", tmp_path / "unused.raw")
     assert result.returncode == 0, result.stderr
@@ -2061,6 +2074,7 @@ def test_upscale_options_are_parsed_strictly(tmp_path):
      "RECOMP_GPU_UPSCALE_MIP_BIAS must be auto or a number from -4 to 0"),
     ({"RECOMP_GPU_SCALE_RATIO": "1.5"},
      "RECOMP_GPU_SCALE_RATIO is only valid with RECOMP_GPU_SCALE=native"),
+    ({"RECOMP_GPU_FRAME_LIMIT": "1"}, "RECOMP_GPU_FRAME_LIMIT must be 0 or refresh"),
 ])
 def test_invalid_upscale_options_are_rejected_at_startup(tmp_path, options, diagnostic):
     result = render_compatibility_fixture("gpu-scale2", tmp_path / "unused.raw", **options)

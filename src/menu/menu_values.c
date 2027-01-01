@@ -405,6 +405,7 @@ void menu_environment(const MenuValues *values, MenuVariable set, void *context)
     set(context, "RECOMP_PRESENT_FILTER", filter);
     set(context, "RECOMP_PRESENT_FSR_SHARPNESS", sharpness);
     set(context, "RECOMP_PRESENT_VSYNC", menu_option_value(values, "vsync"));
+    set(context, "RECOMP_GPU_FRAME_LIMIT", menu_option_value(values, "frame_limit"));
     set(context, "RECOMP_GPU_UPSCALE", strcmp(filter, "fsr1") == 0 ? "fsr1" : "catmull");
     set(context, "RECOMP_GPU_FSR_SHARPNESS", sharpness);
     set(context, "RECOMP_GPU_UPSCALE_MIP_BIAS", menu_option_value(values, "upscale_textures"));

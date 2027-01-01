@@ -1735,8 +1735,8 @@ Window size and fullscreen determine native mode's output picture. The
 point/linear/FSR 1 display filter applies to the CPU route and scale-1
 frames; the scaled GPU final pass owns its reconstruction, on D3D11 and on
 Vulkan alike. None of these controls
-adds widescreen or unlocks the title's frame rate. Presentation VSync and
-the optional guest flip-pacing mechanism are distinct. See
+adds widescreen or unlocks the title's frame rate. Presentation VSync,
+the frame rate limit and the optional guest flip-pacing mechanism are distinct. See
 [SETTINGS.md](./SETTINGS.md) for current controls and
 [PERFPLAN.md](./PERFPLAN.md) for unimplemented on-demand readback and pacing
 work.
@@ -1772,6 +1772,7 @@ that the launchers set; the part that owns them then reads them again:
 | Resolution, to or from 480p | - | After a restart: 480p uses the unscaled frame path and shared presentation that are set up at the start |
 | Upscaling and FSR 1 sharpness | The scaled resolve or the Vulkan presenter, and the framework's presenter | Next frame |
 | VSync | The presenter that owns the swap chain | Next presented frame |
+| Frame rate limit | `frame_limit.c`, which both renderers call at the end of a flip | Next flip |
 | Window mode and size | The window | At once |
 | Renderer, texture filtering, sound, language and everything under Advanced | - | After a restart |
 
@@ -2049,6 +2050,7 @@ D3D11 path reads falls into one of four classes:
 | `RECOMP_GPU_UPSCALE`, `RECOMP_GPU_FSR_SHARPNESS` | Works; Fallback with `RECOMP_VULKAN_PRESENT=0` | The presenter draws scaled native frames with Catmull-Rom or FSR 1, box when reducing (F-V3, 2026-12-14). Without the Vulkan presenter, readback hands guest-sized frames to the framework presenter, and `fsr1` logs that it does not apply. Invalid filters and sharpness fail closed. Filter-choice and WARP comparison fixtures. |
 | `RECOMP_PRESENT_FILTER`, `RECOMP_PRESENT_FSR_SHARPNESS` | Works | Vulkan WSI draws `linear`, `point` and `fsr1` (enlarged frames only), as the D3D11 presenter does. An invalid sharpness fails closed here, where the D3D11 presenter logs it and uses 0.2. Pinned by the presenter's production parser and the filter fixtures. |
 | `RECOMP_PRESENT_VSYNC` | Works | FIFO, or mailbox/immediate; invalid values fail. |
+| `RECOMP_GPU_FRAME_LIMIT` | Works | `refresh` makes the renderer wait at the end of a flip so that the screen shows every frame once, as on D3D11 ([frame_limit.h](../src/gpu/frame_limit.h)). Off by default; invalid values fail closed. `--present-wait` child fixture. |
 | `RECOMP_GPU_VSH` | Works | The framework gathers inputs for both backends; constant-writing programs stay on the CPU. Gathered-VSH draw and readback fixtures. |
 | `RECOMP_WINDOW_CLIP` | Works | The backend advertises `NV2A_BACKEND_CAP_WINDOW_CLIP`; window-clip fixtures cover base, extended and GPU-VSH draws. |
 | `RECOMP_GPU_ZPASS` | Works | `sync` or `async`; any other value fails closed on Vulkan (D3D11 still treats it as `sync`). Async visibility fixture. |

@@ -49,8 +49,8 @@ explains the option you are on and gives its default.
 keyboard, mouse or controller input until the menu is closed and the buttons
 are released. Pause the game first if you are in a fight.
 
-Changes are saved as you make them. The window, resolution, upscaling, VSync and
-control options apply at once. Those that need a restart are marked **after
+Changes are saved as you make them. The window, resolution, upscaling, VSync, frame rate
+limit and control options apply at once. Those that need a restart are marked **after
 restart**, and closing the menu asks whether to restart now.
 
 ![The question on closing the menu after changing the language: Keep playing or Restart now](images/ui/menu-restart.png)
@@ -82,6 +82,7 @@ changes last until the game closes.
 | Sharper textures | Off | At once | Uses finer texture levels while the picture is enlarged; see below. |
 | Texture filtering | Mipmaps | After a restart | Off, mipmaps, or mipmaps with 8x anisotropic filtering. |
 | VSync | On | At once | Prevents tearing. It does not change the game's frame rate. |
+| Frame rate limit | Off | At once | Draws no more frames than your screen can show, to save a handheld's battery; see below. |
 | Window mode | Window | At once | A window or borderless fullscreen. F11 and Alt+Enter also switch, without saving. |
 | Window size | 2x | At once | 1x to 3x the console's 640 x 480. It shrinks to fit the desktop. |
 | Renderer | Direct3D 11 | After a restart | Direct3D 11, [Vulkan](#vulkan-in-the-launchers) (experimental) or the CPU reference. |
@@ -135,6 +136,22 @@ with any Upscaling choice, but only while the resolution is below the window's a
 **Texture filtering** is on. Fine textures may shimmer when the view moves. Nobody
 has judged that in play yet, so it is off by default. It sets
 `RECOMP_GPU_UPSCALE_MIP_BIAS` ([details](RENDERING.md#the-fsr-1-path-against-amds-conditions)).
+
+**Frame rate limit** set to **Screen's refresh rate** makes the game wait until your
+screen is ready for another frame. Without it the game draws as many frames as it can, and your
+screen never shows the extra ones. Keep VSync on with it. Things to know:
+
+- It follows the screen that the window is on, such as 60, 120 or 144 Hz. If you choose a lower
+  refresh rate in Windows or in your handheld's own menu, the game should follow within a second.
+- It does nothing while the game runs slower than the screen, and it never slows such frames
+  down further.
+- The controls can react a little later, by less than one refresh, because the newest
+  frame is no longer drawn at the last moment.
+- It works with Direct3D 11 and Vulkan, not with the CPU renderer. It sets
+  `RECOMP_GPU_FRAME_LIMIT`.
+
+It is new and has only been tested without the game. How much battery it saves has not been
+measured ([details](FINDINGS.md#2026-12-31-a-frame-rate-limit-at-the-screens-refresh-rate)).
 
 With Windows display scaling above 100% (for example 150% on a 1440p
 display), the game is DPI aware (framework patch 0060). Fullscreen uses the
@@ -281,7 +298,7 @@ defaults and Save settings buttons are the same on every tab.
 with Vulkan 1.3; the build supplies everything else. The launcher sets
 `RECOMP_GPU=vulkan` with native Vulkan presentation
 (`RECOMP_VULKAN_PRESENT=1`, also the game's own default). Resolution, vertex programs, visibility reports,
-texture filtering, upscaling, VSync, the window options and the options menu
+texture filtering, upscaling, VSync, the frame rate limit, the window options and the options menu
 work as on Direct3D 11. These options are disabled for Vulkan, with the reason
 shown beside them, and are sent as off:
 

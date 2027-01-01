@@ -10,6 +10,7 @@
 #include "nv2a_backend.h"
 #include "nv2a_vsh_interp.h"
 #include "xbox_memory_layout.h"
+#include "gpu/frame_limit.h"
 #include "gpu/vulkan_backend.h"
 #include "gpu/vulkan_present.h"
 #include "video/gpu_present.h"
@@ -4815,6 +4816,7 @@ static struct {
     HANDLE ready;
     volatile LONG64 flipped;            /* the newest published frame */
     volatile LONG64 presents, longest;  /* calls; ticks of the longest one */
+    volatile LONG64 repeated, unseen;   /* refreshes without a new frame; frames not shown */
     volatile LONG stop, failed;
 } s_pace;
 
@@ -4824,6 +4826,7 @@ static DWORD WINAPI pace_window_thread(LPVOID unused)
     static const char class_name[] = "BruteForceVulkanPaceFixture";
     static uint32_t cpu[SIDE * SIDE];
     WNDCLASSA window_class;
+    LONG64 shown = 0;
     HWND window;
     (void)unused;
     memset(&window_class, 0, sizeof window_class);
@@ -4839,9 +4842,15 @@ static DWORD WINAPI pace_window_thread(LPVOID unused)
     SetEvent(s_pace.ready);
     while (!s_pace.failed && !s_pace.stop) {
         LARGE_INTEGER start, end;
+        LONG64 flipped = s_pace.flipped;
         pump_window_messages();
+        if (flipped == shown)
+            InterlockedIncrement64(&s_pace.repeated);
+        else
+            InterlockedAdd64(&s_pace.unseen, flipped - shown - 1);
+        shown = flipped;
         QueryPerformanceCounter(&start);
-        if (recomp_present_provider_present(cpu, SIDE, SIDE, 1, (uint64_t)s_pace.flipped) < 0)
+        if (recomp_present_provider_present(cpu, SIDE, SIDE, 1, (uint64_t)flipped) < 0)
             InterlockedExchange(&s_pace.failed, 1);
         QueryPerformanceCounter(&end);
         if (end.QuadPart - start.QuadPart > s_pace.longest)
@@ -4858,15 +4867,17 @@ static DWORD WINAPI pace_window_thread(LPVOID unused)
 /*
  * How many frames a second the renderer finishes while another thread shows
  * them in a window. The renderer must not wait for the display: what it finishes
- * before the next refresh is the game's time. As a test, VSync on and nothing to
- * draw; to measure (--pace), also VSync off and more and more to draw.
+ * before the next refresh is the game's time. With the frame rate limit, each
+ * refresh should show one new frame, whatever a frame takes up to a refresh.
+ * As a test, VSync on and nothing to draw; to measure (--pace), also VSync off
+ * and more and more to draw.
  */
 static int run_present_pace(const char *xbe_path, int measure)
 {
     enum { SIDE = 640 };
     static const unsigned layers[] = { 0, 40, 160, 320 };
     const double length = measure ? 1.5 : 0.4;
-    const unsigned loads = measure ? sizeof layers / sizeof layers[0] : 1;
+    const unsigned loads = measure ? sizeof layers / sizeof layers[0] : 5;   /* or tries */
     const uint32_t color_va = XBOX_CONTIG_BASE + 0x100000;
     Nv2aRenderState state = default_state();
     BruteforceRendererStartupResult result;
@@ -4874,7 +4885,9 @@ static int run_present_pace(const char *xbe_path, int measure)
     Nv2aVertex quad[6];
     Nv2aBatch batch;
     LARGE_INTEGER frequency;
-    unsigned vsync, load;
+    enum { NO_VSYNC, VSYNC, LIMITED };
+    const double rate = gpu_frame_limit_screen_rate();
+    unsigned mode, load;
 
     if (!initialize_memory(xbe_path))
         return 0;
@@ -4894,12 +4907,14 @@ static int run_present_pace(const char *xbe_path, int measure)
     state.blend_src = 0x302;
     state.blend_dst = 0x303;
     make_quad(quad, 0, 0, SIDE, SIDE, 0, 0x10FFFFFFu);
-    for (vsync = !measure; vsync < 2; ++vsync) {
+    for (mode = measure ? NO_VSYNC : VSYNC; mode <= (rate > 0 ? LIMITED : VSYNC); ++mode) {
         HANDLE thread;
         uint64_t frame = 1;
-        double flips = 0, shown = 0;
+        double flips = 0, shown = 0, uneven = 0;
 
-        CHECK(_putenv_s("RECOMP_PRESENT_VSYNC", vsync ? "1" : "0") == 0, "set VSync");
+        CHECK(_putenv_s("RECOMP_PRESENT_VSYNC", mode ? "1" : "0") == 0, "set VSync");
+        CHECK(_putenv_s("RECOMP_GPU_FRAME_LIMIT", mode == LIMITED ? "refresh" : "") == 0,
+              "set the frame rate limit");
         result = bruteforce_vulkan_install(NULL);
         if (result.status == BRUTEFORCE_RENDERER_STARTUP_UNAVAILABLE)
             return 77;
@@ -4912,7 +4927,7 @@ static int run_present_pace(const char *xbe_path, int measure)
         WaitForSingleObject(s_pace.ready, INFINITE);
         for (load = 0; load < loads && !s_pace.failed; ++load) {
             LARGE_INTEGER start, now, before;
-            LONG64 presents;
+            LONG64 presents, repeated, unseen;
             uint64_t first;
             double seconds, longest = 0;
             unsigned i, warm;
@@ -4920,17 +4935,25 @@ static int run_present_pace(const char *xbe_path, int measure)
             for (warm = 0; warm < 2; ++warm) {
                 s_pace.longest = 0;
                 presents = s_pace.presents;
+                repeated = s_pace.repeated;
+                unseen = s_pace.unseen;
                 first = frame;
                 longest = 0;
                 QueryPerformanceCounter(&start);
                 do {
                     QueryPerformanceCounter(&before);
                     bruteforce_vulkan_test_clear(&surface, &state, 0xF0, 0xFF204060u, 0);
-                    for (i = 0; i < layers[load]; ++i)
+                    for (i = 0; i < (measure ? layers[load] : 0); ++i)
                         bruteforce_vulkan_test_draw(&surface, &batch);
                     CHECK(bruteforce_vulkan_test_flip_readback(color_va), "publish a frame");
                     bruteforce_vulkan_present_test_next_frame(frame + 1);
+                    if (mode == LIMITED)        /* the game's own work, 0 to 0.6 refreshes */
+                        do
+                            QueryPerformanceCounter(&now);
+                        while ((double)(now.QuadPart - before.QuadPart) * rate <
+                               0.1 * (frame * 5 % 7) * frequency.QuadPart);
                     InterlockedExchange64(&s_pace.flipped, (LONG64)frame++);
+                    bruteforce_vulkan_test_flip();
                     QueryPerformanceCounter(&now);
                     seconds = (double)(now.QuadPart - before.QuadPart) / frequency.QuadPart;
                     if (seconds > longest)
@@ -4940,9 +4963,18 @@ static int run_present_pace(const char *xbe_path, int measure)
             }
             flips = (frame - first) / seconds;
             shown = (s_pace.presents - presents) / seconds;
-            printf("VSync %u, %3u layers: %7.1f flips/s (longest %6.2f ms), %7.1f presents/s"
-                   " (longest %6.2f ms)\n", vsync, layers[load], flips, longest * 1000, shown,
-                   1000.0 * s_pace.longest / frequency.QuadPart);
+            repeated = s_pace.repeated - repeated;
+            unseen = s_pace.unseen - unseen;
+            uneven = (double)(repeated + unseen) / (s_pace.presents - presents);
+            printf("%s, %3u layers: %7.1f flips/s (longest %6.2f ms), %7.1f presents/s"
+                   " (longest %6.2f ms), %lld repeated, %lld frames unseen\n",
+                   mode == LIMITED ? "limited " : mode ? "VSync   " : "no VSync",
+                   measure ? layers[load] : 0, flips, longest * 1000, shown,
+                   1000.0 * s_pace.longest / frequency.QuadPart, repeated, unseen);
+            /* Another program can take the CPU for a moment: only the limit's
+             * check is tried again. */
+            if (!measure && (mode != LIMITED || (flips > rate * 0.97 && uneven < 0.1)))
+                break;
         }
         InterlockedExchange(&s_pace.stop, 1);
         WaitForSingleObject(thread, INFINITE);
@@ -4950,8 +4982,11 @@ static int run_present_pace(const char *xbe_path, int measure)
         CloseHandle(s_pace.ready);
         CHECK(!s_pace.failed, "the window's thread presented");
         /* Where no refresh holds the window back, there is nothing to compare. */
-        if (!measure && shown < 600)
+        if (!measure && shown < 600 && mode == VSYNC)
             CHECK(flips > shown * 2, "VSync does not make the renderer wait for the display");
+        if (!measure && mode == LIMITED)
+            CHECK(load < loads && flips < rate * 1.05,
+                  "with the frame rate limit, every refresh shows one new frame");
         bruteforce_vulkan_present_test_next_frame(0);
         CHECK(bruteforce_vulkan_test_validation_errors() == 0, "no validation errors");
         bruteforce_vulkan_shutdown();
@@ -5029,6 +5064,12 @@ static int run_tests(const char *xbe_path)
           "an unknown comparison option fails before Vulkan startup");
     CHECK(_putenv_s("RECOMP_GPU_COMPARE_IN_PLACE", in_place) == 0, "restore the comparison");
     CHECK(_putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "") == 0, "clear the upscaling bias");
+    CHECK(_putenv_s("RECOMP_GPU_FRAME_LIMIT", "60") == 0, "request an unknown frame rate limit");
+    result = bruteforce_vulkan_install(NULL);
+    CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION &&
+          !bruteforce_vulkan_test_installed(),
+          "an unknown frame rate limit fails before Vulkan startup");
+    CHECK(_putenv_s("RECOMP_GPU_FRAME_LIMIT", "") == 0, "clear the frame rate limit");
     CHECK(_putenv_s("RECOMP_GPU_SCALE", "11") == 0,
           "request an out-of-range render scale");
     result = bruteforce_vulkan_install(NULL);

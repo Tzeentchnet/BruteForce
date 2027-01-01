@@ -134,6 +134,10 @@ North American executable.
   and captured that option on and off: textures are visibly sharper with it,
   and shimmer has not been judged
   ([captures](FINDINGS.md#2026-12-30-upscaling-mip-bias-on-and-off-retail-captures)).
+  **Frame rate limit**, new on 2026-12-31 and off by default, draws no more frames than the screen
+  shows, on both hardware renderers. In synthetic tests usually at least 96% of a 144 Hz screen's refreshes then show one
+  new frame, and slower frames are not slowed down further. It has not been used in the game yet, and what it saves in
+  power is not measured ([FINDINGS](FINDINGS.md#2026-12-31-a-frame-rate-limit-at-the-screens-refresh-rate)).
   On a fast GPU a lower resolution does not make the game faster. In one still
   tutorial scene, an RTX 5070 needed 5.0 ms per frame at 720, 960 and 1440
   lines and 5.1 ms at 2160, while each frame took 30 ms because of the CPU
@@ -234,7 +238,7 @@ North American executable.
   High, Ultra) sets the resolution, upscaling and texture filtering together; the
   defaults are High. Both launchers now use the same
   tabs, names and texts, because all three come from one table. The window,
-  resolution, upscaling, VSync, keys, buttons and mouse aim change at once
+  resolution, upscaling, VSync, frame rate limit, keys, buttons and mouse aim change at once
   (resolution not to or from 480p); texture filtering, the renderer, the
   language, sound and the Advanced tab need a restart, which the menu offers. The text grows with the window: about 29
   pixels high on a 1280x800 handheld and never below 16. The game does not pause

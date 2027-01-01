@@ -164,7 +164,7 @@ The README's picture is made with this command. The pictures in
 | `menu-keys-1`, `menu-keys-2` | `2 0`, `2 23` |
 | `menu-advanced` | `3 0` |
 | `menu-change-key` | `2 0`, with `capture` |
-| `menu-restart` | `0 10`, with `language=fr close` |
+| `menu-restart` | `0 11`, with `language=fr close` |
 
 The `launcher-*` pictures are the launcher window's own drawing (`PrintWindow`)
 with the default settings and, except for Keys & buttons, high enough to show the
@@ -370,12 +370,25 @@ interpreters. To repeat the whole fixture with the interpreters, set
 The `--present-wait` child draws and flips on one thread while another shows the
 flips in a window with VSync on. The renderer must finish more than two flips
 for each refresh, so it may not wait for the display. Where nothing limits the
-window to a refresh rate, the check is left out. A small window appears for
-half a second.
+window to a refresh rate, the check is left out. Then the frame rate limit is on,
+and every refresh must show one new frame. A small window appears for
+about two seconds.
 
-Each child can be run alone with its option, and there are two measurements.
-`--pace` prints the flips and pictures a second of the same two threads, with
-VSync off and on and with more and more to draw; it takes about 15 seconds.
+The frame rate limit also has a small program of its own. `rule` runs the pacing rule against a
+made-up clock and screen, and `real` measures the limit against the screen's own refresh rate; its
+number is the seconds for each measurement. The limit in a window on Direct3D 11 is a case of `test_d3d11.py`,
+with the hardware tests:
+
+```powershell
+$env:BRUTEFORCE_TEST_FRAME_LIMIT = "$PWD\build\smoke\Release\bruteforce_frame_limit_test.exe"
+python -m pytest -q tests\test_frame_limit.py
+build\smoke\Release\bruteforce_frame_limit_test.exe real 2
+```
+
+Each of the Vulkan fixture's children can be run alone with its option, and there are two measurements.
+`--pace` prints the flips and pictures a second of the same two threads, and how many
+refreshes repeated a frame and how many frames were never shown. It goes through VSync
+off, VSync on and the frame rate limit with more and more to draw, and takes about 20 seconds.
 `--cost` is a measurement,
 not a test, and takes about 10 seconds: it prints the GPU time per draw, per
 pixel and per vertex for shaders of increasing length, and then the CPU time of
@@ -785,7 +798,9 @@ cmake --build build\smoke --config Release --parallel 4 --target `
   bruteforce_d3d11_test bruteforce_gpu_shared_present_test `
   bruteforce_renderer_startup_test bruteforce_surface_layout_test `
   bruteforce_guest_snapshot_test bruteforce_menu_test bruteforce_vulkan_test `
-  bruteforce_draw_census_test bruteforce_fsr_probe bruteforce_fsr_fake
+  bruteforce_draw_census_test bruteforce_fsr_probe bruteforce_fsr_fake `
+  bruteforce_frame_limit_test
+$env:BRUTEFORCE_TEST_FRAME_LIMIT = "$PWD\build\smoke\Release\bruteforce_frame_limit_test.exe"
 $env:BRUTEFORCE_TEST_DRAW_CENSUS = "$PWD\build\smoke\Release\bruteforce_draw_census_test.exe"
 $env:BRUTEFORCE_TEST_FSR_PROBE = "$PWD\build\smoke\Release\bruteforce_fsr_probe.exe"
 $env:BRUTEFORCE_TEST_FSR_FAKE = "$PWD\build\smoke\Release\bruteforce_fsr_fake.dll"

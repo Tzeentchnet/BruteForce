@@ -634,6 +634,12 @@ CPU pixels. Invalid option values, missing surface/swap-chain support, and
 presentation failures stop explicitly rather than falling back to D3D11 or
 GDI.
 
+`RECOMP_GPU_FRAME_LIMIT=refresh` makes either GPU renderer draw no more frames
+than the screen with the game's window shows. `0`, the default, draws as many as it can;
+any other value stops startup. It is **Frame rate limit** in the
+[settings](SETTINGS.md#game). The log gives the rate once, and again when it changes:
+`[GPU] frame rate limited to the screen's 143.999 Hz`. Leave it off when you measure speed.
+
 The Vulkan runtime dynamically loads the system `vulkan-1.dll`; an end-user
 Vulkan SDK is not required. It automatically prefers discrete, integrated,
 virtual, then CPU devices. Set `RECOMP_VULKAN_DEVICE=<decimal-index>` to

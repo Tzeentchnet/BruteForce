@@ -66,6 +66,7 @@
 #include "polygon_offset.h"
 #include "render_scale_d3d11.h"
 #include "upscale_diag_d3d11.h"
+#include "frame_limit.h"
 #include "gpu_frame_time.h"
 #include "rc_hlsl.h"
 #include "shader_cache.h"
@@ -6862,6 +6863,7 @@ static void d3d_flip(void)
     s_gen++;
     stats_flip();
     gpu_frame_time_flip();
+    gpu_frame_limit_flip();
 }
 
 #ifdef BRUTEFORCE_D3D11_TESTING
@@ -7137,7 +7139,7 @@ int bruteforce_d3d11_install(void)
                                  getenv("RECOMP_GPU_FSR_SHARPNESS"), &upscale) ||
         !gpu_scale_parse_mip_bias(mip_bias, &upscale_mip_bias))
         return 0;
-    if (!gpu_upscale_diag_parse() || !gpu_frame_time_parse())
+    if (!gpu_upscale_diag_parse() || !gpu_frame_time_parse() || !gpu_frame_limit_parse())
         return 0;
     if (!gpu_scale_prepare_config(&scale))
         return 0;

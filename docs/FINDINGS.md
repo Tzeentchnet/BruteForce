@@ -10,6 +10,59 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
+## 2026-12-31 A frame rate limit at the screen's refresh rate
+
+**With VSync on, both renderers went on drawing frames that the window never showed. The new option Frame rate limit
+(`RECOMP_GPU_FRAME_LIMIT=refresh`, off by default) ends that: in synthetic tests usually at least 96% of the refreshes of a 144 Hz screen show
+one new frame, and a frame that takes longer than a refresh is not held. It has not been used in the game yet.**
+
+*How it waits.* At the end of a flip, when the frame is on its way to the window, the renderer's thread sleeps until the next
+frame is due. It holds no lock then, and no work waits behind it in a graphics queue, unlike in the
+[VSync fault](#2026-12-31-vsync-held-the-vulkan-renderer-back). To the game it looks like a slower frame; the flip, semaphore and
+flush handshakes are not touched. The framework's own `RECOMP_FLIP_PACING` holds the flip itself and was found not to pace this title
+on 2026-12-11.
+
+*What the timing needs* (Windows 11, one screen of 143.999 Hz):
+
+| Question | Measured |
+| --- | --- |
+| The screen's rate | Windows' display configuration gives 143999/1000 Hz; the usual whole number is 143. At 143, one frame a second would be shown twice. Asking takes 0.007 ms, and is done once a second. |
+| The time of a refresh | The desktop compositor tells it in 0.003 ms. Over 3,014 ms its refreshes agreed with the exact rate to 0.007 of a period. |
+| Waiting | An ordinary Windows timer is about 12 ms late, a high-resolution one 0.2 ms on average and 0.5 ms at most. |
+
+*Just after a refresh, not at it.* The window's thread takes the newest finished frame up to a millisecond after a refresh.
+A frame finished around that moment is shown twice or not at all. So the phase matters. With frames that take 0 to 0.6 of a refresh, the share
+of refreshes that repeated a frame or skipped one was:
+
+| Next frame starts after the refresh by | 0 ms | 0.5 ms | 1 ms | 2 ms | 3 ms | 4 ms |
+| --- | --- | --- | --- | --- | --- | --- |
+| Direct3D 11, RTX 5070 (three times 0.5 s) | 22 to 33% | 0 to 8% | 3 to 4% | 0 to 4% | 6 to 7% | 32 to 49% |
+| Vulkan, Radeon (1.5 s) | 57% | 19% | 2% | 0% | 5% | 56% |
+
+The limit aims at 1.5 ms, or a fifth of a refresh if that is less. It moves there slowly, by at most 2% of a refresh a frame, and not
+at all where the compositor runs at another screen's rate.
+
+*Results* with two threads, one drawing and one presenting in a small window with VSync:
+
+| Renderer and card | Drawn | VSync only | With the limit |
+| --- | --- | --- | --- |
+| Vulkan, RTX 5070 | Nothing | 2,051 flips/s, 2,861 frames never shown in 1.5 s | 144.0 flips/s, 6 repeated, 6 not shown |
+| Vulkan, RTX 5070 | 320 full-screen layers | 624 flips/s, 720 not shown | 144.0 flips/s, none repeated or skipped |
+| Vulkan, Radeon | 40 layers | 312 flips/s, 253 not shown | 144.0 flips/s, none repeated or skipped |
+| Vulkan, Radeon | 160 layers, longer than a refresh | 107 to 109 flips/s | 108 to 111 flips/s |
+| Direct3D 11, RTX 5070 | Next to nothing | Over 5,900 flips/s (limit off) | 144.0 flips/s, 0 to 4% repeated or skipped; 13% in one half second of eight |
+| Direct3D 11, RTX 5070 | Frames of 1.2 to 1.8 refreshes | 94.4 flips/s (limit off) | 94.4 flips/s |
+
+These are flips of synthetic frames, not world frames of the game.
+
+*Not known:* the effect in the game on power, heat and the feel of the controls; a handheld's own screen; variable refresh rate; a
+screen that changes its rate while the game runs, which was only tested with a made-up clock; and a
+second screen with another rate, where the limit keeps the rate but not the phase.
+
+*Seen on the way, not changed.* With VSync **off**, the framework's window thread sleeps 16 ms after every picture, on Direct3D 11
+and on Vulkan. So the window then shows at most about 62 pictures a second, whatever the screen and the game can do
+([UPSTREAM](UPSTREAM.md) item 79). This comes from reading the code.
+
 ## 2026-12-31 Recorded frames compared on all three renderers
 
 **Setup.** One session of the retail game (commit `7427b15`, generation `20261230-230818-9602b677`) on Direct3D 11 at

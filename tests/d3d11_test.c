@@ -27,6 +27,7 @@
 #include "xbox_memory_layout.h"
 #include "gpu/d3d11_backend.h"
 #include "gpu/d3d11_device_status.h"
+#include "gpu/frame_limit.h"
 #include "gpu/null_backend.h"
 #include "gpu/render_scale_d3d11.h"
 #include "gpu/texture_decode.h"
@@ -3919,6 +3920,134 @@ static int test_scale_ratio_window(void)
     return 1;
 }
 
+/* The window's side of test_frame_limit_window: shows the newest flip again and
+ * again, as the framework's window thread does while the game draws. */
+static struct {
+    HANDLE ready;
+    volatile LONG64 flipped;            /* the newest frame */
+    volatile LONG64 presents;
+    volatile LONG64 repeated, unseen;   /* refreshes without a new frame; frames not shown */
+    volatile LONG stop, failed;
+} s_pace;
+
+static DWORD WINAPI pace_window_thread(LPVOID pixels)
+{
+    HWND window = CreateWindowExA(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, "STATIC",
+                                  "D3D11 pace fixture", WS_POPUP | WS_VISIBLE, 0, 0, 320, 240,
+                                  NULL, NULL, GetModuleHandleA(NULL), NULL);
+    LONG64 shown = 0;
+
+    if (!window || !gpu_present_init(window, B_SIZE, B_SIZE))
+        InterlockedExchange(&s_pace.failed, 1);
+    SetEvent(s_pace.ready);
+    while (!s_pace.failed && !s_pace.stop) {
+        LONG64 flipped = s_pace.flipped;
+        MSG message;
+
+        while (PeekMessageA(&message, NULL, 0, 0, PM_REMOVE))
+            DispatchMessageA(&message);
+        if (flipped == shown)
+            InterlockedIncrement64(&s_pace.repeated);
+        else
+            InterlockedAdd64(&s_pace.unseen, flipped - shown - 1);
+        shown = flipped;
+        /* Every frame has the same number while the framework has no window. */
+        if (!gpu_present_frame((const uint32_t *)pixels, 1, xbox_FramebufferWindowNextFrameId()))
+            InterlockedExchange(&s_pace.failed, 1);
+        InterlockedIncrement64(&s_pace.presents);
+    }
+    gpu_present_shutdown();
+    if (window)
+        DestroyWindow(window);
+    return 0;
+}
+
+static double pace_seconds(void)
+{
+    LARGE_INTEGER now, frequency;
+
+    QueryPerformanceCounter(&now);
+    QueryPerformanceFrequency(&frequency);
+    return (double)now.QuadPart / frequency.QuadPart;
+}
+
+/* Draws for `length` seconds, each frame taking from `least` to `least` + 0.6
+ * refreshes. Returns the flips a second, and the share of the refreshes that
+ * showed the frame before again or skipped one. */
+static double pace_flips(uint32_t color, double rate, double least, double length, double *uneven)
+{
+    LONG64 presents = s_pace.presents, bad = s_pace.repeated + s_pace.unseen;
+    double start = pace_seconds(), now = start, begin;
+    int frames = 0;
+
+    while (now - start < length) {
+        begin = now;
+        clear(0xF0, 0xFF204060u + (uint32_t)frames % 64, 0);
+        REQUIRE(bruteforce_d3d11_test_readback(color), "publish a frame");
+        while (pace_seconds() - begin < (least + 0.1 * (frames * 5 % 7)) / rate)
+            ;
+        InterlockedIncrement64(&s_pace.flipped);
+        flip();
+        ++frames;
+        now = pace_seconds();
+    }
+    presents = s_pace.presents - presents;
+    *uneven = presents ? (double)(s_pace.repeated + s_pace.unseen - bad) / presents : 1.0;
+    return frames / (now - start);
+}
+
+/* RECOMP_GPU_FRAME_LIMIT=refresh in a window with VSync. */
+static int test_frame_limit_window(void)
+{
+    uint32_t color = xbox_ContiguousAlloc(B_SIZE * B_SIZE * 4, 4096);
+    double rate = gpu_frame_limit_screen_rate(), flips, slow, free_slow, uneven, unused;
+    HANDLE thread;
+    int attempt;
+
+    if (rate <= 0.0) {
+        puts("frame limit: the screen's refresh rate is not known");
+        return 1;
+    }
+    REQUIRE(color && _putenv_s("RECOMP_PRESENT_VSYNC", "1") == 0, "prepare the pace window");
+    surface(color, B_SIZE, 0);
+    s_pace.ready = CreateEventA(NULL, TRUE, FALSE, NULL);
+    thread = CreateThread(NULL, 0, pace_window_thread, guest(color), 0, NULL);
+    REQUIRE(s_pace.ready && thread, "start the window's thread");
+    WaitForSingleObject(s_pace.ready, INFINITE);
+    /* Another program can take the CPU for a moment: the best of some tries. */
+    for (attempt = 0; attempt < 5; ++attempt) {
+        pace_flips(color, rate, 0.0, 0.3, &unused);
+        flips = pace_flips(color, rate, 0.0, 0.5, &uneven);
+        printf("limited: %.1f flips/s on a screen of %.1f Hz, %.1f%% uneven\n", flips, rate,
+               uneven * 100.0);
+        REQUIRE(flips > 0.0 && flips < rate * 1.05, "no more frames than the screen shows");
+        if (flips > rate * 0.97 && uneven < 0.1)
+            break;
+    }
+    REQUIRE(attempt < 5, "one new frame for every refresh");
+    /* From 1.2 to 1.8 refreshes a frame: as fast as without the limit. */
+    for (attempt = 0; attempt < 5; ++attempt) {
+        slow = pace_flips(color, rate, 1.2, 0.5, &unused);
+        REQUIRE(gpu_frame_limit_request("0"), "lift the limit in play");
+        free_slow = pace_flips(color, rate, 1.2, 0.5, &unused);
+        REQUIRE(gpu_frame_limit_request("refresh"), "set it again");
+        printf("longer frames: %.1f flips/s limited, %.1f free\n", slow, free_slow);
+        if (slow > free_slow * 0.97)
+            break;
+    }
+    REQUIRE(attempt < 5, "a frame longer than a refresh is not held");
+    REQUIRE(gpu_frame_limit_request("0"), "lift the limit in play");
+    flips = pace_flips(color, rate * 20.0, 0.0, 0.2, &unused);
+    printf("not limited: %.1f flips/s\n", flips);
+    REQUIRE(flips > rate * 1.5, "no limit unless asked for");
+    InterlockedExchange(&s_pace.stop, 1);
+    WaitForSingleObject(thread, INFINITE);
+    CloseHandle(thread);
+    REQUIRE(!s_pace.failed, "the window's thread presented");
+    puts("frame limit window verified");
+    return 1;
+}
+
 /* RECOMP_GPU_SCALE_STEPS=1,2,0.8 with 10 flips each in a 1200-line window: the
  * gate exists for flips 6 to 65, two rounds, of 75. The test reads the GPU
  * times. */
@@ -5806,6 +5935,8 @@ int main(int argc, char **argv)
         return test_scale_steps_resources() ? 0 : 1;
     if (strstr(argv[2], "frame-time"))
         return test_frame_time() ? 0 : 1;
+    if (strstr(argv[2], "frame-limit-window"))
+        return test_frame_limit_window() ? 0 : 1;
     if (strstr(argv[2], "scale-diag-bias"))
         return test_scale_diag_bias() ? 0 : 1;
     if (strstr(argv[2], "scale-diag"))

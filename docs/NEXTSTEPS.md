@@ -847,11 +847,17 @@ changes slightly. Every new option is off by default.
 11. **U11: Lock the frame rate to the display (asked for by the user, 2026-12-31).** An option, off by
     default, in the launcher and the in-game menu, mainly for handhelds: the game draws no more frames than
     the display shows, which saves power and heat. VSync does not do this. It only keeps the window from tearing,
-    while both renderers go on drawing frames that nobody sees. The wait belongs after a finished flip, outside
-    any lock and outside the graphics queue
-    ([FINDINGS](FINDINGS.md#2026-12-31-vsync-held-the-vulkan-renderer-back) shows what happens otherwise). It may
-    only add time: PFB, semaphore and flip holds stay as they are. *Gate:* a test shows that flips follow the refresh rate, with
-    steady spacing, and that a frame longer than a refresh is not slowed down further; the user tries it in the game.
+    while both renderers go on drawing frames that nobody sees.
+    *Built 2026-12-31 (synthetic):* **Frame rate limit** in both launchers and the menu, `RECOMP_GPU_FRAME_LIMIT=refresh`, for
+    both GPU renderers. The renderer waits at the end of a flip, outside any lock and outside the graphics queue, and only
+    adds time: PFB, semaphore and flip holds are as they were. In a window on a 144 Hz screen usually at least 96% of the refreshes showed one new frame, and
+    frames longer than a refresh kept their speed
+    ([FINDINGS](FINDINGS.md#2026-12-31-a-frame-rate-limit-at-the-screens-refresh-rate)).
+    *Open:* one run of the game, where the user judges the feel and the GPU's power and the CPU time are compared with the limit
+    on and off; then a handheld. Possible later, only if asked for: a limit of half the refresh rate, for handhelds that
+    do not reach the full one.
+    *Gate:* a test shows that flips follow the refresh rate, with
+    steady spacing, and that a frame longer than a refresh is not slowed down further (done); the user tries it in the game.
 
 **Order.** U1 to U5 run beside F-V (decision 4). U4 shares its markers with
 E5, so build them once, here, for both. U6 needs no presentation work and can

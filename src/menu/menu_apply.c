@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gpu/frame_limit.h"
 #include "gpu/render_scale.h"
 #include "gpu/vulkan_present.h"
 #include "input/keyboard.h"
@@ -56,6 +57,7 @@ void menu_apply(const MenuValues *before, const MenuValues *after)
                                 getenv("RECOMP_PRESENT_FSR_SHARPNESS"));
         gpu_scale_request_upscale(getenv("RECOMP_GPU_UPSCALE"), getenv("RECOMP_GPU_FSR_SHARPNESS"));
         gpu_scale_request_mip_bias(getenv("RECOMP_GPU_UPSCALE_MIP_BIAS"));
+        gpu_frame_limit_request(getenv("RECOMP_GPU_FRAME_LIMIT"));
         bruteforce_vulkan_present_reload_options();
     }
     menu_chord(after, &hold, &press);

@@ -31,6 +31,7 @@
 #include "xbox_memory_layout.h"
 #include "combiner_state.h"
 #include "draw_census.h"
+#include "frame_limit.h"
 #include "gpu_frame_time.h"
 #include "guest_snapshot.h"
 #include "polygon_offset.h"
@@ -6277,6 +6278,7 @@ static void vulkan_flip(void)
     }
     gpu_frame_time_flip();
     draw_census_flip();
+    gpu_frame_limit_flip();
 }
 
 static const Nv2aBackend s_backend = {
@@ -7060,6 +7062,10 @@ BruteforceRendererStartupResult bruteforce_vulkan_install(void *context)
         return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
                               "configuration", VK_SUCCESS,
                               "RECOMP_GPU_FRAME_TIME cannot be created");
+    if (!gpu_frame_limit_parse())
+        return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
+                              "configuration", VK_SUCCESS,
+                              "RECOMP_GPU_FRAME_LIMIT is invalid");
     if (!draw_census_parse())
         return startup_result(BRUTEFORCE_RENDERER_STARTUP_INVALID_CONFIGURATION,
                               "configuration", VK_SUCCESS,

@@ -4145,6 +4145,21 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     [#231](https://github.com/sp00nznet/xboxrecomp/pull/231) rework the same pixel loops and would need the same rule.
     *Before filing:* search upstream again, measure the cost in a CPU-rendered run, and request explicit user approval.
     *Status:* local framework patch. Not filed.
+79. **With VSync off, the window shows at most about 62 pictures a second.**
+    *Problem:* the window loop in `fb_present.c` sleeps 16 ms after each picture unless the presenter says that it waited for the
+    display. `gpu_present.c` says so only with VSync on, so turning VSync off lowers the rate of shown pictures to that of a 60 Hz
+    screen, and the newest frame can be 16 ms old. A registered presentation provider that presents without waiting, as this project's
+    Vulkan one, gets the same sleep.
+    *Evidence:* read in the code on 2026-12-31 while adding this project's frame rate limit. Not measured in a title.
+    *Change:* none yet. The loop could wait for the next flip, with the 16 ms as the limit, instead of sleeping; the flip already goes through
+    `fb_publish`.
+    *Tests:* none yet. A fixture would publish flips faster than 62 a second and count the pictures presented.
+    *Overlap:* checked 2026-12-31 by title: none offers it. Merged
+    [#215](https://github.com/sp00nznet/xboxrecomp/pull/215) brought the loop's present form, and open
+    [#415](https://github.com/sp00nznet/xboxrecomp/pull/415) touches only the SDL presenter. Open
+    [#513](https://github.com/sp00nznet/xboxrecomp/pull/513) lets the idle GPU thread sleep, which matters to the same users (handhelds).
+    *Before filing:* measure it, write the change with its fixture, search upstream again, and request explicit user approval.
+    *Status:* recorded gap. Not filed.
 
 ### Open upstream work to select or coordinate with
 

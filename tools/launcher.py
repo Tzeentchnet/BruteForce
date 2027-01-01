@@ -447,6 +447,7 @@ def game_environment(values, base_env=None):
         "RECOMP_GPU_FSR_SHARPNESS": settings["fsr_sharpness"],
         "RECOMP_GPU_UPSCALE_MIP_BIAS": settings["upscale_textures"],
         "RECOMP_PRESENT_VSYNC": settings["vsync"],
+        "RECOMP_GPU_FRAME_LIMIT": settings["frame_limit"],
         "RECOMP_AUDIO": settings["audio"],
         "RECOMP_APU_DSP": settings["audio_dsp"],
         "RECOMP_GPU_VSH": settings["gpu_vsh"],

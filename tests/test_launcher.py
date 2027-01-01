@@ -174,7 +174,7 @@ def test_launcher_maps_every_setting_and_preserves_unrelated_environment():
     values = {
         "language": "es", "config": "Debug", "renderer": "d3d11", "window": "fullscreen",
         "window_scale": "3", "present_filter": "point", "vsync": "0",
-        "resolution": "1",
+        "frame_limit": "refresh", "resolution": "1",
         "gpu_vsh": "0", "gpu_textures": "0", "shader_cache": "1",
         "window_clip": "1", "program_near_zero": "1", "visibility": "async", "depth_texture": "1",
         "stencil_alias": "1", "direct_present": "1", "texture_filtering": "aniso",
@@ -187,7 +187,7 @@ def test_launcher_maps_every_setting_and_preserves_unrelated_environment():
         "RECOMP_WINDOW_SCALE": "3", "RECOMP_PRESENT_FILTER": "point",
         "RECOMP_PRESENT_FSR_SHARPNESS": "0.2", "RECOMP_GPU_UPSCALE": "catmull",
         "RECOMP_GPU_FSR_SHARPNESS": "0.2", "RECOMP_GPU_UPSCALE_MIP_BIAS": "0",
-        "RECOMP_PRESENT_VSYNC": "0", "RECOMP_GPU_VSH": "0",
+        "RECOMP_PRESENT_VSYNC": "0", "RECOMP_GPU_FRAME_LIMIT": "refresh", "RECOMP_GPU_VSH": "0",
         "RECOMP_AUDIO": "1", "RECOMP_APU_DSP": "fold",
         "RECOMP_GPU_TEX_DECODE": "0", "RECOMP_GPU_PSCACHE": "1",
         "RECOMP_WINDOW_CLIP": "1", "RECOMP_PROGRAM_NEAR_ZERO": "1", "RECOMP_GPU_ZPASS": "async",
@@ -255,6 +255,9 @@ def test_upscaling_choice_sets_the_presenter_and_the_gpu_resolve():
             {} if value == "0" else {"upscale_textures": value},
             {"RECOMP_GPU_UPSCALE_MIP_BIAS": inherited})
         assert env["RECOMP_GPU_UPSCALE_MIP_BIAS"] == value
+    # The frame rate limit too.
+    env = launcher.game_environment({}, {"RECOMP_GPU_FRAME_LIMIT": "refresh"})
+    assert env["RECOMP_GPU_FRAME_LIMIT"] == "0"
     # The launcher decides all four, whatever the environment held.
     inherited = dict.fromkeys(UPSCALE_VARIABLES, "1.5")
     assert upscale({}, inherited) == ("linear", "catmull", "0.2", "0.2")

@@ -18,6 +18,7 @@ static unsigned s_hold, s_press;
 static int s_suspended, s_fullscreen, s_scale;
 static struct { int keys, pads, mouse, scale, upscale, present, vulkan, exits; } s_calls;
 static char s_bias_text[16];
+static char s_limit_text[16];
 static char s_scale_text[32], s_ratio_text[32];
 static int s_aim;
 
@@ -36,6 +37,8 @@ int gpu_scale_request_upscale(const char *filter, const char *sharpness)
 { (void)filter; (void)sharpness; ++s_calls.upscale; return 1; }
 int gpu_scale_request_mip_bias(const char *text)
 { snprintf(s_bias_text, sizeof s_bias_text, "%s", text ? text : ""); return 1; }
+int gpu_frame_limit_request(const char *text)
+{ snprintf(s_limit_text, sizeof s_limit_text, "%s", text ? text : ""); return 1; }
 void gpu_present_set_options(const char *vsync, const char *filter, const char *sharpness)
 { (void)vsync; (void)filter; (void)sharpness; ++s_calls.present; }
 int gpu_scale_request(const char *scale, const char *ratio)
@@ -307,6 +310,8 @@ static int check_keyboard(void)
     press_key(VK_RIGHT);
     focus_option("upscale_textures");
     press_key(VK_RIGHT);
+    focus_option("frame_limit");
+    press_key(VK_RIGHT);
     /* Closing saves at once. The key that closed it is not the game's yet. */
     CHECK(message(WM_KEYDOWN, VK_ESCAPE, 1) && s_menu.model.screen == MENU_CLOSED);
     CHECK(strcmp(stored("fsr_sharpness"), "0") == 0 && strcmp(stored("present_filter"), "fsr1") == 0);
@@ -316,6 +321,8 @@ static int check_keyboard(void)
           strcmp(env("RECOMP_PRESENT_FSR_SHARPNESS"), "0") == 0);
     CHECK(strcmp(stored("upscale_textures"), "auto") == 0 && strcmp(s_bias_text, "auto") == 0 &&
           strcmp(env("RECOMP_GPU_UPSCALE_MIP_BIAS"), "auto") == 0);
+    CHECK(strcmp(stored("frame_limit"), "refresh") == 0 && strcmp(s_limit_text, "refresh") == 0 &&
+          strcmp(env("RECOMP_GPU_FRAME_LIMIT"), "refresh") == 0);
     CHECK(message(WM_KEYDOWN, VK_ESCAPE, 1 | 1 << 30) && s_menu.model.screen == MENU_CLOSED);
     CHECK(!refresh() && !s_suspended && message(WM_KEYUP, VK_ESCAPE, 1));
     CHECK(!message(WM_KEYDOWN, 'W', 1) && !message(WM_KEYUP, 'W', 1));

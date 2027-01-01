@@ -198,7 +198,7 @@
       "help": "Lets the game read supported depth buffers as textures. Experimental.",
       "choices": [["0", "Off"], ["1", "On"]],
       "default": "0", "applies": "restart", "renderers": ["d3d11"],
-      "unused": {"cpu": "Used only by the Direct3D 11 renderer.", "vulkan": "Direct3D 11 only while it is experimental."},
+      "unused": {"cpu": "Used only by the Direct3D 11 renderer.", "vulkan": "Works only with Direct3D 11."},
       "needs": [{"key": "resolution", "value": "1", "reason": "Works only at 480p."}]
     },
     {
@@ -206,7 +206,7 @@
       "help": "Lets the game read depth and stencil together as a texture, and turns on depth texture aliases. Experimental: it may darken glow.",
       "choices": [["0", "Off"], ["1", "On"]],
       "default": "0", "applies": "restart", "renderers": ["d3d11"],
-      "unused": {"cpu": "Used only by the Direct3D 11 renderer.", "vulkan": "Direct3D 11 only while it is experimental."},
+      "unused": {"cpu": "Used only by the Direct3D 11 renderer.", "vulkan": "Works only with Direct3D 11."},
       "needs": [{"key": "resolution", "value": "1", "reason": "Works only at 480p."}]
     },
     {

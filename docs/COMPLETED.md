@@ -1118,6 +1118,17 @@ long-session acceptance remain open.
   Python check fix above. The game's source, seeds, toolkit pin and
   `recomplauncher.json` are the same as in `v0.1.6`, so an existing build stays
   valid.
+- Release `v0.1.8` (tagged 2026-12-31) stays on xboxrecomp v0.19.0, with 68 local
+  patches (0062 to 0074 are new). It carries the options menu in the game and the graphics presets
+  (settings version 8), the lower processor cost of the renderer, Vulkan without the experimental label, the FSR 1 modes,
+  sharper textures, the frame rate limit with the sleeping wait, the player's shadow,
+  the depth-of-field, scaled-picture and polygon offset fixes, and sound that comes back
+  after Windows loses the audio device. The runtime source and the patches changed, so a
+  build from an earlier release is out of date and setup recompiles the game.
+  Setup was tested as an update: a prepared copy of `v0.1.7` received the new files, and
+  `"Brute Force.cmd" --prepare` moved the old toolkit aside, reused the disc's files, and
+  recompiled and built the game in under five minutes on a Ryzen 7 9800X3D. That was not
+  done through RecompLauncher's own window, and the game built there was not started.
 - The crash when the first mission's reinforcements arrive (issues #7 and
   #11) came from a virtual-call thunk at `0x0001D8F0` that discovery missed.
   It and one other missed method, `0x0002E490`, are seeded in release `v0.1.6`

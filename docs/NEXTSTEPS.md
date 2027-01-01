@@ -1073,7 +1073,7 @@ separate synchronization, presenter, pushbuffer and toolkit suite passed 61.
 These are synthetic results, not a title comparison.
 
 - RecompLauncher support has shipped since release `v0.1.0`; the latest
-  release is `v0.1.7` (tagged 2026-12-27), on xboxrecomp v0.19.0. The release
+  release is `v0.1.8` (tagged 2026-12-31), on xboxrecomp v0.19.0. The release
   history is in [COMPLETED](COMPLETED.md#d-pipeline-and-compatibility).
   The game is in RecompLauncher's catalog, and the README leads with that
   path (2026-12-26). Remaining: install the latest release through the
@@ -1626,8 +1626,8 @@ Steps, in order:
    ([FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)). The gate is met on this computer; pictures were not reviewed, and no AMD card was compared. *Gate:* Vulkan's distinct world frames are
    within 10% of D3D11's, moving and stationary (user decision, 2026-12-31).
 7. **F-V7: Promote the label and the documentation.** *Done 2026-12-31 at the user's request*
-   ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 14). The release notes should say so at the next
-   release. The default stays D3D11 until F9.
+   ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 14), and released in `v0.1.8`.
+   The default stays D3D11 until F9.
 8. **F-V8: Upstream records only.** Record in [UPSTREAM](UPSTREAM.md) any
    framework gap the work exposes, such as FSR 1 for a registered presenter
    provider and patch 0048's interaction with patch 0060. File nothing

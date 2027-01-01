@@ -7,7 +7,7 @@ An early Windows port of the original Xbox game, built with
 your PC from a disc image of your own copy. This repository contains no game
 executable, assets, or generated game code.
 
-**This is experimental.** Tutorial gameplay runs, but the full game hasn't
+**The port isn't finished.** Tutorial gameplay runs, but the full game hasn't
 been checked and networking isn't supported. See the
 [current status](docs/STATUS.md).
 
@@ -65,12 +65,6 @@ of date. It reuses the files from your disc.
 
 ## Settings
 
-> [!NOTE]
-> The options menu in the game and the graphics presets are newer than the
-> latest release, `v0.1.7`, and will be in the next one. In `v0.1.7`, change the
-> options on the game's page in RecompLauncher before you press **Play**; some
-> have other names there.
-
 Press **Escape** in the game, or hold **RB** and press **Start** on a
 controller, to open the options menu. The window, resolution, upscaling, VSync,
 frame rate limit and controls change at once; for the rest, the menu offers to restart the game.
@@ -87,8 +81,8 @@ screen.*
   itself; window or fullscreen (Alt+Enter or F11 also switches); sound; and
   English, Spanish, French, German or Italian for text, menus and speech. High
   draws at 4K and is the default. If the game runs slowly, choose a lower
-  preset. Direct3D 11 is the default renderer. Vulkan is the other one, for
-  graphics drivers with Vulkan 1.3.
+  preset. Direct3D 11 is the default renderer. Vulkan is fully supported too,
+  and needs a graphics driver with Vulkan 1.3.
 - **Controls:** keyboard and mouse play, optional mouse aim (off by default)
   and the sticks. The keyboard, mouse and a controller all play as player 1.
 - **Keys & buttons:** the key and controller button for each action. Remapping

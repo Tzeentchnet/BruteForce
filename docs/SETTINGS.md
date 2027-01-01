@@ -323,7 +323,7 @@ shown beside them, and are sent as off:
 | Texture decoding | Vulkan decodes textures on the CPU. |
 | Shader cache | Vulkan's shaders are compiled when the game is built. |
 | Shared GPU presentation | Vulkan presents its own frames. |
-| Depth texture and depth/stencil aliases | Direct3D 11 only while experimental. |
+| Depth texture and depth/stencil aliases | They work only with Direct3D 11. |
 
 Your saved choices for those options are kept for when you switch back to
 Direct3D 11. If Vulkan cannot start, the game stops before it runs, so its

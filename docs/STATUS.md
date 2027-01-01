@@ -292,9 +292,14 @@ North American executable.
   README; releases are source zips because the game is built on the player's
   PC. Settings, saves, caches and logs share one
   [data folder](USER_GUIDE.md#data-folder). Releases carry the manifest; the
-  current one is `v0.1.7` (tagged 2026-12-27), which fixes the Python check
+  current one is `v0.1.8` (tagged 2026-12-31). It brings the options menu in the
+  game with the graphics presets, a faster renderer, Vulkan as a supported
+  choice, the FSR 1 modes, the frame rate limit, and the picture and sound fixes
+  listed in [COMPLETED](COMPLETED.md#d-pipeline-and-compatibility). Players who
+  come from an earlier release must set up again, because the game code is
+  recompiled. `v0.1.7` (2026-12-27) fixed the Python check
   described below. `v0.1.6` (2026-12-26) fixed setup on Python 3.15 and added
-  the experimental Vulkan renderer choice, FSR 1 upscaling and a DPI-aware
+  the Vulkan renderer choice (experimental until `v0.1.8`), FSR 1 upscaling and a DPI-aware
   window. `v0.1.5` (2026-12-12) added the language setting,
   key and controller remapping with game-action names, mouse aim, the D3D11
   glow and CPU briefing fixes, and the 4K and mipmap defaults, on

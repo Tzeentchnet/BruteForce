@@ -125,7 +125,7 @@ size, the game keeps the old one and the log says so.
 **Upscaling.** **Smooth** uses linear filtering in the presenter and Catmull-Rom
 in the scaled GPU final pass. **Sharp pixels** uses point filtering, which
 applies only at 480p and to the CPU renderer; the scaled GPU pass keeps
-Catmull-Rom. **FSR 1** (experimental) uses AMD FidelityFX Super Resolution 1 in
+Catmull-Rom. **FSR 1** uses AMD FidelityFX Super Resolution 1 in
 both places. It helps only when the resolution is below the window's: with
 Ultra Quality, Quality, Balanced or Performance, with 720p or 1080p on a 1440p or 4K display,
 at 480p, or with the CPU renderer. At 4K on a smaller display it does nothing.
@@ -141,14 +141,14 @@ quality modes. They work with Direct3D 11 and Vulkan:
 | Performance | 50% | 2x |
 
 FSR 3.1 and FSR 4, with its "Lite" model for handhelds, are planned for Vulkan only
-and aren't in the game yet
-([plan](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30)).
+and aren't in the game yet ([what is still to do](../TODO.md)).
 
 **Sharper textures** (experimental) picks the texture levels that a picture at the
 window's size would use, so enlarged floors and walls lose less detail. It works
 with any Upscaling choice, but only while the resolution is below the window's and
-**Texture filtering** is on. Fine textures may shimmer when the view moves. Nobody
-has judged that in play yet, so it is off by default. It sets
+**Texture filtering** is on. Fine textures may shimmer when the view moves, which
+nobody has judged in play yet, so it is off by default. At Quality on a 1440p screen it made no obvious
+difference. It sets
 `RECOMP_GPU_UPSCALE_MIP_BIAS` ([details](RENDERING.md#the-fsr-1-path-against-amds-conditions)).
 
 **Frame rate limit** set to **Screen's refresh rate** makes the game wait until your

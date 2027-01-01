@@ -7,6 +7,9 @@ status. Update them in the same change as the work, not afterward:
 
 - `docs/STATUS.md`: the user-facing summary of what works, what is
   experimental, and what remains open.
+- `TODO.md`: the short, checkable list of open FSR work, and nothing else. Put
+  other open work in `docs/NEXTSTEPS.md`, or in `docs/PERFPLAN.md` when it is
+  performance work.
 - `docs/NEXTSTEPS.md`: active workstreams, ordering, settled decisions, and
   completion gates.
 - `docs/COMPLETED.md`: completed and closed work moved out of NEXTSTEPS:

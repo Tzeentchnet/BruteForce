@@ -711,8 +711,8 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     by default).** `RECOMP_GPU_UPSCALE_MIP_BIAS` (`auto`,
     or a number from -4 to 0) adds to the guest's LOD bias while the picture
     is enlarged, on both renderers and only for samplers that select mips.
-    It is environment-only. Choosing a value and the shimmer review stay in
-    [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
+    It was environment-only at first, and is the option **Sharper textures** since 2026-12-31 (item 24). The shimmer review stays in
+    the [FSR TODO](../TODO.md).
     `RECOMP_GPU_UPSCALE_CAPTURE_BIAS` and `RECOMP_GPU_UPSCALE_CAPTURE_GATE`
     capture it on and off in one run, on D3D11. Results are in the same
     [FINDINGS](FINDINGS.md#2026-12-30-fsr-1-quality-modes-and-upscaling-mip-bias-synthetic)
@@ -726,8 +726,8 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     records it, averages each scene, and warns when other programs used the
     GPU. Results are in
     [FINDINGS](FINDINGS.md#2026-12-30-gpu-time-per-frame-and-two-retail-runs-at-different-sizes).
-    The same table for a slower GPU stays in
-    [NEXTSTEPS B-U](NEXTSTEPS.md#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
+    The same table for a slower GPU is
+    [there too](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second); one for a handheld is in the [FSR TODO](../TODO.md).
     `bench.py --scale-steps` compares several render sizes in one launch
     (2026-12-30; run in the game on D3D11, synthetic only on Vulkan).
     `RECOMP_GPU_SCALE_STEPS` changes the size every few flips on both renderers
@@ -849,7 +849,8 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     - *Checked:* the live change on D3D11 (WARP and hardware) and on Vulkan (NVIDIA
       and AMD); the menu and the launcher send the same values. The launcher now
       decides this variable, so it replaces an inherited one.
-    - *Remaining:* neither has been used in the game.
+    - *In the game:* Sharper textures was switched on twice at Quality in the fourth Vulkan session, and the user saw no obvious
+      difference. Ultra Quality has not been used in the game.
 
 25. **A probe for AMD's FSR library (2026-12-31; synthetic).** The first part of U9.
     `bruteforce_fsr_probe` ([fsr_probe.c](../src/fsr_probe.c)) is one program
@@ -879,7 +880,16 @@ Completed steps from workstream B; numbering matches NEXTSTEPS.
     - *First runs:* 99.3% of the solid world's pixels were matched in 37 seconds of the
       briefing and Basic Controls, and 98.7% in 232 seconds of the tutorial with zooming
       ([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
-    - *Remaining:* combat, and the user's decision, which U6's gate needs.
+    - *Remaining:* combat, and the user's decision, which U6's gate needs ([FSR TODO](../TODO.md)).
+27. **FSR 1 is a supported option, and U1 is closed (2026-12-31, user decision).** FSR 1 is no longer called experimental. The menus
+    never called it that; the guides and the design did.
+    - *Evidence it rests on:* the fixtures on D3D11 and Vulkan (items 11 to 14), and two Vulkan sessions of the game at Quality on
+      the RTX 5070. The user found FSR 1 fine, and prefers Smooth, which stays the default.
+    - *Not reviewed:* FSR 1 in play on D3D11, where the 18 matched pairs of 2026-12-12 were never looked through by the user, and
+      on an AMD card.
+    - **Sharper textures** stays experimental, because nobody has judged whether it shimmers.
+    - *U1:* the table of render sizes is done for two GPUs (item 16). Its other open points moved: CPU cost to
+      [PERFPLAN](PERFPLAN.md#open-work), two renderer questions to [NEXTSTEPS D](NEXTSTEPS.md#d-remaining-pipeline-and-compatibility-work).
 
 ## C. Game audio
 
@@ -1438,7 +1448,7 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
    persistent `VkPipelineCache` would be empty in the first launch too, so it would
    not shorten the one slow launch
    ([FINDINGS](FINDINGS.md#vulkan-pipeline-creation-in-retail-runs-f-v3-step-3-2026-12-15)).
-   Shortening that first stop is an option in B-U1.
+   Shortening that first stop is an optional item in [PERFPLAN](PERFPLAN.md#open-work).
 5. **F-V2: Native presentation is Vulkan's default (code done 2026-12-31;
    synthetic).** `RECOMP_GPU=vulkan` now presents through its own swap chain
    unless `RECOMP_VULKAN_PRESENT=0` asks for the CPU-presented diagnostic. Both

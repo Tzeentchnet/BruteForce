@@ -3810,8 +3810,11 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     2026-12-30 while planning FSR for the Vulkan back end, which uses only
     gathered inputs
     ([FINDINGS](FINDINGS.md#2026-12-30-fsr-1-fsr-31-and-fsr-412-feasibility-source-review)).
-    It is a gap in the interface, not a defect. How often a back end could
-    manage by hashing the program, indices and inputs is not measured.
+    It is a gap in the interface, not a defect. Hashing the program, indices and inputs found
+    99.3% and 98.7% of the solid world's pixels again in two sessions of Brute Force's tutorial, without this
+    change (2026-12-31,
+    [FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)).
+    Combat is not measured, so whether the change is needed is open.
     *Change:* none yet. A generic form would add optional fields filled by the
     executor: the guest address, stride and format of each vertex stream, the
     source and range of the indices, the program's start slot, and the draw's

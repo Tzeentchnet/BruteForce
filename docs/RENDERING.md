@@ -1053,7 +1053,7 @@ picture. Invalid values, dimensions beyond D3D11's 16384-pixel limit and
 resource-creation failures are reported; the renderer does not silently lower
 the selected resolution.
 
-With `RECOMP_GPU_UPSCALE=fsr1` (experimental, default off), AMD FidelityFX
+With `RECOMP_GPU_UPSCALE=fsr1` (default off), AMD FidelityFX
 Super Resolution 1 replaces Catmull-Rom wherever `publish_shared_present`
 would choose it, which is a physical surface smaller than the output picture
 on both axes. Exact copy and box downsampling are unchanged. Two full-screen
@@ -1878,7 +1878,7 @@ a foundation common to both:
 | Input | Needed by | Today | Proposed source |
 | --- | --- | --- | --- |
 | Scene colour at render size, without HUD | Both | Only the finished surface, HUD included | Dispatch at the scene/HUD boundary |
-| Depth, one float channel | Both | A depth/stencil attachment; on Vulkan its image cannot be sampled or copied from | Extra image usage and a copy pass to `R32_SFLOAT` |
+| Depth, one float channel | Both | A depth/stencil attachment. On Vulkan a shader can read 24-bit depth since 2026-12-31 ([depth read as color](#depth-read-as-color)); 16-bit depth cannot be read | A copy pass to `R32_SFLOAT` |
 | Motion vectors, two floats | Both | None | The vertex program run again with the same draw's previous constants and inputs; camera reprojection from depth where no previous draw is matched |
 | Sub-pixel jitter | Both | None | A clip-space offset added after the vertex program |
 | Camera near, far and vertical field of view | Both | Inside the guest's projection builder `0x0006EE30`, which is only traced | A title hook on that builder |
@@ -1891,9 +1891,10 @@ or any draw identity
 ([UPSTREAM](UPSTREAM.md#performance-and-gpu-back-end-candidates) item 67). A
 hash of the program, indices and object-space inputs needs no framework
 change, so the census ([draw_census.c](../src/gpu/draw_census.c),
-`RECOMP_GPU_DRAW_CENSUS`, off by default) tries that first. How many of the
-roughly 1,600 draws in a tutorial frame it can match is unknown until a run of
-the game records it.
+`RECOMP_GPU_DRAW_CENSUS`, off by default) tries that first. In two sessions of the tutorial it found
+99.3% and 98.7% of the solid world's pixels again, but only 61% and 36% of the blended ones
+([FINDINGS](FINDINGS.md#2026-12-31-zooming-stopped-the-game-on-vulkan-and-the-first-draw-census)). Combat and missions
+have not been recorded.
 
 ### Proposed temporal upscaling: placement
 
@@ -2021,7 +2022,7 @@ two over random settings files.
 | Persistent pixel-shader cache | On | The executable without a launcher leaves it off; `RECOMP_GPU_PSCACHE=0` disables it. |
 | Window clip / near plane | Off / HUD-safe | HUD-safe retains non-additive UI and clips zero-depth additive draws. Legacy/inherit and full screen-zero remain comparison modes. Face culling is off unless separately enabled. |
 | Depth alias / stencil alias / shared presentation | Off / off / on (automatic at 4K) | Scaled modes reject both alias options and enable shared presentation automatically; at 480p shared presentation is off unless chosen. |
-| Window / upscaling / VSync | Windowed / 2x smooth / on | Display size is separate from a fixed internal-resolution preset; native mode follows its 4:3 picture. Upscaling sets the presenter filter and the scaled resolve's upscale together, on both hardware renderers; FSR 1 (sharpening 0.2) is the experimental option. See [Upscaling](#upscaling). |
+| Window / upscaling / VSync | Windowed / 2x smooth / on | Display size is separate from a fixed internal-resolution preset; native mode follows its 4:3 picture. Upscaling sets the presenter filter and the scaled resolve's upscale together, on both hardware renderers; FSR 1 (sharpness 0.2) is the other choice. See [Upscaling](#upscaling). |
 
 ### Vulkan option support
 

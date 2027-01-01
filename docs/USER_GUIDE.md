@@ -1006,7 +1006,7 @@ upscale to fit the output picture. Visibility-query samples are normalized
 back to guest-pixel units. Scale 1 keeps the prior allocation and readback
 paths and remains the default.
 
-`RECOMP_GPU_UPSCALE=fsr1` (experimental) replaces that final
+`RECOMP_GPU_UPSCALE=fsr1` replaces that final
 Catmull-Rom upscale with AMD FidelityFX Super Resolution 1. Its EASU pass
 upscales with edge-adaptive filtering, and its RCAS pass then sharpens.
 `RECOMP_GPU_FSR_SHARPNESS` sets RCAS's strength in stops: 0 is the
@@ -1038,7 +1038,7 @@ from `-4` to `0` sets the bias directly; `0` is off. It needs mipmaps
 on Vulkan with `RECOMP_VULKAN_PRESENT=0`. The log says when it is inactive and which bias is
 in use. Other values stop startup. Unlike the upscale filters it changes the
 rendered picture, so guest readback changes slightly too. It may make fine
-textures shimmer in motion, which nobody has reviewed yet. The launchers set it to
+textures shimmer in motion, which nobody has judged yet. The launchers set it to
 `auto` or `0` and replace an inherited value.
 
 The CPU renderer and the 480p preset are stretched by the framework
@@ -1052,10 +1052,10 @@ replaced by `linear` or 0.2. It does not stop startup, as the presenter
 always accepted any value. The Vulkan presenter draws `fsr1` on the same
 frames, but stops startup if the sharpness is invalid.
 
-Both launchers set all four variables from one Display choice, **Upscaling**:
+Both launchers set all four variables from one choice, **Upscaling**:
 Smooth (the default: linear and Catmull-Rom), Sharp pixels (point, and
-Catmull-Rom on the GPU) or FSR 1. **FSR 1 sharpening** sets both sharpness
-variables, from 0 (sharpest) to 2. FSR has not been reviewed in retail play.
+Catmull-Rom on the GPU) or FSR 1. **FSR 1 sharpness** sets both sharpness
+variables, from 0 (sharpest) to 2. FSR 1 has been reviewed in play with Vulkan, not with Direct3D 11.
 From the command line:
 
 ```powershell

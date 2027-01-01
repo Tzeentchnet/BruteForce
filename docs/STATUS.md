@@ -114,7 +114,7 @@ North American executable.
   (4.5x); the performance gates and VRAM budget for 4K remain open, so
   slower graphics cards may need a lower setting. Earlier saved choices,
   including 480p, are kept. A resolution above the output acts as supersampling.
-  An experimental FSR 1 upscale can replace the smooth filter wherever the
+  **FSR 1 is a supported option** (no longer experimental since 2026-12-31, user decision). It can replace the smooth filter wherever the
   picture is enlarged. That covers the D3D11 resolve below the output
   (`RECOMP_GPU_UPSCALE=fsr1`), and the framework presenter's stretch at 480p
   and with the CPU renderer (`RECOMP_PRESENT_FILTER=fsr1`, toolkit patch
@@ -192,7 +192,7 @@ North American executable.
   window's picture area ([UPSTREAM](UPSTREAM.md) item 63). 100% scaling and
   mixed-scale monitors have not been checked. MSAA and
   FXAA are not implemented. FSR 3.1 and FSR 4.1.2 are being worked on and are
-  not in the game yet. They would be Vulkan-only, because AMD provides no
+  not in the game yet ([what is still to do](../TODO.md)). They would be Vulkan-only, because AMD provides no
   Direct3D 11 version, and FSR 4.1.2 would need a supported AMD GPU; its
   lightweight ("Lite") model is chosen by AMD's software on certain Ryzen
   laptops and handhelds, not by a setting. FSR 4.1.2 would start as a test

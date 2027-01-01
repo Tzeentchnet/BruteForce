@@ -14,7 +14,7 @@ pipeline and system boundaries are summarized in [RENDERING.md](./RENDERING.md).
 The worked example is the
 [Blood Wake recompilation](https://github.com/minimalice92/bloodwake-recomp)
 at commit `e631edddfe56d22344e9f696923aeb6d78a9e7ba`. That recorded checkout
-pins xboxrecomp `f0f8a461` (v0.16.0), while this project now pins v0.18.0.
+pins xboxrecomp `f0f8a461` (v0.16.0), while this project now pins v0.19.0.
 Blood Wake reports 205–290 fps in gameplay at
 3440×1440 with a D3D11 renderer and remains implementation prior art, not a
 shared current framework baseline. Its own files are MIT licensed, so they
@@ -24,8 +24,9 @@ must not be copied.
 
 ## Status
 
-Measurements are in [FINDINGS.md](./FINDINGS.md#performance-plan-phase-0-and-the-first-gpu-path-results);
-next steps are in [NEXTSTEPS.md](./NEXTSTEPS.md).
+Measurements are in [FINDINGS.md](./FINDINGS.md#performance-plan-phase-0-and-the-first-gpu-path-results).
+What is still to do for performance is under [Open work](#open-work); other work is in
+[NEXTSTEPS.md](./NEXTSTEPS.md).
 
 The v0.18 framework rebase is the supported base after clean replay, focused
 fixtures, exact retail regeneration review, and one bounded audio-on CPU and
@@ -106,8 +107,9 @@ The snapshot review found no exact elision mechanism compatible with guarded,
 aliased file mappings and allocation-lifetime checks, so that optimization is
 deferred rather than approximated. Default-inactive framework patch 0048 now
 supplies the host presentation-provider lifecycle/CPU-fallback seam and its
-synthetic fixtures. It is M2 infrastructure only; no Vulkan swap chain or
-performance result exists.
+synthetic fixtures. It was M2 infrastructure only at that point. Since then Vulkan has its own swap
+chain, and its speed has been compared with D3D11
+([FINDINGS](FINDINGS.md#2026-12-31-vulkans-speed-against-direct3d-11)).
 
 Before the runtime-only Phase 4 fix, integrated v0.17 Release generation
 `20261111-084222-7bdb6e56`'s codegen-identical executable completed one CPU
@@ -335,6 +337,38 @@ tutorial's stationary hold appears to be a frame count. The stationary
 scene's picture does not change, so it is measured in rendered frames. The
 movement scene currently supplies whole-frame pixel changes, not a validated
 count of distinct visible world frames.
+
+## Open work
+
+This list replaces the performance checklist that was in `TODO.md` until 2026-12-31; that file now lists
+the [FSR work](../TODO.md). Finished items are in [COMPLETED](COMPLETED.md). Nothing here can start by itself: every
+run of the game needs the user's approval.
+
+| Work | State | What it needs |
+| --- | --- | --- |
+| CPU cost of the renderer thread (Phase 5) | In progress. The largest costs on the game thread and on both renderers' threads are fixed ([COMPLETED](COMPLETED.md#b-internal-upscaling) items 20 to 22), and the renderer thread is still the limit ([profile](FINDINGS.md#2026-12-31-a-d3d11-launch-two-needless-calls-per-draw)) | Next, on D3D11: compare the finished picture in place during the write-back, as Vulkan does for surfaces. It is copied twice per flip now |
+| What the cheaper GPU timing saves | Done in code ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 23), not confirmed in the game | The next launch with GPU timing. Launches with it up to executable `7fb7bb00ed4a` do not compare directly with later ones: about 1 ms of each of their flips was the timing |
+| First tutorial load on a slow GPU | Optional. 33 new shaders stopped the Radeon for 4.8 seconds; the driver's cache removes that from the second launch on ([FINDINGS](FINDINGS.md#a-seventh-radeon-launch-the-driver-kept-the-shaders)) | Make the clipping step of the vertex shaders cheaper to create, or create several at once on other threads |
+| A new profile before state caching or dirty tracking of constant buffers (Phase 5) | Waits for the next reviewed campaign | Include a RenderDoc capture of a matched D3D11 frame, and count redundant state changes, clears, render-target switches and the cost of scaled offscreen passes. Keep the capture local; record only the counts and conclusions |
+| The 24-run comparison of the three waits (Phase 4) | Deferred (user decision) | See below |
+| Asynchronous KickOff (Phase 4, step 4) | Blocked | Phase 4 resumed, and G3 still failing after it |
+| Persistent shader cache as the executable's default | Blocked. The launchers turn it on since 2026-11-29 (user decision) | Identical output and reliable publication, both reviewed |
+| Readback only on demand (Phase 3, step 2) | Blocked | Live surface lifetimes, and a way to catch the guest's own reads and writes, without weakening semaphore or flip ordering |
+| Waitable or multi-slot presentation on D3D11 (Phase 3, step 3) | Blocked with on-demand readback | Correct ownership and readback first |
+| `/GL` with LTCG, and `/arch:AVX2` (Phase 5) | Built, never measured | A separate reviewed campaign for each against the default build, with all runtime performance switches off and matched CPU and D3D11 frames. AVX2 stays optional |
+
+**If the 24-run comparison is resumed:** alternate poll and event on one generation, with 12 raster threads, fixed
+camera-only input, caller profiling, `BRUTEFORCE_PERF_COUNTERS=1` and continuous world capture. Review
+every selected capture. Compare the reviewed world cadence, its 1% low, G3, NV2A busy time, event and timer wakes, rechecks, and
+whether picture and input still line up. Before the mechanism is accepted, explain the many timer wakes and rechecks of the
+first smoke and its difference between waits and acknowledgements, which was not sampled at rest
+([FINDINGS](FINDINGS.md#event-driven-pfb-flush-wait-bring-up-2026-11-03)).
+
+**If a combined milestone gets slower,** isolate it with its switches instead of accepting a result that nobody can explain.
+
+**Closed, do not repeat:** the texture-index campaign (inconclusive), Windows write watching (does not work with the
+framework's file-mapped memory), and index-word batching (`RECOMP_PB_INDEX_RUNS` was retired in the v0.19 rebase, so there is
+nothing left to compare).
 
 ## Targets
 
@@ -810,14 +844,10 @@ phases when it is on the critical path:
   The operator closed the repeat as inconclusive. Retain the exact index and
   do not infer a title speedup or select another cache policy from the
   unbalanced diagnostics.
-  The retained Brute Force census now establishes material
-  `ARRAY_ELEMENT16/32` volume, and patch 0046 implements the default-off run
-  API for both selected walkers. Scalar/run executor state, audit counts,
-  overflow behavior, packet/PUT/segment/wrap boundaries, CALL/RETURN and
-  staged walking pass synthetic tests. Matched CPU/D3D11 rendered output and
-  an independent reviewed six-attempt A/B/A comparison remain required.
-  Hold `RECOMP_GPU_TEX_INDEX=0` in both variants so the texture-index
-  candidate is not combined with this measurement.
+  The retained Brute Force census establishes material
+  `ARRAY_ELEMENT16/32` volume. Patch 0046's switch for it was retired in the v0.19
+  rebase: upstream's always-on method runs (#365) do the same, so there is no
+  comparison left to make.
 - **Generated code:** `/O2` is already active. Isolated, mutually exclusive
   Release profiles now build title-executable `/GL` plus LTCG and optional
   `/arch:AVX2` candidates without replacing the supported default. The

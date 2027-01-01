@@ -1,14 +1,14 @@
 # Next steps
 
-The rendering architecture is in [RENDERING.md](RENDERING.md),
-the performance plan is in [PERFPLAN.md](PERFPLAN.md), measured
+The FSR work has its own short list in [TODO.md](../TODO.md). The rendering architecture is in [RENDERING.md](RENDERING.md),
+the performance plan and its [open work](PERFPLAN.md#open-work) are in [PERFPLAN.md](PERFPLAN.md), measured
 results are in [FINDINGS.md](FINDINGS.md), and framework work is
 tracked in [UPSTREAM.md](UPSTREAM.md). The current framework pin is xboxrecomp
-v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 65 local patches
+v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 68 local patches
 and two selected upstream pull requests: open PR #405 (keyboard rebinding)
 and open PR #406 (mouse-layer fixes, aim-only mode and smoothing, three
 commits). Its reconstructed tree is
-`fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6`: the rebase's tree
+`a577987c4cd7eaf9403b10b5b1bb4fb6ab2197ca`: the rebase's tree
 `9575e4dbf5a410d0553bb2a40f35268203062118` plus patches 0053 (CPU clear
 rectangle), 0054 (EEPROM defaults comment), 0055 (controller remapping),
 0056-0058 (mouse aim), 0059 (the presenter's FSR 1), 0060 (a
@@ -280,7 +280,7 @@ Blood Wake remains the main prior-art source, as it was for the renderer. The
 adapted-code baseline is the checkout in `.deps/bloodwake-recomp` at
 `e631edddfe56d22344e9f696923aeb6d78a9e7ba`; the latest reviewed source is
 v0.3.3 at `6292340705d9b863351a45ba160174a346a81688`. Both use the older
-xboxrecomp v0.16.0 base, not Brute Force's current v0.18.0 tree. Follow the
+xboxrecomp v0.16.0 base, not Brute Force's current v0.19.0 tree. Follow the
 AGENTS rules when adapting it: copy only generic code, preserve the applicable
 notice, add new adaptations to `THIRD_PARTY_NOTICES.md`, and name the exact
 source revision in the UPSTREAM entry. Its title-specific hooks, addresses
@@ -621,15 +621,15 @@ matched or A/B/A campaign, and the 3440x1440 display cannot validate native
        ([COMPLETED](COMPLETED.md#b-internal-upscaling)).
     4. *Done: launchers.* Upscaling (Smooth, Sharp pixels, FSR 1) sets both
        filters, and FSR 1 sharpening sets both sharpness variables, in the
-       Tk launcher and `recomplauncher.json`. Smooth stays the default
-       until the user has reviewed FSR in play.
+       Tk launcher and `recomplauncher.json`. Smooth stays the default:
+       the user has tried both in play and prefers it (2026-12-31).
     5. *Done: synthetic gates.* D3D11 with step 2, presenter with step 3,
        launchers with step 4, and failures of the producer's FSR pass at
        publish time: the `shared-resolve` hook and new constant-write
        failures before EASU and between EASU and RCAS. Each leaves the
        presenter on the CPU picture with nothing submitted
        ([FINDINGS](FINDINGS.md#2026-12-12-fsr-1-publish-failure-synthetic)).
-    6. *Retail gates (in progress).* Done: `RECOMP_GPU_UPSCALE_TIMING`
+    6. *Retail gates (closed 2026-12-31).* Done: `RECOMP_GPU_UPSCALE_TIMING`
        and `RECOMP_GPU_UPSCALE_CAPTURE`, which runs both filters on the same
        frame, so pairs match without a matched state across runs. One
        retail run timed FSR 1 at about 50 µs per frame and captured 17 pairs
@@ -640,9 +640,10 @@ matched or A/B/A campaign, and the 3440x1440 display cannot validate native
        true 2x, 960x720 to 1920x1440, at about 115 µs per frame for FSR 1.
        It captured 18 matched 2x pairs in `analysis\upscale-capture-20261212-2x`
        ([FINDINGS](FINDINGS.md#2026-12-12-dpi-aware-window-and-true-2x-fsr-1-at-720p-retail)).
-       Remaining: have the user review those pairs for the HUD text, movies
-       and the aliased edges the title does not anti-alias. Any frame-rate claim (for example FSR
-       from 1080p against the 4K preset) needs the same-generation A/B/A
+       The user reviewed FSR 1 in play instead of those pairs, in two Vulkan sessions on 2026-12-31, and
+       decided that it is no longer experimental
+       ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 27). Any frame-rate claim (for example FSR
+       from 1080p against the 4K preset) still needs the same-generation A/B/A
        protocol, reporting distinct world frames.
     7. *Done 2026-12-14 (synthetic): Vulkan.* The Vulkan presenter
        compiles the same headers to SPIR-V and draws box, Catmull-Rom and
@@ -659,13 +660,10 @@ artifacts that the fixtures do not cover, and G5 is recorded.
 
 ### B-U. Better FSR 1, then FSR 3.1 and FSR 4.1.2 (planned 2026-12-30)
 
-**Status (2026-12-31):** U2 is done. U3 is implemented, captured in one
-retail run and now a switch in both menus, but unreviewed. U1 has its table for a
-fast and a slow GPU. A lower render size does not raise the frame rate on either,
-because the CPU is the limit. The user decided to go on with U6 onward (decision 5).
-U6's census and U9's probe exist and pass synthetic tests. The census has two
-runs of the tutorial and needs one with combat in a mission; the probe needs a GPU that is offered FSR
-4.1.2. Nothing else here is implemented. This section
+**Status (2026-12-31):** what is open, in order, is in the [FSR TODO](../TODO.md); this section keeps the
+order, the gates and the decisions. FSR 1 is a supported option since 2026-12-31 (user decision). U1, U2 and U3 are
+done, U6 needs a recording with combat and a decision, U9 has its test program, and nothing of U4, U5, U7, U8 and U10 is
+built. This section
 improves the FSR 1 path that item 11 built, then adds temporal upscaling: FSR
 3.1 for any capable GPU, and FSR 4.1.2 for supported AMD GPUs, including the
 handhelds and laptops that run its lightweight ("Lite") model. The design,
@@ -690,76 +688,23 @@ changes slightly. Every new option is off by default.
 
 **FSR 1, on both renderers.** No new dependency.
 
-1. **U1: Review and baseline.** *In progress.* The timer and the comparison
-   of several render sizes in one launch are done
-   ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 16). Remaining:
-   - The user reviews the 18 matched 2x pairs (item 11 step 6).
-   - Record GPU time per frame at different render sizes on a slower GPU, with
-     nothing else using it. One launch covers all sizes on the same still scene
-     (`bench.py --scale-steps`,
-     [USER_GUIDE](USER_GUIDE.md#d3d11-vulkan-and-benchmark-diagnostics)). The
-     RTX 5070 is done: 5.0 ms per flip at 720, 960 and 1440 lines, 5.1 ms at
-     2160, and a 30 ms flip interval at each, because the CPU is the limit
-     ([FINDINGS](FINDINGS.md#four-render-sizes-in-one-launch-rtx-5070)).
-     This PC's integrated Radeon is done too, through Vulkan
-     (`RECOMP_VULKAN_DEVICE`), after its shaders were fixed
-     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 19): 10.8, 10.7, 13.9
-     and 15.3 ms per flip at 480, 720, 1080 and 1440 lines, and a flip interval
-     of 27 to 29 ms at each. The CPU is the limit here as well
-     ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)).
-     The tester's ROG Ally would be a third GPU.
-   - Optional: shorten the stop when the tutorial loads in the first launch on
-     the Radeon, where 33 new shaders took 4.8 seconds. The driver's cache
-     removes it from the second launch on ([FINDINGS](FINDINGS.md#a-seventh-radeon-launch-the-driver-kept-the-shaders)).
-     Two ways: make the clipping step of the vertex shaders cheaper to create,
-     or create several at once on other threads.
-   - **CPU cost (in progress).** The CPU limits the frame rate on both GPUs. The
-     largest cost, on the game thread, is fixed, and so are the largest on the
-     renderer thread of both renderers
-     ([COMPLETED](COMPLETED.md#b-internal-upscaling) items 20 to 22). The renderer
-     thread is still the limit
-     ([profile](FINDINGS.md#2026-12-31-a-d3d11-launch-two-needless-calls-per-draw)).
-     Scripted play now runs at 146 flips per second with Vulkan on the Radeon and at
-     156 with D3D11 on the RTX 5070, in one launch each. In this order:
-     1. On D3D11, compare the finished picture in place during the write-back, as
-        Vulkan does for surfaces. It is copied twice per flip now.
-     2. With the next launch, confirm what the cheaper GPU timing saves
-        ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 23). Launches with GPU
-        timing up to executable `7fb7bb00ed4a` do not compare directly with later
-        ones: about 1 ms of each of their flips was the timing.
-     Alternating runs, as the plan asks for, need the user's approval for more
-     launches.
-   - Decide about vertices with w = +infinity. The CPU path draws them at w = 1,
-     and both GPU renderers drop their triangles
-     ([RENDERING](RENDERING.md#vertex-processing-and-pixel-combiners)). Count
-     them in a launch made for another reason, then change both renderers
-     together if the game has any.
-   - Consider not drawing a refresh that would show the same picture again, on
-     both renderers. Measure the cost of a repeated refresh first. With the CPU
-     as the limit, it would mostly save power.
-   - Have the user review the picture with the repeated-refresh fix
-     ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17). The
-     counters confirm the fix in play on both renderers.
-     Review U3 only with the fix in place, because the defect hid part of
-     its effect. Then measure again: timings made before the fix include an
-     extra upload and filter pass per repeated refresh.
-
-   *Gate:* a table of what a lower render size saves.
-   If the game is limited by the CPU at every size, upscaling is an
-   image-quality feature only, and the user decides whether U6 onward is
-   still worth it. One launch per GPU is enough if nothing else uses the GPU.
-   *Met on two GPUs, an RTX 5070 and an integrated Radeon with two compute
-   units: the CPU is the limit at every size, up to 1440 lines on the Radeon.
-   The user decided on 2026-12-31 to go on (decision 5).* AMD's own
+1. **U1: Review and baseline.** *Done 2026-12-31*
+   ([COMPLETED](COMPLETED.md#b-internal-upscaling) items 16 and 27). Its gate was a table of what a lower render size
+   saves. On the RTX 5070 and on an integrated Radeon with two compute units it saves no frame time: the CPU is the limit at every
+   size, up to 1440 lines on the Radeon
+   ([FINDINGS](FINDINGS.md#a-sixth-radeon-launch-35-to-63-flips-per-second)). The
+   user decided to go on all the same (decision 5). AMD's own
    times for the lightweight model are 2.5 ms on a Ryzen Z2 Extreme and 5.6 ms
    on a Z2 A at 1920x1080, so on a handheld a lower render size must save more
    than that before FSR 4 can raise the frame rate.
+   What U1 found besides FSR is now listed elsewhere: the CPU cost in
+   [PERFPLAN](PERFPLAN.md#open-work), and the two renderer questions in [D](#d-remaining-pipeline-and-compatibility-work).
 2. **U2: Modes relative to the output.** *Done 2026-12-30*
    ([COMPLETED](COMPLETED.md#b-internal-upscaling) items 14 and 24).
    `RECOMP_GPU_SCALE_RATIO` renders at 1/1.3, 1/1.5, 1/1.7 or 1/2 of the output per
    axis on both renderers, and both launchers offer it as Ultra Quality, Quality,
    Balanced and Performance. FSR 1 beyond 2x per axis is logged. Performance has had
-   one retail run on D3D11; the others, and Vulkan, have had none.
+   one retail run on D3D11, and Quality two sessions on Vulkan; the other two have had none.
    Remaining: the framework presenter, which enlarges the 480p preset and
    CPU-renderer frames on D3D11, does not log it.
 3. **U3: Mip bias.** *Implemented 2026-12-30, off by default*
@@ -1254,6 +1199,16 @@ These are synthetic results, not a title comparison.
   diagnostics for any new loading hang (the Phase 4 hang they found is fixed;
   [COMPLETED](COMPLETED.md#d-pipeline-and-compatibility)). They provide
   evidence without satisfying a wait or changing shader-worker ordering.
+- Decide about vertices with w = +infinity. The CPU path draws them at w = 1,
+  and both GPU renderers drop their triangles
+  ([RENDERING](RENDERING.md#vertex-processing-and-pixel-combiners)). Count
+  them in a launch made for another reason, then change both renderers
+  together if the game has any.
+- Consider not drawing a refresh that would show the same picture again, on
+  both renderers. Measure the cost of a repeated refresh first. With the CPU
+  as the limit, it would mostly save power. Timings made before the repeated-refresh fix
+  ([COMPLETED](COMPLETED.md#b-internal-upscaling) item 17) include an
+  extra upload and filter pass per repeated refresh.
 - The independent `RECOMP_DISPLAY_AWAKE=1` candidate requests a display hold
   only for a visible foreground, non-minimized host and releases on background,
   minimize or close. Synthetic API-substitution covers failures and window
@@ -1770,8 +1725,9 @@ derived from the disc.
 12. **Upscaling (2026-12-30):** improve FSR 1 beside the Vulkan work, then
     add FSR 3.1 and FSR 4.1.2 on Vulkan only. AMD's closed FSR 4 DLL is for
     testing with a copy the tester supplies; it is never part of the
-    repository. On 2026-12-31 the user chose to go on past the FSR 1 work.
-    Details are in
+    repository. On 2026-12-31 the user chose to go on past the FSR 1 work, and
+    decided that FSR 1 is no longer experimental.
+    The open items are in the [FSR TODO](../TODO.md), details in
     [B-U](#b-u-better-fsr-1-then-fsr-31-and-fsr-412-planned-2026-12-30).
 
 Still open: access to a native 4K display. Optional 5.1 output is deferred.

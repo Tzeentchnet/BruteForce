@@ -323,6 +323,21 @@ target_include_directories(bruteforce_d3d11_test PRIVATE
 )
 target_link_libraries(bruteforce_d3d11_test PRIVATE xboxrecomp d3d11 d3dcompiler dbghelp bcrypt gdi32)
 
+# Replays recorded frames on each renderer (tools/frame_replay.py).
+add_executable(bruteforce_frame_replay EXCLUDE_FROM_ALL tests/frame_replay.c
+    src/perf_counters.c ${BRUTEFORCE_GPU_SOURCES})
+target_compile_definitions(bruteforce_frame_replay PRIVATE
+    WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS
+    BRUTEFORCE_D3D11_TESTING BRUTEFORCE_VULKAN_TESTING)
+target_include_directories(bruteforce_frame_replay PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    "${BRUTEFORCE_VULKAN_HEADERS_DIR}/include"
+    "${XBOXRECOMP_DIR}/src"
+    "${XBOXRECOMP_DIR}/src/kernel"
+)
+target_link_libraries(bruteforce_frame_replay PRIVATE xboxrecomp d3d11 d3dcompiler dbghelp bcrypt gdi32)
+
 add_executable(bruteforce_renderer_startup_test EXCLUDE_FROM_ALL
     tests/renderer_startup_test.c src/gpu/renderer_startup.c)
 target_include_directories(bruteforce_renderer_startup_test PRIVATE

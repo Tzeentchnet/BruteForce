@@ -45,7 +45,7 @@ A read-only recheck on 2026-12-22 found upstream `main` and the latest
 release still at v0.19.0 (`e71693bb38`), the current pin. There is nothing to
 rebase onto; the pin, the selected commits of #405 and #406 (heads unchanged)
 and tree `72fca06403b68db74f1fe2976728fa10b49b71c6` stay as they are. (Patches
-0062 to 0069 have since changed the tree; see NEXTSTEPS.)
+0062 to 0070 have since changed the tree; see NEXTSTEPS.)
 No upstream changes were made; the two comments, on #400 and #306, were
 posted afterwards with approval.
 
@@ -4094,6 +4094,33 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     *Before filing:* find a title that shows it, search upstream again, and request explicit user approval before any issue, pull request
     or comment.
     *Status:* recorded gap. Not filed.
+
+77. **Record a frame from a running title and replay it on any back end.**
+    *Problem:* two runs of a title never draw exactly the same frame, because animation, timing and the camera differ. So
+    a back end could be compared with the CPU rasterizer only on synthetic draws, or on pictures that are
+    merely similar. `RECOMP_FRAME_TRACE` prints a frame's methods but not the memory they refer to.
+    `nv2a_pb_replay.c` replays hard-coded words of one title's menu.
+    *Evidence:* in this project, standing still in the same place, a CPU and a D3D11 capture from two runs differed
+    by more than 8/255 in 0.24% of the pixels, with nothing to say how much of that was the renderer.
+    *Change:* [0070-record-and-replay-frames.patch](../patches/xboxrecomp/0070-record-and-replay-frames.patch).
+    With `RECOMP_FRAME_RECORD=<directory>` and a request file, the next frame is saved whole: the registers in the order of
+    their last writes, program memory, constants, contiguous memory, every 3D-class word, and before each
+    draw, clear and flip the words of memory that the title changed. Surfaces that the running renderer wrote are left
+    out of the changes, and pixels that the title wrote into them are kept. `nv2a_frame_replay` feeds the file
+    to `nv2a_pb_exec_method`. `nv2a_pb_scan.c` gets a tap (`nv2a_pb_set_tap`), one test a word when unused. Off
+    by default, and the host has to call `nv2a_frame_record_install`.
+    *Tests:* the new `tests/nv2a_frame_record` records from a walked pushbuffer and replays after it has overwritten memory,
+    registers, program and constants; the pictures must be identical. Twelve deliberate faults in the recorder each fail it.
+    This project's `tests/test_frame_replay.py` replays a made-up recording on D3D11 and Vulkan.
+    *Limits:* contiguous memory only (offsets outside it are counted), the 3D class only, no PVIDEO or other display state,
+    and the title waits while a frame is recorded.
+    *Overlap:* checked 2026-12-31: no pull request or issue offers it. Merged
+    [#389](https://github.com/sp00nznet/xboxrecomp/pull/389) records controller input, and open
+    [#477](https://github.com/sp00nznet/xboxrecomp/pull/477) is about dumping a back end's pictures.
+    [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) is where a shared way to compare back ends would be discussed.
+    *Before filing:* use it on a real title's frames, search upstream again, and request explicit user approval before any issue,
+    pull request or comment.
+    *Status:* local framework patch. Not filed.
 
 ### Open upstream work to select or coordinate with
 

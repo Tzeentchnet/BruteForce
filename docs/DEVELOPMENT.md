@@ -3,6 +3,57 @@
 Developer validation commands and synthetic fixtures. These tests do not
 require proprietary game data.
 
+## Comparing recorded frames
+
+Two runs of the game never draw exactly the same frame. To compare the renderers, one session records whole
+frames: everything that the GPU read for them. `bruteforce_frame_replay` then draws them again without the game, on the renderer
+that `RECOMP_GPU` names.
+
+To record, start the game with `RECOMP_FRAME_RECORD` set to an existing folder. When a file named `record` appears
+there, the frame after the next flip goes into `frame-<flip>.nv2a` and the file is removed. A number in the file asks for that many
+consecutive frames. The game stops for a few seconds per frame:
+
+```powershell
+$env:RECOMP_FRAME_RECORD = "$PWD\analysis\frames\session"
+New-Item -ItemType Directory -Force $env:RECOMP_FRAME_RECORD
+& ".\Brute Force.cmd" --play
+# While it runs, from another window:
+New-Item "$PWD\analysis\frames\session\record"
+```
+
+Recordings hold the game's memory, and the pictures its artwork. Keep both under `analysis`, which Git ignores.
+
+Build the replay program, then compare a file or a whole folder:
+
+```powershell
+cmake --build build\smoke --config Release --parallel 4 --target bruteforce_frame_replay
+python tools\frame_replay.py analysis\frames\session --devices 0 1
+```
+
+Each recording is drawn by the CPU renderer, Direct3D 11 and Vulkan (on the devices named) at 480p, and by the last two
+at 4.5x. The launcher's default settings apply, except for `--set OPTION=VALUE`. The tool prints the largest and the mean
+difference and the pixels that differ by more than 8/255. The pictures, a sheet per scale and `summary.json` go into `compare`
+beside the recordings. `--passes 2` replays twice in one process, so the second time with warm caches; the
+pictures must not change.
+
+To find the draw that makes a difference, follow a pixel (at 480p) on two renderers and compare the lines, or stop after
+a draw:
+
+```powershell
+$env:RECOMP_GPU = "cpu"
+& build\smoke\Release\bruteforce_frame_replay.exe .deps\xboxrecomp\tools\conformance\test.xbe `
+  analysis\frames\session\frame-00001234.nv2a analysis\frames\session\cpu --trace 320,240
+```
+
+`--draw N` writes the picture after the Nth draw or clear and ends. Started by hand like this the program has only the
+variables that are set; `tools\frame_replay.py` has a function, `environment`, that gives the launcher's.
+
+`tests/test_frame_replay.py` replays a made-up recording on each renderer. Set `BRUTEFORCE_TEST_FRAME_REPLAY` to the
+program and `BRUTEFORCE_TEST_FRAME_REPLAY_VULKAN` to the Vulkan device numbers to use, for example `0 1`.
+
+What a replay does not show: the presenter's part (scaling to the window, FSR 1, PVIDEO), and anything that depends on
+earlier frames beyond what was in memory when the recording began, such as a picture that only the GPU held.
+
 ## Tests
 
 ```powershell
@@ -575,6 +626,12 @@ drawn and cleared, with nothing written at address 0. A back end must get the cl
 flags alone, for the same surfaces as the draws, and no clear when there is nothing to clear. Without the patch three
 checks fail. Build it like `nv2a_clear_rect`.
 
+`nv2a_frame_record` (patch 0070) records a frame from a walked pushbuffer and replays it from the file. Everything a
+recording could lose is in the picture: state set in earlier frames, the last of two writes to one color,
+a constant upload that goes on from the frame before, vertices and a texture changed between two draws, and pixels that
+the title wrote into the surface. Memory, registers, program and constants are overwritten before each replay. Build it
+like `nv2a_clear_rect`.
+
 `xaudio2` (patch 0067 adds the lost device, Windows) compiles the real XAudio2
 output against stand-ins for Windows' audio calls and its clock, so it needs no
 audio device. An output lost to a critical error or to a stall must be closed
@@ -647,6 +704,7 @@ $fixtures = @(
   "nv2a_clear_rect",
   "nv2a_depth_test_off",
   "nv2a_depth_only_clear",
+  "nv2a_frame_record",
   "nv2a_pb_constants",
   "nv2a_pb_walk"
 )

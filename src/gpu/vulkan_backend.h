@@ -31,6 +31,8 @@ int bruteforce_vulkan_test_native_output(uint32_t width, uint32_t height);
 void bruteforce_vulkan_test_mip_bias(uint32_t output_height);
 int bruteforce_vulkan_test_surface_size(uint32_t color_va, uint32_t *width,
                                         uint32_t *height);
+/* The surface as the GPU holds it, pw x ph words of A8R8G8B8. */
+int bruteforce_vulkan_test_surface_pixels(uint32_t color_va, uint32_t *pixels);
 int bruteforce_vulkan_test_depth_size(uint32_t zeta_va, uint32_t *width,
                                       uint32_t *height);
 int bruteforce_vulkan_test_texture_aliases_surface(const Nv2aTexture *texture);

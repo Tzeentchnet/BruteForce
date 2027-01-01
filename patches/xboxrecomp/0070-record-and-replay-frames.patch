@@ -1,0 +1,1120 @@
+diff --git a/docs/runtime/environment-variables.md b/docs/runtime/environment-variables.md
+index 20218de..5a80277 100644
+--- a/docs/runtime/environment-variables.md
++++ b/docs/runtime/environment-variables.md
+@@ -119,6 +119,7 @@ The executor is itself opt-in: set `RECOMP_PB_EXEC=1` to execute the pushbuffer.
+ | `RECOMP_VSH_DUMP` | off | Vertex-program constant traffic. | `nv2a_vsh_interp.c` |
+ | `RECOMP_GPU_AUDIT=1` | off | Collects bounded pushbuffer, route and submission diagnostics; submissions do not establish visibility. | `nv2a_gpu_audit.c` |
+ | `RECOMP_GPU_AUDIT_FILE=<path>` | `gpu_audit.csv` | Report path when the GPU audit is enabled. | `nv2a_gpu_audit.c` |
++| `RECOMP_FRAME_RECORD=<directory>` | off | Records whole frames for replay: at the next flip after a file named `record` appears there, the following frame (or as many as the file says) goes into `frame-<flip>.nv2a`. The title waits while a frame is recorded. Needs `nv2a_frame_record_install()`. The files hold the title's memory; keep them private. | `nv2a_frame_record.c` |
+ | `RECOMP_FRAME_TRACE` | off | Traces one frame in detail. | `nv2a_pb_exec.c` |
+ | `RECOMP_FRAME_TRACE_METHODS` | off | With the above: every method of the traced frame, less the bulk uploads. | `nv2a_pb_exec.c` |
+ | `RECOMP_TEX_STATE` | off | Texture state per report. | `nv2a_pb_exec.c` |
+diff --git a/docs/technical/pushbuffer-executor.md b/docs/technical/pushbuffer-executor.md
+index a59990a..7ba7dcd 100644
+--- a/docs/technical/pushbuffer-executor.md
++++ b/docs/technical/pushbuffer-executor.md
+@@ -308,6 +308,7 @@ All audit tables have bounded capacity and report overflow.
+ | Variable | Does |
+ |---|---|
+ | `RECOMP_PB_SCAN` | read-only survey of the pushbuffer; ranks what is not implemented |
++| `RECOMP_FRAME_RECORD=<directory>` | records whole frames on request; `nv2a_frame_replay()` draws them again without the title, on any back end (`nv2a_frame_record.h`) |
+ | `RECOMP_PB_EXEC` | execute it |
+ | `RECOMP_PB_WALK=dma` | walk the pushbuffer like the DMA engine (JUMPs, wraps, GET per command, the `0x0310` latch) instead of scanning each submitted segment; see [The DMA Walk Is Opt-In](#the-dma-walk-is-opt-in) |
+ | `RECOMP_PB_EXEC_VERBOSE` | per-batch trace |
+diff --git a/src/kernel/CMakeLists.txt b/src/kernel/CMakeLists.txt
+index bb40d73..a2ee18c 100644
+--- a/src/kernel/CMakeLists.txt
++++ b/src/kernel/CMakeLists.txt
+@@ -36,6 +36,7 @@ set(KERNEL_SOURCES
+     nv2a_vsh_interp.c
+     nv2a_combiner.c
+     nv2a_frame_stats.c
++    nv2a_frame_record.c
+     nv2a_census.c
+     nv2a_gpu_audit.c
+ )
+diff --git a/src/kernel/nv2a_frame_record.c b/src/kernel/nv2a_frame_record.c
+new file mode 100644
+index 0000000..f42bd84
+--- /dev/null
++++ b/src/kernel/nv2a_frame_record.c
+@@ -0,0 +1,507 @@
++/* Whole frames, recorded and replayed; see nv2a_frame_record.h. */
++#include <errno.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "kernel.h"             /* XBOX_CONTIG_BASE / XBOX_CONTIG_SIZE */
++#include "nv2a_frame_record.h"
++#include "nv2a_vsh_interp.h"
++
++extern ptrdiff_t xbox_GetMemoryOffset(void);
++extern uint32_t xbox_ContiguousAllocatedBytes(void);
++extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
++extern void nv2a_pb_set_tap(void (*tap)(int executed, uint32_t subch,
++                                        uint32_t method, uint32_t param));
++
++#define FILE_MAGIC 0x4156324Eu          /* "N2VA" */
++#define FILE_VERSION 1u
++enum { CHUNK_REGISTERS = 1, CHUNK_PROGRAM, CHUNK_CONSTANTS, CHUNK_LOAD, CHUNK_MEMORY,
++       CHUNK_WORDS, CHUNK_END };
++
++typedef struct {
++    uint32_t magic, version;
++    Nv2aFrameRecording info;    /* complete once CHUNK_END is in the file */
++} FileHeader;
++
++enum {
++    M_NO_OPERATION = 0x0100, M_WAIT_FOR_IDLE = 0x0110,
++    M_FLIP_INCREMENT_WRITE = 0x012C, M_FLIP_STALL = 0x0130,
++    M_CLIP_HORIZONTAL = 0x0200, M_CLIP_VERTICAL = 0x0204, M_SURFACE_FORMAT = 0x0208,
++    M_SURFACE_PITCH = 0x020C, M_COLOR_OFFSET = 0x0210, M_ZETA_OFFSET = 0x0214,
++    M_PROGRAM = 0x0B00, M_CONSTANT = 0x0B80, M_CONSTANT_END = 0x0C00,
++    M_VERTEX_OFFSET = 0x1720, M_VERTEX_OFFSET_END = 0x1760,
++    M_CLEAR_REPORT = 0x17C8, M_GET_REPORT = 0x17D0,
++    M_BEGIN_END = 0x17FC, M_ELEMENT16 = 0x1800, M_ELEMENT32 = 0x1808,
++    M_DRAW_ARRAYS = 0x1810, M_INLINE_ARRAY = 0x1818,
++    M_TEXTURE_OFFSET = 0x1B00, M_TEXTURE_END = 0x1C00,
++    M_SEMAPHORE_RELEASE = 0x1D70, M_CLEAR = 0x1D94,
++    M_PROGRAM_LOAD = 0x1E9C, M_CONSTANT_LOAD = 0x1EA4
++};
++
++#define PAGE 4096u
++#define WORDS_BUFFERED 8192u
++#define SURFACES 32u
++#define SURFACE_FLIPS 8u        /* how long a surface not drawn to stays one */
++
++typedef struct { uint32_t at, bytes, flip; } Surface;
++
++static struct {
++    char directory[400];
++    /* What the executor was last told, and in which order. */
++    uint32_t value[0x2000 / 4], order[0x2000 / 4], now;
++    uint32_t program[NV2A_VSH_SLOTS][4];
++    uint8_t program_set[NV2A_VSH_SLOTS];
++    uint32_t program_word, constant_word;
++    Surface surfaces[SURFACES];
++    uint32_t flips;
++    /* While a frame is recorded. */
++    FILE *file;
++    char path[480];
++    FileHeader header;
++    uint32_t frames_left;
++    uint8_t *copy;              /* contiguous memory as the file has it */
++    uint32_t words[WORDS_BUFFERED][2], word_count;
++    uint64_t changed;
++} s;
++
++static const uint8_t *window(void)
++{
++    return (const uint8_t *)xbox_GetMemoryOffset() + XBOX_CONTIG_BASE;
++}
++
++static uint32_t window_bytes(void)
++{
++    uint32_t bytes = xbox_ContiguousAllocatedBytes();
++    bytes = (bytes + PAGE - 1) & ~(PAGE - 1);
++    return bytes < XBOX_CONTIG_SIZE ? bytes : XBOX_CONTIG_SIZE;
++}
++
++static void put(const void *data, size_t bytes) { fwrite(data, 1, bytes, s.file); }
++
++static void put_chunk(uint32_t kind, const void *data, uint32_t bytes)
++{
++    uint32_t head[2];
++    head[0] = kind;
++    head[1] = bytes;
++    put(head, sizeof head);
++    if (data)
++        put(data, bytes);
++}
++
++static void flush_words(void)
++{
++    if (s.word_count)
++        put_chunk(CHUNK_WORDS, s.words, s.word_count * 8u);
++    s.word_count = 0;
++}
++
++static void put_memory(uint32_t at, const void *data, uint32_t bytes)
++{
++    put_chunk(CHUNK_MEMORY, NULL, bytes + 4u);
++    put(&at, 4);
++    put(data, bytes);
++}
++
++/* The title's writes since the last call, each run of changed words on its
++ * own: an unchanged neighbour can belong to a surface. */
++static void put_changes(void)
++{
++    const uint8_t *memory = window();
++    uint32_t end = window_bytes(), at;
++
++    flush_words();
++    for (at = 0; at < end; at += PAGE) {
++        uint32_t page[PAGE / 4], *copy = (uint32_t *)(s.copy + at), i, n;
++        if (memcmp(memory + at, copy, PAGE) == 0)
++            continue;
++        memcpy(page, memory + at, PAGE);        /* the title may write on */
++        for (i = 0; i < PAGE / 4; i += n ? n : 1) {
++            for (n = 0; i + n < PAGE / 4 && page[i + n] != copy[i + n]; n++)
++                ;
++            if (n)
++                put_memory(at + i * 4, page + i, n * 4);
++            s.changed += n * 4u;
++        }
++        memcpy(copy, page, PAGE);
++    }
++}
++
++static void note_surface(uint32_t at, uint32_t bytes)
++{
++    uint32_t i, free_slot = SURFACES;
++
++    if (!at || !bytes || at >= window_bytes() || bytes > window_bytes() - at)
++        return;
++    for (i = 0; i < SURFACES; i++) {
++        Surface *surface = &s.surfaces[i];
++        if (surface->bytes && surface->at == at) {
++            if (surface->bytes < bytes)
++                surface->bytes = bytes;
++            surface->flip = s.flips;
++            return;
++        }
++        if (!surface->bytes || s.flips - surface->flip > SURFACE_FLIPS)
++            free_slot = i;
++    }
++    if (free_slot < SURFACES) {
++        s.surfaces[free_slot].at = at;
++        s.surfaces[free_slot].bytes = bytes;
++        s.surfaces[free_slot].flip = s.flips;
++    }
++}
++
++static uint32_t reg(uint32_t method) { return s.value[method / 4]; }
++
++/* The colour and depth surfaces the word just executed drew into. */
++static void note_surfaces(void)
++{
++    uint32_t format = reg(M_SURFACE_FORMAT), pitch = reg(M_SURFACE_PITCH);
++    uint32_t rows = (reg(M_CLIP_VERTICAL) >> 16) + (reg(M_CLIP_VERTICAL) & 0xFFFFu);
++    uint32_t color, zeta;
++
++    if (((format >> 8) & 0xFu) == 2u) {         /* swizzled: sizes in the format */
++        uint32_t texels = 1u << (((format >> 16) & 0xFu) + ((format >> 24) & 0xFu));
++        color = zeta = texels * 4u;
++        if ((format & 0xFu) == 1u || (format & 0xFu) == 2u || (format & 0xFu) == 3u)
++            color = texels * 2u;
++        if (((format >> 4) & 0xFu) == 1u)
++            zeta = texels * 2u;
++    } else {
++        if (((format >> 12) & 0xFu) == 2u)      /* four samples: twice the rows */
++            rows *= 2;
++        color = (pitch & 0xFFFFu) * rows;
++        zeta = (pitch >> 16) * rows;
++    }
++    note_surface(reg(M_COLOR_OFFSET), color);
++    note_surface(reg(M_ZETA_OFFSET), zeta);
++}
++
++/* The renderer's own writes are not the title's. */
++static void skip_surfaces(void)
++{
++    uint32_t i;
++    for (i = 0; i < SURFACES; i++) {
++        const Surface *surface = &s.surfaces[i];
++        if (surface->bytes && s.flips - surface->flip <= SURFACE_FLIPS)
++            memcpy(s.copy + surface->at, window() + surface->at, surface->bytes);
++    }
++}
++
++/* A word that does something rather than set something: not part of the state
++ * a frame begins with. */
++static int is_action(uint32_t method)
++{
++    switch (method) {
++    case M_NO_OPERATION: case M_WAIT_FOR_IDLE: case M_FLIP_INCREMENT_WRITE:
++    case M_FLIP_STALL: case M_CLEAR_REPORT: case M_GET_REPORT: case M_BEGIN_END:
++    case M_ELEMENT16: case M_ELEMENT32: case M_DRAW_ARRAYS: case M_INLINE_ARRAY:
++    case M_SEMAPHORE_RELEASE: case M_CLEAR:
++        return 1;
++    default:
++        return method >= M_PROGRAM && method < M_CONSTANT_END;
++    }
++}
++
++static int by_order(const void *a, const void *b)
++{
++    uint32_t x = s.order[*(const uint32_t *)a / 4], y = s.order[*(const uint32_t *)b / 4];
++    return x < y ? -1 : x > y;
++}
++
++static void put_state(void)
++{
++    static uint32_t methods[0x2000 / 4], pairs[0x2000 / 4][2];
++    uint32_t constants[NV2A_VSH_CONSTANTS][4], load[2], n = 0, i;
++
++    for (i = 0; i < 0x2000 / 4; i++)
++        if (s.order[i] && !is_action(i * 4))
++            methods[n++] = i * 4;
++    qsort(methods, n, sizeof *methods, by_order);
++    for (i = 0; i < n; i++) {
++        pairs[i][0] = methods[i];
++        pairs[i][1] = s.value[methods[i] / 4];
++    }
++    put_chunk(CHUNK_REGISTERS, pairs, n * 8u);
++    for (i = 0; i < NV2A_VSH_SLOTS; i++)
++        if (s.program_set[i]) {
++            uint32_t slot[5];
++            slot[0] = i;
++            memcpy(slot + 1, s.program[i], 16);
++            put_chunk(CHUNK_PROGRAM, slot, sizeof slot);
++        }
++    for (i = 0; i < NV2A_VSH_CONSTANTS; i++)    /* the viewport methods write some */
++        memcpy(constants[i], nv2a_vsh_constant(i), 16);
++    put_chunk(CHUNK_CONSTANTS, constants, sizeof constants);
++    load[0] = s.program_word;
++    load[1] = s.constant_word;
++    put_chunk(CHUNK_LOAD, load, sizeof load);
++}
++
++/* How many frames the request file asks for; it is removed. 0: none. */
++static uint32_t take_request(void)
++{
++    char path[480], text[16] = "";
++    unsigned long frames;
++    FILE *request;
++
++    snprintf(path, sizeof path, "%s/record", s.directory);
++    request = fopen(path, "rb");
++    if (!request)
++        return 0;
++    if (!fgets(text, sizeof text, request))
++        text[0] = 0;
++    fclose(request);
++    if (remove(path) != 0) {
++        fprintf(stderr, "[FREC] cannot remove %s: %s\n", path, strerror(errno));
++        return 0;
++    }
++    frames = strtoul(text, NULL, 10);
++    return frames > 1 && frames < 1000 ? (uint32_t)frames : 1;
++}
++
++static void begin(uint32_t frames)
++{
++    static uint8_t zeros[PAGE];                 /* never written */
++    uint32_t end = window_bytes(), at, n;
++
++    if (!s.copy && !(s.copy = (uint8_t *)calloc(1, XBOX_CONTIG_SIZE))) {
++        fprintf(stderr, "[FREC] no memory for a copy of the title's\n");
++        return;
++    }
++    snprintf(s.path, sizeof s.path, "%s/frame-%08u.nv2a", s.directory, s.flips);
++    s.file = fopen(s.path, "wb");
++    if (!s.file) {
++        fprintf(stderr, "[FREC] cannot create %s: %s\n", s.path, strerror(errno));
++        return;
++    }
++    setvbuf(s.file, NULL, _IOFBF, 1u << 20);
++    memset(&s.header, 0, sizeof s.header);
++    s.header.magic = FILE_MAGIC;
++    s.header.version = FILE_VERSION;
++    s.header.info.first_flip = s.flips;
++    s.frames_left = frames;
++    s.word_count = 0;
++    s.changed = 0;
++    put(&s.header, sizeof s.header);
++    put_state();
++    memcpy(s.copy, window(), end);
++    for (at = 0; at < end; at += n) {           /* runs of pages that hold anything */
++        n = PAGE;
++        if (memcmp(s.copy + at, zeros, PAGE) == 0)
++            continue;
++        while (at + n < end && memcmp(s.copy + at + n, zeros, PAGE) != 0)
++            n += PAGE;
++        put_memory(at, s.copy + at, n);
++    }
++}
++
++static void finish(void)
++{
++    int failed;
++
++    flush_words();
++    put_chunk(CHUNK_END, NULL, 0);
++    s.header.info.memory_bytes = xbox_ContiguousAllocatedBytes();
++    failed = fseek(s.file, 0, SEEK_SET) != 0;
++    put(&s.header, sizeof s.header);
++    failed |= ferror(s.file) != 0;
++    failed |= fclose(s.file) != 0;
++    s.file = NULL;
++    fprintf(stderr, "[FREC] %s %s: %u frame(s) from flip %u, %u draws, %llu bytes the title"
++                    " changed, %u offsets outside contiguous memory\n",
++            failed ? "FAILED" : "wrote", s.path, s.header.info.frames,
++            s.header.info.first_flip, s.header.info.draws,
++            (unsigned long long)s.changed, s.header.info.outside);
++}
++
++static void keep_state(uint32_t method, uint32_t param)
++{
++    s.value[method / 4] = param;
++    s.order[method / 4] = ++s.now;
++    if (method == M_PROGRAM_LOAD)
++        s.program_word = param * 4;
++    else if (method == M_CONSTANT_LOAD)
++        s.constant_word = param * 4;
++    else if (method >= M_PROGRAM && method < M_CONSTANT) {
++        if (s.program_word < NV2A_VSH_SLOTS * 4) {
++            s.program[s.program_word / 4][s.program_word & 3] = param;
++            s.program_set[s.program_word / 4] = 1;
++        }
++        s.program_word++;
++    } else if (method >= M_CONSTANT && method < M_CONSTANT_END)
++        s.constant_word++;
++}
++
++static int names_memory(uint32_t method)
++{
++    return method == M_COLOR_OFFSET || method == M_ZETA_OFFSET
++        || (method >= M_VERTEX_OFFSET && method < M_VERTEX_OFFSET_END)
++        || (method >= M_TEXTURE_OFFSET && method < M_TEXTURE_END && !(method & 0x3Fu));
++}
++
++static void watch(int executed, uint32_t subch, uint32_t method, uint32_t param)
++{
++    int draws, acts;
++
++    method &= 0x1FFCu;
++    if (subch != 0)                             /* only the 3D class draws */
++        return;
++    draws = (method == M_BEGIN_END && !param) || method == M_CLEAR;
++    acts = draws || method == M_FLIP_STALL;
++    if (!executed) {
++        keep_state(method, param);
++        if (s.file) {
++            if (acts)
++                put_changes();
++            s.words[s.word_count][0] = method;
++            s.words[s.word_count][1] = param;
++            if (++s.word_count == WORDS_BUFFERED)
++                flush_words();
++            if (method == M_BEGIN_END && !param)
++                s.header.info.draws++;
++            if (names_memory(method) && param >= xbox_ContiguousAllocatedBytes())
++                s.header.info.outside++;
++        }
++        return;
++    }
++    if (draws)
++        note_surfaces();
++    if (s.file && acts)
++        skip_surfaces();
++    if (method != M_FLIP_STALL)
++        return;
++    s.flips++;
++    if (s.file) {
++        s.header.info.frames++;
++        if (!--s.frames_left)
++            finish();
++    } else {
++        uint32_t frames = take_request();
++        if (frames)
++            begin(frames);
++    }
++}
++
++int nv2a_frame_record_install(void)
++{
++    const char *directory = getenv("RECOMP_FRAME_RECORD");
++
++    if (!directory || !*directory)
++        return 0;
++    if (strlen(directory) >= sizeof s.directory) {
++        fprintf(stderr, "[FREC] RECOMP_FRAME_RECORD is too long\n");
++        return 0;
++    }
++    strcpy(s.directory, directory);
++    nv2a_pb_set_tap(watch);
++    fprintf(stderr, "[FREC] frames are recorded into %s when a file named record"
++                    " appears there\n", directory);
++    return 1;
++}
++
++/* ---- replay -------------------------------------------------------------- */
++
++static FILE *open_recording(const char *path, FileHeader *header)
++{
++    FILE *file = fopen(path, "rb");
++
++    if (!file) {
++        fprintf(stderr, "[FREC] cannot open %s: %s\n", path, strerror(errno));
++        return NULL;
++    }
++    setvbuf(file, NULL, _IOFBF, 1u << 20);      /* before the first read */
++    if (fread(header, sizeof *header, 1, file) != 1 || header->magic != FILE_MAGIC
++            || header->version != FILE_VERSION || !header->info.frames
++            || header->info.memory_bytes > XBOX_CONTIG_SIZE) {
++        fprintf(stderr, "[FREC] %s is not a whole recording of this version\n", path);
++        fclose(file);
++        return NULL;
++    }
++    return file;
++}
++
++int nv2a_frame_recording_info(const char *path, Nv2aFrameRecording *info)
++{
++    FileHeader header;
++    FILE *file = open_recording(path, &header);
++
++    if (!file)
++        return 0;
++    fclose(file);
++    *info = header.info;
++    return 1;
++}
++
++int nv2a_frame_replay(const char *path,
++                      void (*word)(void *context, uint32_t method, uint32_t param),
++                      int (*flip)(void *context, uint32_t frame), void *context)
++{
++    FileHeader header;
++    FILE *file = open_recording(path, &header);
++    uint8_t *memory = (uint8_t *)xbox_GetMemoryOffset() + XBOX_CONTIG_BASE;
++    uint32_t *data = NULL, room = 0, head[2], frame = 0, i, c;
++    int result = 0;
++
++    if (!file)
++        return 0;
++    if (xbox_ContiguousAllocatedBytes() < header.info.memory_bytes) {
++        fprintf(stderr, "[FREC] %s needs %u bytes of contiguous memory\n", path,
++                header.info.memory_bytes);
++        goto done;
++    }
++    memset(memory, 0, header.info.memory_bytes);
++    while (fread(head, sizeof head, 1, file) == 1) {
++        uint32_t words = head[1] / 4;
++
++        if (head[1] & 3u || head[1] > XBOX_CONTIG_SIZE + 4u)
++            break;
++        if (head[1] > room) {
++            uint32_t *more = (uint32_t *)realloc(data, head[1]);
++            if (!more)
++                break;
++            data = more;
++            room = head[1];
++        }
++        if (head[1] && fread(data, head[1], 1, file) != 1)
++            break;
++        if (head[0] == CHUNK_REGISTERS) {
++            for (i = 0; i + 1 < words; i += 2)
++                nv2a_pb_exec_method(0, data[i], data[i + 1]);
++        } else if (head[0] == CHUNK_PROGRAM && words == 5 && data[0] < NV2A_VSH_SLOTS) {
++            nv2a_vsh_set_instruction(data[0], data + 1);
++        } else if (head[0] == CHUNK_CONSTANTS && words == NV2A_VSH_CONSTANTS * 4) {
++            for (i = 0; i < NV2A_VSH_CONSTANTS; i++)
++                for (c = 0; c < 4; c++)
++                    nv2a_vsh_constant_component(i, c, data[i * 4 + c]);
++        } else if (head[0] == CHUNK_LOAD && words == 2) {
++            nv2a_vsh_set_load_slot(data[0] / 4);
++            nv2a_vsh_set_constant_load(data[1] / 4);
++        } else if (head[0] == CHUNK_MEMORY && words >= 2 && data[0] < XBOX_CONTIG_SIZE
++                   && head[1] - 4 <= XBOX_CONTIG_SIZE - data[0]) {
++            memcpy(memory + data[0], data + 1, head[1] - 4);
++        } else if (head[0] == CHUNK_WORDS) {
++            for (i = 0; i + 1 < words; i += 2) {
++                uint32_t method = data[i] & 0x1FFCu;
++                /* No title waits for these. */
++                if (method == M_NO_OPERATION || method == M_SEMAPHORE_RELEASE)
++                    continue;
++                if (word)
++                    word(context, method, data[i + 1]);
++                nv2a_pb_exec_method(0, method, data[i + 1]);
++                if (method == M_FLIP_STALL && flip && !flip(context, frame++))
++                    goto done;
++            }
++        } else if (head[0] == CHUNK_END) {
++            result = 1;
++            break;
++        } else
++            break;
++    }
++    if (!result)
++        fprintf(stderr, "[FREC] %s is damaged\n", path);
++done:
++    free(data);
++    fclose(file);
++    return result;
++}
+diff --git a/src/kernel/nv2a_frame_record.h b/src/kernel/nv2a_frame_record.h
+new file mode 100644
+index 0000000..dbbb52f
+--- /dev/null
++++ b/src/kernel/nv2a_frame_record.h
+@@ -0,0 +1,52 @@
++/*
++ * Whole frames, recorded from a running title and replayed without it.
++ *
++ * A recording holds what the GPU read: the register file, program memory and
++ * constants a frame began with, contiguous memory as it was then, every word
++ * of the frame's command stream, and, before each draw, the memory the title
++ * had changed since the last one. Replaying it through the executor draws the
++ * same frame on any back end, any number of times, so two back ends can be
++ * compared on exactly the same input. Two runs of a title never give that.
++ *
++ * Recording: set RECOMP_FRAME_RECORD to a directory and call
++ * nv2a_frame_record_install() before the title submits work. At the next flip
++ * after a file named "record" appears there, the following frame goes into
++ * frame-<flip>.nv2a and the request file is removed. A number in the file asks
++ * for that many consecutive frames. The title waits while a frame is recorded:
++ * every draw compares all contiguous memory with a copy.
++ *
++ * What the recorded title's own renderer writes (its surfaces) is left out of
++ * the changes, so the replayed frame has the replaying renderer's results.
++ *
++ * The files hold the title's memory: its assets and code. Keep them private.
++ */
++#ifndef NV2A_FRAME_RECORD_H
++#define NV2A_FRAME_RECORD_H
++
++#include <stdint.h>
++
++/* 1 if RECOMP_FRAME_RECORD names a directory and words are being watched. */
++int nv2a_frame_record_install(void);
++
++typedef struct {
++    uint32_t memory_bytes;      /* contiguous memory the title had allocated */
++    uint32_t frames;
++    uint32_t first_flip;        /* the title's own flip count */
++    uint32_t draws;
++    uint32_t outside;           /* offsets that were not in contiguous memory:
++                                 * what they name was not recorded */
++} Nv2aFrameRecording;
++
++/* 0, with the reason on stderr, if the file is not a whole recording. */
++int nv2a_frame_recording_info(const char *path, Nv2aFrameRecording *info);
++
++/* Replays a recording through nv2a_pb_exec_method. The caller has registered
++ * its back end, if any, and made memory_bytes of contiguous memory (see
++ * xbox_ContiguousAllocatedBytes). word, if given, sees every word before the
++ * executor. flip is called after each FLIP_STALL; returning 0 stops.
++ * Returns 1 when the whole recording was replayed. */
++int nv2a_frame_replay(const char *path,
++                      void (*word)(void *context, uint32_t method, uint32_t param),
++                      int (*flip)(void *context, uint32_t frame), void *context);
++
++#endif
+diff --git a/src/kernel/nv2a_pb_scan.c b/src/kernel/nv2a_pb_scan.c
+index 049c322..59064a9 100644
+--- a/src/kernel/nv2a_pb_scan.c
++++ b/src/kernel/nv2a_pb_scan.c
+@@ -51,13 +51,33 @@ extern void nv2a_pb_exec_walk_begin(void);
+ /* One word to the executor. SET_TRANSFORM_CONSTANT words, the bulk of a
+  * skinning title's stream, take the executor's short path (see
+  * nv2a_pb_exec_constant_word). */
+-static void exec_word(uint32_t subch, uint32_t method, uint32_t param)
++static void exec_word_untapped(uint32_t subch, uint32_t method, uint32_t param)
+ {
+     if (subch == 0 && method >= 0x0B80u && method < 0x0C00u
+             && nv2a_pb_exec_constant_word(method, param))
+         return;
+     nv2a_pb_exec_method(subch, method, param);
+ }
++
++/* Sees every word before the executor has it (executed 0) and after (1), on
++ * the executor's thread: for recording frames (nv2a_frame_record.c). Set it
++ * before the title submits work. NULL, the default, costs one test a word. */
++static void (*s_tap)(int executed, uint32_t subch, uint32_t method, uint32_t param);
++
++void nv2a_pb_set_tap(void (*tap)(int executed, uint32_t subch, uint32_t method,
++                                 uint32_t param))
++{
++    s_tap = tap;
++}
++
++static void exec_word(uint32_t subch, uint32_t method, uint32_t param)
++{
++    if (s_tap)
++        s_tap(0, subch, method, param);
++    exec_word_untapped(subch, method, param);
++    if (s_tap)
++        s_tap(1, subch, method, param);
++}
+ static int s_exec_enabled = -1;
+ static int s_scan_enabled = -1;
+ 
+@@ -305,7 +325,8 @@ static uint32_t exec_run(uint32_t subch, uint32_t method, int noninc, const uint
+ {
+     uint32_t n = left < PB_RUN_WORDS ? left : PB_RUN_WORDS;
+ 
+-    if (!s_exec_enabled || !noninc || subch || n < 2 || !nv2a_pb_exec_run(method, p, n))
++    if (!s_exec_enabled || s_tap || !noninc || subch || n < 2
++            || !nv2a_pb_exec_run(method, p, n))
+         return 0;
+     note(subch, method, n);
+     return n;
+diff --git a/tests/nv2a_frame_record/CMakeLists.txt b/tests/nv2a_frame_record/CMakeLists.txt
+new file mode 100644
+index 0000000..3f51ab8
+--- /dev/null
++++ b/tests/nv2a_frame_record/CMakeLists.txt
+@@ -0,0 +1,20 @@
++cmake_minimum_required(VERSION 3.20)
++project(nv2a_frame_record_regression C)
++enable_testing()
++add_executable(nv2a-frame-record-test nv2a_frame_record_test.c
++    ../../src/kernel/nv2a_frame_record.c
++    ../../src/kernel/nv2a_pb_scan.c
++    ../../src/kernel/nv2a_pb_exec.c
++    ../../src/kernel/nv2a_frame_stats.c
++    ../../src/kernel/nv2a_census.c
++    ../../src/kernel/nv2a_gpu_audit.c
++    ../../src/kernel/nv2a_vsh_interp.c
++    ../../src/kernel/nv2a_combiner.c
++    ../../src/kernel/nv2a_flip_hold.c)
++target_include_directories(nv2a-frame-record-test PRIVATE ../../src/kernel ../../src)
++if(MSVC)
++    target_compile_definitions(nv2a-frame-record-test PRIVATE _CRT_SECURE_NO_WARNINGS)
++elseif(NOT WIN32)
++    target_link_libraries(nv2a-frame-record-test PRIVATE m pthread)
++endif()
++add_test(NAME nv2a-frame-record COMMAND nv2a-frame-record-test)
+diff --git a/tests/nv2a_frame_record/nv2a_frame_record_test.c b/tests/nv2a_frame_record/nv2a_frame_record_test.c
+new file mode 100644
+index 0000000..f909fef
+--- /dev/null
++++ b/tests/nv2a_frame_record/nv2a_frame_record_test.c
+@@ -0,0 +1,432 @@
++/* A frame recorded from a command stream and replayed from the file.
++ *
++ * The stream is walked by nv2a_pb_scan_segment and drawn by the software
++ * rasteriser. Everything a frame can depend on and a recording could lose is
++ * in the picture: registers, a vertex program and an immediate colour set frames
++ * before, the last of two writes to it; a constant upload that goes on from one; vertices and a texture changed between two draws
++ * of the frame; a constant and a register changed inside it; pixels that the
++ * title wrote into the surface itself. Then memory, registers, program and
++ * constants are overwritten and the file is replayed, twice: the same picture
++ * each time. A recording of two frames gives both pictures. */
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "nv2a_frame_record.h"
++#include "nv2a_vsh_interp.h"
++
++#define W 32
++#define H 32
++#define COLOR_AT  0x10000u
++#define ZETA_AT   0x20000u
++#define TEX_AT    0x30000u
++#define STILL_AT  0x38000u          /* a texture that never changes */
++#define POS_AT    0x40000u
++#define DIFF_AT   0x41000u
++#define PUSH_AT   0x50000u
++#define MEM_BYTES 0x80000u
++#define WINDOW    0x80000000u
++static uint8_t s_mem[MEM_BYTES];
++
++/* ---- what the walker and the executor expect the runtime to provide ---- */
++ptrdiff_t xbox_GetMemoryOffset(void) { return (ptrdiff_t)s_mem - (ptrdiff_t)WINDOW; }
++uint32_t g_xbox_image_lo, g_xbox_image_hi;
++uint32_t g_xbox_stack_base, g_xbox_stack_size;
++static uint32_t s_allocated = MEM_BYTES;
++uint32_t xbox_ContiguousAllocatedBytes(void) { return s_allocated; }
++int xbox_mem2_phys_to_guest(uint32_t pa, uint32_t *va) { (void)pa; (void)va; return 0; }
++int xbox_mem2_arena_has(uint32_t va, uint32_t bytes) { (void)va; (void)bytes; return 0; }
++void xbox_FramebufferWindowSet(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++void xbox_FramebufferWindowSetAA(uint32_t sy) { (void)sy; }
++uint32_t xbox_Nv2aFenceWordVa(void) { return 0; }
++void xbox_FramebufferWindowStart(void) {}
++void xbox_FramebufferWindowFrameStats(uint32_t draws) { (void)draws; }
++void xbox_FramebufferWindowPresent(uint32_t va, uint32_t pitch) { (void)va; (void)pitch; }
++#if defined(_WIN32)
++struct RecompPresentTag;
++void xbox_FramebufferWindowPresentTagged(uint32_t va, uint32_t pitch,
++                                         const struct RecompPresentTag *tag)
++{ (void)va; (void)pitch; (void)tag; }
++#endif
++int xbox_Nv2aGraphSoftwareTrap(uint32_t subch, uint32_t method, uint32_t data)
++{ (void)subch; (void)method; (void)data; return 0; }
++void xbox_Nv2aFrameCounterFlip(void) {}
++uint32_t xbox_VblankCount(void) { return 0; }
++uint64_t xbox_HostNowNs(void) { return 0; }
++uint32_t xbox_Nv2aFrameCountersOwned(void) { return 0; }
++void xbox_RegisterTitleEvent(uint32_t guest_va) { (void)guest_va; }
++void xbox_SetTitleEvent(uint32_t guest_va) { (void)guest_va; }
++int xbox_Nv2aPgraphRaise(uint32_t addr, uint32_t data) { (void)addr; (void)data; return 0; }
++int xbox_Nv2aPgraphWaitAck(uint32_t timeout_ms) { (void)timeout_ms; return 1; }
++volatile uint32_t *xbox_Nv2aRegPtr(uint32_t offset) { (void)offset; return NULL; }
++void xbox_Nv2aAckBusyBits(void) {}
++
++extern uint32_t nv2a_pb_scan_segment(uint32_t start_va, uint32_t end_va);
++extern void nv2a_pb_exec_method(uint32_t subch, uint32_t method, uint32_t param);
++
++static int s_fail;
++#define CHECK(cond, ...) do { if (!(cond)) { s_fail++; printf("FAIL line %d: ", __LINE__); \
++    printf(__VA_ARGS__); printf("\n"); } } while (0)
++
++/* ---- the title --------------------------------------------------------- */
++static uint32_t s_push, s_kicked;
++static void word(uint32_t w) { memcpy(s_mem + PUSH_AT + s_push, &w, 4); s_push += 4; }
++static void m(uint32_t method, uint32_t param) { word((1u << 18) | method); word(param); }
++static uint32_t f2u(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
++static void mf(uint32_t method, float f) { m(method, f2u(f)); }
++/* The GPU reads what was pushed; afterwards the title may write its memory. */
++static void kick(void)
++{
++    if (s_push != s_kicked)
++        nv2a_pb_scan_segment(WINDOW + PUSH_AT + s_kicked, WINDOW + PUSH_AT + s_push);
++    s_kicked = s_push;
++    if (s_push > 0x20000u)
++        s_push = s_kicked = 0;
++}
++
++static void bits(uint32_t *ins, int dw, int lo, uint32_t v) { ins[dw] |= v << lo; }
++
++/* oPos = v0 + c[90]; oD0 = c[91]. */
++static void program(void)
++{
++    uint32_t ins[2][4] = { { 0 } };
++    int i, k;
++
++    for (i = 0; i < 2; i++) {
++        bits(ins[i], 1, 0, 0x1B);                   /* A: xyzw */
++        bits(ins[i], 2, 2, 0x1B);                   /* C: xyzw */
++        bits(ins[i], 3, 12, 0xF);                   /* all four, */
++        bits(ins[i], 3, 11, 1);                     /* to an output */
++        bits(ins[i], 1, 13, 90u + (uint32_t)i);
++    }
++    bits(ins[0], 1, 21, 3);                         /* add */
++    bits(ins[0], 2, 26, 2);                         /* A: v0 */
++    bits(ins[0], 3, 28, 3);                         /* C: c[90] */
++    bits(ins[1], 1, 21, 1);                         /* mov */
++    bits(ins[1], 2, 26, 3);                         /* A: c[91] */
++    bits(ins[1], 3, 3, 3);                          /* oD0 */
++    bits(ins[1], 3, 0, 1);                          /* FINAL */
++    m(0x1E9C, 4);                                   /* _PROGRAM_LOAD */
++    for (i = 0; i < 2; i++) {
++        word((4u << 18) | 0x0B00u);
++        for (k = 0; k < 4; k++)
++            word(ins[i][k]);
++    }
++    m(0x1EA0, 4);                                   /* _PROGRAM_START */
++}
++
++static void constant(uint32_t index, float x, float y, float z, float w)
++{
++    m(0x1EA4, index);                               /* _CONSTANT_LOAD */
++    word((4u << 18) | 0x0B80u);
++    word(f2u(x)); word(f2u(y)); word(f2u(z)); word(f2u(w));
++}
++
++static void corners(float x0, float y0, float x1, float y1, float out[6][2])
++{
++    const float c[6][2] = { {x0, y0}, {x1, y0}, {x1, y1}, {x0, y0}, {x1, y1}, {x0, y1} };
++    memcpy(out, c, sizeof c);
++}
++
++/* A quad from the title's vertex arrays, textured with its texture. */
++static void array_quad(float x0, float y0, float x1, float y1, uint32_t color)
++{
++    float c[6][2];
++    uint32_t i;
++
++    corners(x0, y0, x1, y1, c);
++    for (i = 0; i < 6; i++) {
++        float p[3];
++        p[0] = c[i][0]; p[1] = c[i][1]; p[2] = 0.0f;
++        memcpy(s_mem + POS_AT + 12u * i, p, 12);
++        memcpy(s_mem + DIFF_AT + 4u * i, &color, 4);
++    }
++    m(0x17FC, 5);
++    m(0x1810, 5u << 24);
++    m(0x17FC, 0);
++    kick();
++}
++
++static void texture(uint32_t at, uint32_t color)
++{
++    uint32_t i;
++    for (i = 0; i < 64; i++)
++        memcpy(s_mem + at + 4u * i, &color, 4);
++}
++
++static void set_up(void)
++{
++    static const float I[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
++    uint32_t x;
++
++    m(0x0208, 0x0128);                              /* SURFACE_FORMAT: pitch, A8R8G8B8 */
++    m(0x0200, (uint32_t)W << 16);
++    m(0x0204, (uint32_t)H << 16);
++    m(0x020C, ((W * 4u) << 16) | (W * 4u));
++    m(0x0210, COLOR_AT);
++    m(0x0214, ZETA_AT);
++    for (x = 0; x < 16; x++)
++        mf(0x0680 + 4 * x, I[x]);
++    m(0x1E94, 0);                                   /* fixed function */
++    m(0x1720, POS_AT);  m(0x1760, 2 | (3 << 4) | (12 << 8));
++    m(0x172C, DIFF_AT); m(0x176C, 0 | (4 << 4) | (4 << 8));
++    m(0x1B00, TEX_AT);
++    m(0x1B04, (0x12u << 8) | (1u << 16));           /* LIN_A8R8G8B8 */
++    m(0x1B08, 3u | (3u << 8));
++    m(0x1B0C, 1u << 30);                            /* CONTROL0: enabled */
++    m(0x1B10, 32u << 16);
++    m(0x1B14, (1u << 24) | (1u << 16));
++    m(0x1B1C, (8u << 16) | 8u);
++    m(0x1E60, 0);                                   /* no general combiner */
++    m(0x1E70, 1);
++    m(0x0288, 4u);                                  /* final: diffuse */
++    m(0x028C, 0x20u << 8);
++    m(0x0358, 0x01010101u);
++    texture(STILL_AT, 0xFF654321u);
++    program();
++    constant(91, 1, 0, 0, 1);                       /* red, replaced in each frame */
++    constant(90, 0, 0, 0, 0);                       /* the next row is 91 */
++    word((4u << 18) | (0x1A00u + 3 * 16));          /* the immediate colour: green, */
++    word(f2u(0)); word(f2u(1)); word(f2u(0)); word(f2u(1));
++    m(0x1940u + 3 * 4, 0xFFFF00FFu);                /* then, as bytes, magenta */
++    kick();
++}
++
++static void flip(void) { m(0x012C, 0); m(0x0130, 0); kick(); }
++
++/* One frame. `step` is in its background and one texture. */
++static void frame(uint32_t step)
++{
++    float c[6][2];
++    uint32_t i, y, grey = 0xFF808080u;
++
++    word((4u << 18) | 0x0B80u);                     /* goes on where the last */
++    word(f2u((float)(step & 1)));                   /* upload ended: cyan or white */
++    word(f2u(1)); word(f2u(1)); word(f2u(1));
++    m(0x1D90, 0xFF200000u + step);
++    m(0x1D94, 0xF0);                                /* CLEAR_SURFACE: colour */
++    array_quad(0, 0, 8, 8, 0xFFFF0000u);            /* red */
++    array_quad(8, 0, 16, 8, 0xFF00FF00u);           /* green, from the same arrays */
++    m(0x0288, 8u);                                  /* final: T0 */
++    texture(TEX_AT, 0xFF1122AAu);
++    array_quad(16, 0, 24, 8, 0);
++    texture(TEX_AT, 0xFF77CC33u + step);            /* another picture, same place */
++    array_quad(24, 0, 32, 8, 0);
++    m(0x1B00, STILL_AT);
++    array_quad(24, 8, 32, 16, 0);
++    m(0x1B00, TEX_AT);
++    m(0x0288, 4u);
++
++    m(0x1E94, 2);                                   /* the program */
++    m(0x176C, 2);                                   /* one array: positions */
++    corners(0, 8, 8, 16, c);
++    for (i = 0; i < 2; i++) {
++        uint32_t k;
++        constant(90, 8.0f * (float)i, 0, 0, 0);     /* the second one moved */
++        m(0x17FC, 5);
++        for (k = 0; k < 6; k++) {
++            word((3u << 18) | 0x40000000u | 0x1818u);
++            word(f2u(c[k][0])); word(f2u(c[k][1])); word(f2u(0));
++        }
++        m(0x17FC, 0);
++    }
++    m(0x1E94, 0);
++    corners(16, 8, 24, 16, c);                      /* immediate: the colour from before */
++    m(0x17FC, 5);
++    for (i = 0; i < 6; i++) {
++        word((3u << 18) | 0x1500u);                 /* SET_VERTEX3F */
++        word(f2u(c[i][0])); word(f2u(c[i][1])); word(f2u(0));
++    }
++    m(0x17FC, 0);
++    m(0x176C, 0 | (4 << 4) | (4 << 8));
++    kick();
++    for (y = 20; y < 24; y++)                       /* the title's own pixels */
++        for (i = 4; i < 12; i++)
++            memcpy(s_mem + COLOR_AT + 4u * (y * W + i), &grey, 4);
++    array_quad(8, 22, 16, 28, 0xFFFFFF00u);         /* partly over them */
++    flip();
++}
++
++static uint32_t pixel(const uint8_t *picture, int x, int y)
++{
++    uint32_t p;
++    memcpy(&p, picture + 4u * (uint32_t)(y * W + x), 4);
++    return p;
++}
++
++static void request(const char *text)
++{
++    FILE *f = fopen("nv2a_frame_record_out/record", "wb");
++    CHECK(f != NULL, "cannot write the request");
++    if (f) { fputs(text, f); fclose(f); }
++}
++
++static int s_requested(void)
++{
++    FILE *f = fopen("nv2a_frame_record_out/record", "rb");
++    if (f) fclose(f);
++    return f != NULL;
++}
++
++/* ---- the replay -------------------------------------------------------- */
++static uint8_t s_replayed[2][4u * W * H];
++static uint32_t s_words;
++static void on_word(void *context, uint32_t method, uint32_t param)
++{ (void)context; (void)method; (void)param; s_words++; }
++static int on_flip(void *context, uint32_t index)
++{
++    (void)context;
++    if (index < 2)
++        memcpy(s_replayed[index], s_mem + COLOR_AT, sizeof s_replayed[index]);
++    return 1;
++}
++static int stop_at_flip(void *context, uint32_t index)
++{ (void)context; (void)index; return 0; }
++
++/* Another title's leftovers: nothing of the frame survives in the process. */
++static void scramble(void)
++{
++    uint32_t i, junk[4] = { 0x11111111u, 0x22222222u, 0x33333333u, 0x44444444u };
++    const float wrong[4] = { 7, 7, 7, 7 };
++
++    memset(s_mem, 0xCC, MEM_BYTES);
++    for (i = 0; i < NV2A_VSH_SLOTS; i++)
++        nv2a_vsh_set_instruction(i, junk);
++    for (i = 0; i < NV2A_VSH_CONSTANTS; i++)
++        nv2a_vsh_set_constant(i, wrong);
++    nv2a_vsh_set_load_slot(0);
++    nv2a_vsh_set_constant_load(5);
++    nv2a_pb_exec_method(0, 0x0210, TEX_AT);
++    nv2a_pb_exec_method(0, 0x0200, 4u << 16);
++    nv2a_pb_exec_method(0, 0x0288, 0);
++    nv2a_pb_exec_method(0, 0x1E94, 2);
++    nv2a_pb_exec_method(0, 0x1EA0, 9);
++    nv2a_pb_exec_method(0, 0x1720, 0);
++    nv2a_pb_exec_method(0, 0x1A00 + 3 * 16, 0);
++}
++
++/* The chunks of a file: what it says the title changed, by place. */
++static uint32_t changed_bytes(const char *path, uint32_t from, uint32_t to)
++{
++    FILE *f = fopen(path, "rb");
++    uint32_t head[2], at, total = 0;
++    int drawing = 0;
++
++    if (!f)
++        return 0xFFFFFFFFu;
++    fseek(f, 8 + (long)sizeof(Nv2aFrameRecording), SEEK_SET);
++    while (fread(head, 8, 1, f) == 1 && head[0] != 7) {
++        drawing |= head[0] == 6;
++        if (head[0] == 5 && fread(&at, 4, 1, f) == 1) {
++            if (drawing && at < to && at + head[1] - 4 > from)
++                total += head[1] - 4;
++            head[1] -= 4;
++        }
++        fseek(f, (long)head[1], SEEK_CUR);
++    }
++    fclose(f);
++    return total;
++}
++
++int main(void)
++{
++    static uint8_t shown[2][4u * W * H];
++    static const char one[] = "nv2a_frame_record_out/frame-00000002.nv2a";
++    static const char two[] = "nv2a_frame_record_out/frame-00000004.nv2a";
++    Nv2aFrameRecording info;
++    uint32_t i;
++
++#ifdef _WIN32
++    _putenv("RECOMP_RASTER_THREADS=1");
++    _putenv("RECOMP_PB_EXEC=1");
++    system("if not exist nv2a_frame_record_out mkdir nv2a_frame_record_out");
++    CHECK(!nv2a_frame_record_install(), "recording was not asked for");
++    _putenv("RECOMP_FRAME_RECORD=nv2a_frame_record_out");
++#else
++    setenv("RECOMP_RASTER_THREADS", "1", 1);
++    setenv("RECOMP_PB_EXEC", "1", 1);
++    if (system("mkdir -p nv2a_frame_record_out") != 0) return 1;
++    CHECK(!nv2a_frame_record_install(), "recording was not asked for");
++    setenv("RECOMP_FRAME_RECORD", "nv2a_frame_record_out", 1);
++#endif
++    remove(one);
++    remove(two);
++    CHECK(nv2a_frame_record_install(), "recording was asked for");
++
++    set_up();
++    frame(0);                                       /* flip 1: nothing asked */
++    request("");
++    frame(1);                                       /* flip 2: the request is seen */
++    CHECK(!s_requested(), "the request stayed");
++    frame(2);                                       /* recorded */
++    memcpy(shown[0], s_mem + COLOR_AT, sizeof shown[0]);
++    CHECK(pixel(shown[0], 2, 2) == 0xFFFF0000u, "red is %08X", pixel(shown[0], 2, 2));
++    CHECK(pixel(shown[0], 10, 2) == 0xFF00FF00u, "green is %08X", pixel(shown[0], 10, 2));
++    CHECK(pixel(shown[0], 18, 2) == 0xFF1122AAu, "first picture is %08X", pixel(shown[0], 18, 2));
++    CHECK(pixel(shown[0], 26, 2) == 0xFF77CC35u, "second picture is %08X", pixel(shown[0], 26, 2));
++    CHECK(pixel(shown[0], 2, 10) == 0xFF00FFFFu, "program is %08X", pixel(shown[0], 2, 10));
++    CHECK(pixel(shown[0], 10, 10) == 0xFF00FFFFu, "moved is %08X", pixel(shown[0], 10, 10));
++    CHECK(pixel(shown[0], 18, 10) == 0xFFFF00FFu, "immediate is %08X", pixel(shown[0], 18, 10));
++    CHECK(pixel(shown[0], 26, 10) == 0xFF654321u, "still is %08X", pixel(shown[0], 26, 10));
++    CHECK(pixel(shown[0], 5, 21) == 0xFF808080u, "title's pixel is %08X", pixel(shown[0], 5, 21));
++    CHECK(pixel(shown[0], 9, 23) == 0xFFFFFF00u, "over it is %08X", pixel(shown[0], 9, 23));
++    CHECK(pixel(shown[0], 30, 30) == 0xFF200002u, "clear is %08X", pixel(shown[0], 30, 30));
++
++    /* The title's 32 pixels are in the file, the rasteriser's are not. */
++    i = changed_bytes(one, COLOR_AT, COLOR_AT + 4u * W * H);
++    CHECK(i == 4u * 32, "%u bytes of the surface in the file", i);
++    CHECK(changed_bytes(one, TEX_AT, TEX_AT + 256u) >= 256u, "the texture's change is missing");
++    CHECK(nv2a_frame_recording_info(one, &info), "no recording");
++    CHECK(info.frames == 1 && info.first_flip == 2 && info.draws == 9 && !info.outside &&
++          info.memory_bytes == MEM_BYTES, "recording: %u frames from %u, %u draws, %u outside,"
++          " %u bytes", info.frames, info.first_flip, info.draws, info.outside, info.memory_bytes);
++
++    for (i = 0; i < 2; i++) {
++        scramble();
++        memset(s_replayed, 0, sizeof s_replayed);
++        s_words = 0;
++        CHECK(nv2a_frame_replay(one, on_word, on_flip, NULL), "replay %u failed", i);
++        CHECK(memcmp(s_replayed[0], shown[0], sizeof shown[0]) == 0, "replay %u differs", i);
++        CHECK(s_words == 104, "%u words seen", s_words);
++    }
++
++    /* Two frames, with an offset that names no contiguous memory. */
++    s_push = s_kicked = 0;
++    set_up();
++    request("2");
++    frame(3);
++    m(0x1B40, MEM_BYTES + 0x1000u);
++    for (i = 0; i < 2; i++) {
++        frame(4 + i);
++        memcpy(shown[i], s_mem + COLOR_AT, sizeof shown[i]);
++    }
++    CHECK(memcmp(shown[0], shown[1], sizeof shown[0]) != 0, "the two frames are the same");
++    CHECK(nv2a_frame_recording_info(two, &info) && info.frames == 2 && info.first_flip == 4 &&
++          info.outside == 1, "two frames: %u from %u, %u outside", info.frames, info.first_flip,
++          info.outside);
++    scramble();
++    CHECK(nv2a_frame_replay(two, NULL, on_flip, NULL), "replay of two failed");
++    CHECK(memcmp(s_replayed, shown, sizeof shown) == 0, "the two frames differ");
++
++    CHECK(!nv2a_frame_replay(two, NULL, stop_at_flip, NULL), "a stopped replay is whole");
++    s_allocated = MEM_BYTES / 2;
++    CHECK(!nv2a_frame_replay(one, NULL, on_flip, NULL), "replayed without the memory");
++    s_allocated = MEM_BYTES;
++    {
++        FILE *in = fopen(one, "rb"), *out = fopen("nv2a_frame_record_out/cut.nv2a", "wb");
++        static char part[3000];
++        if (in && out)
++            fwrite(part, 1, fread(part, 1, sizeof part, in), out);
++        if (in) fclose(in);
++        if (out) fclose(out);
++        CHECK(!nv2a_frame_replay("nv2a_frame_record_out/cut.nv2a", NULL, on_flip, NULL),
++              "a cut file replayed");
++        CHECK(!nv2a_frame_recording_info("nv2a_frame_record_out/none.nv2a", &info),
++              "no file, but a recording");
++    }
++
++    if (!s_fail)
++        printf("nv2a frame record: ok\n");
++    return s_fail ? 1 : 0;
++}

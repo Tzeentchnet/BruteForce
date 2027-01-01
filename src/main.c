@@ -16,6 +16,7 @@
 #include "gpu/renderer_startup.h"
 #include "gpu/vulkan_backend.h"
 #include "menu/menu.h"
+#include "nv2a_frame_record.h"
 #include "perf_counters.h"
 #include "profile.h"
 
@@ -424,6 +425,7 @@ int main(int argc, char **argv)
     }
     if (!configure_renderer())
         goto cleanup;
+    nv2a_frame_record_install();
     if (!bruteforce_menu_install())
         fprintf(stderr, "Cannot add the options menu to the window\n");
     bruteforce_install_crash_diagnostics();

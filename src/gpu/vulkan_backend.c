@@ -7429,6 +7429,45 @@ int bruteforce_vulkan_test_surface_size(uint32_t color_va, uint32_t *width,
            surface->image.height == surface->ph;
 }
 
+int bruteforce_vulkan_test_surface_pixels(uint32_t color_va, uint32_t *pixels)
+{
+    VulkanSurface *surface = find_surface(color_va);
+    VulkanCommandSlot *slot;
+    VulkanBuffer *readback;
+    VkBufferImageCopy copy;
+    size_t bytes;
+
+    if (!surface)
+        return 0;
+    bytes = (size_t)surface->pw * surface->ph * sizeof *pixels;
+    slot = begin_commands();
+    readback = slot_readback(slot, bytes);
+    memset(&copy, 0, sizeof copy);
+    copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    copy.imageSubresource.layerCount = 1;
+    copy.imageExtent.width = surface->pw;
+    copy.imageExtent.height = surface->ph;
+    copy.imageExtent.depth = 1;
+    image_barrier(slot->command, &surface->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    s_vk.fn.CmdCopyImageToBuffer(slot->command, surface->image.image,
+                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                                 readback->buffer, 1, &copy);
+    image_barrier(slot->command, &surface->image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                  VK_ACCESS_TRANSFER_READ_BIT,
+                  VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    make_readback_visible(slot->command, readback);
+    slot->operation_count++;
+    submit_commands(slot, 1);
+    memcpy(pixels, readback->mapped, bytes);
+    return 1;
+}
+
 int bruteforce_vulkan_test_depth_size(uint32_t zeta_va, uint32_t *width,
                                       uint32_t *height)
 {

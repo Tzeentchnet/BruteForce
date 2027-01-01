@@ -183,7 +183,8 @@ walk reports its position before every command)
 `74c3765a37f194cb7815f3c747c68f39fc5d1ac5`, with 0067 (the audio output opens
 again) `555a11b6461a9b78ba9b1b5a10328e39d801e9f1`, with 0068 (no depth is written
 while the depth test is off) `4440f8b133173143d70e0849791a47c9c89d5640`, and with 0069 (a
-clear of depth alone reaches the GPU renderers) `c8656d4eabdb9ee90b17940280048cb4d5d1439e`.
+clear of depth alone reaches the GPU renderers) `c8656d4eabdb9ee90b17940280048cb4d5d1439e`, and with 0070 (frames can be
+recorded and replayed) `b416c5ec4cb85e6cd7adc6bbec9d9803a139e5c2`.
 
 The preceding v0.18.0 pin (`37b61d589168adee3680fabd51805ee81427bf07`, 47
 patches, tree `a4ff697fa73b7b17347f6dc277a8d58bec6afc96`) passed its clean

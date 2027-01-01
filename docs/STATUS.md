@@ -365,8 +365,10 @@ North American executable.
 - Two small drawing faults are fixed (2026-12-31) and not yet seen in the game: on Direct3D 11 the blur of the zoom was
   too bright in the last rows at the picture's edges, and the CPU renderer drew the diagonals of HUD pictures twice and text a row too tall
   ([FINDINGS](FINDINGS.md#2026-12-31-recorded-frames-compared-on-all-three-renderers)).
-- **Sounds that the game places to one side come out in the middle.** The cause is known (2027-01-01) and lies
-  in the framework. Corrections exist but are not in this project yet
+- **Sounds that the game places to one side now come from that side** (2027-01-01). Until then they all came out in the
+  middle. Three open upstream pull requests correct it (#491, #481 and #482). A recorded session shows the difference between
+  left and right, and the user approved the change after playing it. Whether each sound comes from the correct side, and how
+  speech behaves, was not reported in detail. Release v0.1.8 does not have it yet
   ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
 - **Sound that stayed off after Windows lost the audio device should now come back by itself.** Seen in
   two sessions; the fix passes its tests, but has not been tried in the game with a real device change

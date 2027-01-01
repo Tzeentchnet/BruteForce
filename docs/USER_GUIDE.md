@@ -435,7 +435,8 @@ python tools\build.py run --experimental-tutorial
 The default `Simple` mode uses the stereo all-mixbin fold-down and outputs
 48 kHz stereo PCM. It is the recommended path after the accurate mode failed
 the listening gate for dialogue and gunfire. Sounds that the game
-places to one side still come out in the middle, in both modes
+places to one side come from that side since 2027-01-01; before, they all came
+out in the middle
 ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)). The host uses eight 512-sample XAudio2 buffers by default for an
 85.3 ms maximum queue. It refills at the 3,072-sample (64.0 ms) low-water
 mark without increasing that maximum; `RECOMP_AUDIO_BUF_COUNT` remains an

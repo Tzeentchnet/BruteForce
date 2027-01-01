@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOLKIT_DIR = ROOT / ".deps" / "xboxrecomp"
 TOOLKIT_URL = "https://github.com/sp00nznet/xboxrecomp.git"
 TOOLKIT_BASE = "e71693bb389e604cefd2f39dc35cc18b1a8ff5c2"
-TOOLKIT_TREE = "a577987c4cd7eaf9403b10b5b1bb4fb6ab2197ca"
+TOOLKIT_TREE = "5598184f1f96fa08afd850168165501c7bc57621"
 LOCAL_PATCHES = (
     ROOT / "patches" / "xboxrecomp" / "0002-model-wbinvd.patch",
     ROOT / "patches" / "xboxrecomp" / "0003-synchronize-semaphore-target.patch",
@@ -93,6 +93,12 @@ PATCH_COMMITS = (
     "35bf8ba77ab7112f2dfea51ddf48c6100b08c598",
     "6e1d8898ce2c79f2e4d9b8ec884b35cf3cccf5ce",
     "a0ae84c1c2802587ac1eeaceda4defe18891d7f6",
+    # #491: a 3D voice's right ear reaches the right speakers.
+    "676a1171ae7b7a0e274c5225141a897915e8154f",
+    # #481: HRTF taps are sign-magnitude bytes. #491 needs it.
+    "58a15594859f5b3a3f4c5316438c0178dc970f46",
+    # #482: the voice low-pass keeps its level below the cutoff.
+    "cd36004a9560aa857efeff024533a5b05d0b5295",
 )
 
 

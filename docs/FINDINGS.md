@@ -13,8 +13,8 @@ in [UPSTREAM.md](./UPSTREAM.md).
 ## 2027-01-01 Every positioned sound comes out in the middle
 
 **The framework sends the same signal to the left and the right speaker for every 3D sound. One fault causes it, and a second would hide most of the
-correction. Both are in the pinned v0.19.0, and open pull requests that are not selected yet correct them ([#491](https://github.com/sp00nznet/xboxrecomp/pull/491) and [#481](https://github.com/sp00nznet/xboxrecomp/pull/481)). This explains why effects sound centred, as the user reported, and speech too
-where the game positions it; which voices carry speech was not checked. Nobody has listened to the correction in the game.** The evidence is the executable, the recordings of 2026-10-30 and a model; the game was not run.
+correction. Both are in v0.19.0, and open pull requests correct them ([#491](https://github.com/sp00nznet/xboxrecomp/pull/491) and [#481](https://github.com/sp00nznet/xboxrecomp/pull/481)). This explains why effects sound centred, as the user reported, and speech too
+where the game positions it; which voices carry speech was not checked. Both pull requests, and a third, are part of the framework since 2027-01-01.** The evidence is the executable, the recordings of 2026-10-30 and a model.
 
 *The wrong ear (read in the executable).* A 3D voice has two channels, one for each ear, and its first four routes carry them to the speakers. DirectSound
 writes the four routes to one register (`0xFE8202C0`), in one place (`0x0031B55D`), from a table of pairs whose address is at `0x0032F580`. The table names
@@ -56,8 +56,25 @@ this title's sounds use that filter was not checked.
 
 *Tests.* The three were merged onto the pinned tree `a577987c4cd7eaf9403b10b5b1bb4fb6ab2197ca` in a scratch folder, without conflicts. Their `apu_vp` checks
 fail 11 times on the pinned tree, for all three faults, and pass with the three merged. `apu_mixdown`, `apu_phys`, `apu_dsp_ack` and `apu_lifecycle` pass too
-(MSVC, Release). They change `apu_vp.c`, `apu_state.h` and a test, so the game would need a rebuild but no new generation. The Accurate mode mixes the same voices,
+(MSVC, Release). Selected in `tools/toolkit.py`, they give the tree `5598184f1f96fa08afd850168165501c7bc57621`: a fresh install from GitHub reproduces it, all 68 local patches
+apply unchanged, and `apu_vp`, `apu_mixdown`, `apu_mmio_detach`, `apu_lifecycle` and `apu_monitor` pass on it. They change `apu_vp.c`, `apu_state.h` and a test, so the game needs a rebuild but no new generation. The Accurate mode mixes the same voices,
 so both faults apply to it as well; its crackling is another matter.
+
+*First session with all three (2027-01-01).* Executable `3028b24367d0`, generation `20261230-230818-9602b677`, Direct3D 11, the user's settings, Simple sound,
+140 s, of which about the last 25 s in the tutorial's world. The sound was recorded.
+
+| Share of 50 ms blocks in which left and right differ by more than 6 dB | |
+| --- | --- |
+| October recording with #298, 85 to 107 s, in the world | 3% |
+| This session, 110 to 137 s, in the world | 40 to 56% |
+
+The scenes and movements differ, so this shows that the sounds now have a side, not how large the change is. In those 25 s the right was mostly 5 to 6 dB
+louder; whether that fits where the player stood is not known. 172 samples of 6.6 million reached full scale, 76 of them before the world was shown;
+the October recordings had none. The user approved the change after the session, without details on direction, speech or balance.
+
+The log has one dropout and eleven pauses of 21 to 60 ms in the sound thread. They lie at whole multiples of 1.365 s, the time in which a recording grows by
+256 KB, so the recording itself very likely caused them: `RECOMP_AUDIO_WAV` writes its file from the sound thread
+([UPSTREAM](UPSTREAM.md) item 80). Normal play does not record.
 
 ## 2026-12-31 Vulkan's speed against Direct3D 11
 

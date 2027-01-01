@@ -5,10 +5,11 @@ the performance plan and its [open work](PERFPLAN.md#open-work) are in [PERFPLAN
 results are in [FINDINGS.md](FINDINGS.md), and framework work is
 tracked in [UPSTREAM.md](UPSTREAM.md). The current framework pin is xboxrecomp
 v0.19.0 at `e71693bb389e604cefd2f39dc35cc18b1a8ff5c2` with 68 local patches
-and two selected upstream pull requests: open PR #405 (keyboard rebinding)
-and open PR #406 (mouse-layer fixes, aim-only mode and smoothing, three
-commits). Its reconstructed tree is
-`a577987c4cd7eaf9403b10b5b1bb4fb6ab2197ca`: the rebase's tree
+and five selected upstream pull requests, all open: #405 (keyboard rebinding),
+#406 (mouse-layer fixes, aim-only mode and smoothing, three
+commits), and since 2027-01-01 #491, #481 and #482 (where positioned sounds
+come out). Its reconstructed tree is
+`5598184f1f96fa08afd850168165501c7bc57621`: the rebase's tree
 `9575e4dbf5a410d0553bb2a40f35268203062118` plus patches 0053 (CPU clear
 rectangle), 0054 (EEPROM defaults comment), 0055 (controller remapping),
 0056-0058 (mouse aim), 0059 (the presenter's FSR 1), 0060 (a
@@ -22,9 +23,11 @@ written while the depth test is off), 0069 (a clear of depth alone reaches the G
 0070 (frames can be recorded and replayed), 0071 (the CPU rasterizer's fill rule),
 0072 (the flush wait's limit ignores the time a computer sleeps), 0073 (a comparison of the flush waits in one session) and
 0074 (a title selects the flush wait while it runs),
-with presenter-capture fixture stubs added to 0052 and 0057. 0059-0074 change
+with presenter-capture fixture stubs added to 0052 and 0057. 0059-0074 and the
+three sound pull requests change
 runtime code only, so the current generation needs a rebuild, not a
-regeneration. The tree before 0074 was
+regeneration. The tree before the three sound pull requests was
+`a577987c4cd7eaf9403b10b5b1bb4fb6ab2197ca`, before 0074
 `c4bce2db2f3808eb600895081e6a49fb1d798b9d`, before 0073
 `16e14b5160fdf78980693f30ca1f74c263c10f69`, before 0072
 `fcf5f3c2d4c89c6b9a6c43d2f87e53e54eb7d8a6`, before 0071
@@ -94,12 +97,6 @@ Open from the base work:
   [UPSTREAM](UPSTREAM.md#watch-at-the-next-rebase).
 - Decide whether to select any of these open pull requests before then
   ([UPSTREAM](UPSTREAM.md#pull-requests-to-consider-selecting)):
-  - #491 with #481 and #482 correct where positioned sounds come out. The first
-    two correct faults that apply to this title and keep every 3D sound in the
-    middle
-    ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
-    Recommended. *Gate:* rebuilt with all three, the user hears effects and
-    speech from the side they are on, with nothing too loud, thin or missing.
   - #488 removes a log line every 200 draws from the renderer's thread.
   - #461 adds the CPU stencil test, which would give the M01_b stencil
     hypothesis a CPU reference. It conflicts with the local stack.
@@ -884,9 +881,11 @@ sound returns, and the log names the loss and the return.
 
 **Remaining validation**
 
-1. **Deferred:** every positioned sound still comes out in the middle
-   ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)),
-   so select #491, #481 and #482 first. Then resume with a focused listening report for the fixed Simple
+1. Positioned sounds have a left and right since #491, #481 and #482 were
+   selected, and the user approved the change after one session
+   ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
+   Still open: whether effects and speech come from the correct side, and why the
+   right was 5 to 6 dB louder at the end of that session. Then resume with a focused listening report for the fixed Simple
    build (dialogue, gunfire, panning strength/direction, crackling, missing
    cues, balance, and ambience) and isolate the remaining symptom.
 2. If Accurate is pursued further, isolate its independent narrow/crackly

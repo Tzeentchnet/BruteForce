@@ -48,8 +48,9 @@ earlier rechecks are at the [end of this document](#earlier-rechecks).
   without a merge. 47 of the open ones are new since the 2026-12-22 recheck
   (#474 to #521; #520 is closed).
 - **Issues:** 8 open and 11 closed; see [Issues](#issues).
-- **The two selected pull requests,** #405 and #406, are open and their heads
-  are unchanged.
+- **The two pull requests selected then,** #405 and #406, are open and their
+  heads are unchanged. #491, #481 and #482 were selected on 2027-01-01
+  ([list](#selected-upstream-pull-requests)).
 - **This project's open threads:** nobody has answered the comments on
   [#306](https://github.com/sp00nznet/xboxrecomp/issues/306) (2026-12-22) or
   [#411](https://github.com/sp00nznet/xboxrecomp/pull/411) (2026-12-11).
@@ -89,7 +90,6 @@ Selecting any of these is the user's decision. None was built or run here.
 
 | Pull request | Why it could matter to Brute Force | What is not known |
 | --- | --- | --- |
-| [#491](https://github.com/sp00nznet/xboxrecomp/pull/491), with [#481](https://github.com/sp00nznet/xboxrecomp/pull/481) and [#482](https://github.com/sp00nznet/xboxrecomp/pull/482) | **Checked 2027-01-01: both faults apply to this title.** A positioned sound's first four routes go front left, back left, front right, back right, as the executable's own table says. The mixer gives both front speakers the left ear, so every 3D sound comes out in the middle. #481 reads the filter's bytes with the right sign; #491 should not be used without it. #482 keeps a low-pass filter from making a voice quieter. All three merge cleanly, add no switch, need no new generation, and pass their tests on the pinned tree ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)). | How it sounds: nobody has listened to it in the game. Whether the title's sounds use the low-pass filter. |
 | [#488](https://github.com/sp00nznet/xboxrecomp/pull/488) | The executor prints a line every 200 draws, and each one is a separate write on the renderer's thread. In a Direct3D 11 benchmark run of 2026-12-31 that was 42,654 of the log's 47,534 lines. It also stops looking up `RECOMP_APU_TRACE` at every trapped audio access. Merges cleanly. | The cost here. Its author measured 18% of the executor's thread and 4.5% of the title's in another game. #480 reports that it costs next to nothing when the log is an ordinary file. |
 | [#461](https://github.com/sp00nznet/xboxrecomp/pull/461) | The stencil test on the CPU renderer, which could give the M01_b stencil hypothesis a reference. | Conflicts in `nv2a_pb_exec.c`. Needs a check of format `0x41`. |
 | [#497](https://github.com/sp00nznet/xboxrecomp/pull/497) | `RtlUnwind` skips the cleanup handlers on every thread but the first. The title imports it. Merges cleanly. | No symptom is recorded. |
@@ -333,13 +333,19 @@ local proposal.
 
 [toolkit.py](../tools/toolkit.py) cherry-picks these open pull requests onto
 the v0.19.0 base before the local patches. Each is used as filed; this
-project has not commented on or amended it. On 2026-12-31 both were still open
-with the pinned heads and no review, and both merge cleanly with `main`.
+project has not commented on or amended it. On 2026-12-31 #405 and #406 were
+still open with the pinned heads and no review, and both merge cleanly with
+`main`. With #491, #481 and #482 the local patches apply unchanged; the tree is
+`5598184f1f96fa08afd850168165501c7bc57621`, and it differs from the one
+before only in `apu_vp.c`, `apu_state.h` and the `apu_vp` test.
 
-| PR | Purpose | Pinned commit | Status when selected (2026-12-12) |
+| PR | Purpose | Pinned commit | Status when selected |
 | --- | --- | --- | --- |
 | [#405](https://github.com/sp00nznet/xboxrecomp/pull/405) (moff3tt) | Keyboard rebinding: `RECOMP_KEY_<CONTROL>`, port layouts, a walk key, round diagonals; the Win32 window ignores `SC_KEYMENU` while the keyboard is a pad. | `1b44320ed6456d0e8229522f8663c38a14a89663` | Open, mergeable, one commit on v0.19.0. Selected 2026-12-12 for the launchers' Controls tab. Its `input_keyboard` checks and the frozen `input_keyboard_map` resolver pass on the combined tree. Patch 0039's `fb_present.c` hunk had its context refreshed to apply after it (same added lines). A retail smoke with `RECOMP_KEY_TRACE=1` printed the launcher's bindings, including a key moved off its default control. |
 | [#406](https://github.com/sp00nznet/xboxrecomp/pull/406) (moff3tt) | Mouse-and-keyboard layer (`mkb_input.c`): a held mouse button stays pressed; `RECOMP_MKB_KEYS=0` (aim only, keys left to #405); `RECOMP_MKB_LOOK_HOLD`; `RECOMP_MKB_SMOOTH=<ms>`; `RECOMP_MKB_TRACE`; the `tests/input_mkb` fixture. | `35bf8ba77ab7112f2dfea51ddf48c6100b08c598`, `6e1d8898ce2c79f2e4d9b8ec884b35cf3cccf5ce`, `a0ae84c1c2802587ac1eeaceda4defe18891d7f6` | Open, mergeable, three commits on v0.19.0. Selected 2026-12-12 for the launchers' mouse aim, which first set `RECOMP_MKB=1`, `_KEYS=0`, `_FULL` and `_SMOOTH`, and now sets `RECOMP_MKB=1`, `_KEYS=0`, `_LOOK=direct` (patch 0058), `_SENS` and `_INVERT_Y`. Its `input_mkb` fixture (21 checks; 32 with 0058) passes on the combined tree. Patch 0055's environment-variable table hunk had its context refreshed to #406's `RECOMP_MKB` row (same added line). Why smoothing matters here: the USB pad report, and so the layer's drain, runs on every 4 ms OHCI tick, while the title reads its pad once per world frame, so without a window it sees only the last tick's movement; the retail trace showed about 12 counts drained per poll from 30 counts per 10 ms. A retail run with the launcher's defaults turned the camera steadily right for rightward movement and held it still after ([FINDINGS](FINDINGS.md#2026-12-12-mouse-aim-turns-the-camera)). Patch 0056 (item 58) fixes where it holds the pointer, patch 0057 (item 59) makes the pointer actually hidden, and patch 0058 (item 61) hands the movement to the title's look hook instead of the stick. |
+| [#491](https://github.com/sp00nznet/xboxrecomp/pull/491) (BearddOddity) | A 3D voice's first two routes take the left ear and the next two the right one. | `676a1171ae7b7a0e274c5225141a897915e8154f` | Selected 2027-01-01, with the next two. Open, one commit on v0.19.0. The title programs the routes front left, back left, front right, back right, so both front speakers had the left ear ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)). |
+| [#481](https://github.com/sp00nznet/xboxrecomp/pull/481) (dimitris-lagos) | The direction filters' bytes are a sign bit and a magnitude. | `58a15594859f5b3a3f4c5316438c0178dc970f46` | Selected 2027-01-01. Open, one commit on v0.19.0. The title's own filters have this form. #491 needs it. |
+| [#482](https://github.com/sp00nznet/xboxrecomp/pull/482) (dimitris-lagos) | The voice's low-pass filter keeps its level below the cutoff. | `cd36004a9560aa857efeff024533a5b05d0b5295` | Selected 2027-01-01. Open, one commit on v0.19.0. Whether the title's sounds use the filter was not checked. |
 
 ## Previously selected, now in the base
 
@@ -1834,8 +1840,8 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     quieter. The fixture numbered the four routes 6, 7, 8, 9, while DirectSound
     programs 6, 8, 7, 9, so the merged change still gives both front speakers
     the left ear. Open [#491](https://github.com/sp00nznet/xboxrecomp/pull/491) corrects that, and open [#481](https://github.com/sp00nznet/xboxrecomp/pull/481) the sign of
-    the filter's bytes; this title needs both
-    ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
+    the filter's bytes; this title needs both, and both are selected since that
+    day ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
     *Status:* merged in v0.17.0; local patch 0035 was removed.
 
 38. **Correct and configure the `XC_VIDEO` EEPROM setting layout.**
@@ -3857,6 +3863,19 @@ own GPU back end, an extended interface for it, and its own pacing fixes.
     [#513](https://github.com/sp00nznet/xboxrecomp/pull/513) lets the idle GPU thread sleep, which matters to the same users (handhelds).
     *Before filing:* measure it, write the change with its fixture, search upstream again, and request explicit user approval.
     *Status:* recorded gap. Not filed.
+
+80. **Record the sound without holding up the sound thread.**
+    *Problem:* `RECOMP_AUDIO_WAV` writes its file with `fwrite` from the APU
+    frame thread. When the host takes long over a write, no sound is made
+    meanwhile, so the diagnostic can cause the dropouts that it is used to find.
+    *Evidence:* a retail session of 2027-01-01 logged eleven pauses of 21 to
+    60 ms and one dropout, all at whole multiples of 1.365 s, in which the file
+    grows by 256 KB ([FINDINGS](FINDINGS.md#2027-01-01-every-positioned-sound-comes-out-in-the-middle)).
+    A run without the recording was not made for comparison.
+    *Change:* none yet. Hand the samples to a writer thread through a ring.
+    *Tests:* extend `tests/apu_wav` with a slow file.
+    *Overlap:* not checked upstream.
+    *Status:* recorded gap; no local patch.
 
 ### Open upstream work to select or coordinate with
 

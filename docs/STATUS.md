@@ -76,10 +76,10 @@ North American executable.
   that now and then a single frame appeared in 640x480. That is fixed, and a
   fourth session had none while playing
   ([FINDINGS](FINDINGS.md#2026-12-31-single-640x480-frames-while-playing-on-vulkan)).
+  With VSync on, Vulkan waited for the display on the RTX 5070 and lost speed by it. That is fixed and tested, but not yet
+  tried in the game ([FINDINGS](FINDINGS.md#2026-12-31-vsync-held-the-vulkan-renderer-back)).
   **Vulkan is still marked experimental.** What is left before that
-  can go is another look at the zoomed picture (a little blurry in the fourth session; a likely cause is now fixed,
-  [FINDINGS](FINDINGS.md#2026-12-31-the-zooms-blur-now-goes-by-the-real-distance)),
-  a start from each launcher's window, a comparison of matched frames
+  can go is a start from each launcher's window, a comparison of matched frames
   with Direct3D 11 and the CPU renderer, and a speed comparison, where Vulkan must come
   within 10% of Direct3D 11 (user decision, 2026-12-31). Direct3D 11 remains the default.
 - A Vulkan-first default with D3D12 startup fallback remains the gated design

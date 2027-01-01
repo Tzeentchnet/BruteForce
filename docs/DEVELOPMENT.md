@@ -312,7 +312,16 @@ makes the driver refuse a shader, after which drawing must go on with the
 interpreters. To repeat the whole fixture with the interpreters, set
 `RECOMP_VULKAN_FIXED_SHADERS=0`.
 
-Two modes can be run alone. `--shaders` is that child. `--cost` is a measurement,
+The `--present-wait` child draws and flips on one thread while another shows the
+flips in a window with VSync on. The renderer must finish more than two flips
+for each refresh, so it may not wait for the display. Where nothing limits the
+window to a refresh rate, the check is left out. A small window appears for
+half a second.
+
+Each child can be run alone with its option, and there are two measurements.
+`--pace` prints the flips and pictures a second of the same two threads, with
+VSync off and on and with more and more to draw; it takes about 15 seconds.
+`--cost` is a measurement,
 not a test, and takes about 10 seconds: it prints the GPU time per draw, per
 pixel and per vertex for shaders of increasing length, and then the CPU time of
 a draw, of one check of a cached texture and of one picture read back, with

@@ -1486,6 +1486,12 @@ moved. Open items for F6 and F7 are listed in NEXTSTEPS.
    - *Checked:* `-k ground_by_default` in the D3D11 tests and `run_shadow_map_test` in the Vulkan fixture, both against a
      separate calculation of every pixel.
    - *In the game:* the user saw a proper shadow of the player on both. Enemies have none, as on the console according to the user.
+10. **VSync no longer holds the Vulkan renderer back (2026-12-31; synthetic).** Part of F-V6's search for lost time. The
+    presenter's copy waited in the shared queue for the display, and on NVIDIA all of the renderer's later work waited behind it. The
+    window's thread now waits instead. In a test at 4.5x on the RTX 5070, 72 flips a second became 134, the rate without VSync
+    ([FINDINGS](FINDINGS.md#2026-12-31-vsync-held-the-vulkan-renderer-back)).
+    - *Checked:* the Vulkan fixture's `--present-wait` child, which fails with the old code on the RTX 5070; both cards pass with
+      core and synchronization validation.
 
 ## G. Asset formats
 

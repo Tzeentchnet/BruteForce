@@ -180,7 +180,7 @@ typedef struct VulkanPresentState {
     uint32_t swap_count;
     VkCommandPool command_pool;
     VkCommandBuffer command;
-    VkSemaphore acquired;
+    VkFence acquired;           /* signaled when the display frees the image */
     VkFence fence;
     VulkanPresentBuffer cpu_upload;
     VulkanPresentImage cpu_image;
@@ -1596,7 +1596,7 @@ static void destroy_provider_resources(void)
         s_present.fn.DestroyFence(
             s_present.device.device, s_present.fence, NULL);
     if (s_present.acquired)
-        s_present.fn.DestroySemaphore(
+        s_present.fn.DestroyFence(
             s_present.device.device, s_present.acquired, NULL);
     if (s_present.command_pool)
         s_present.fn.DestroyCommandPool(
@@ -1624,9 +1624,6 @@ static int provider_initialize(void *context, void *window,
     };
     VkCommandBufferAllocateInfo command_info = {
         VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO
-    };
-    VkSemaphoreCreateInfo semaphore_info = {
-        VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
     };
     VkFenceCreateInfo fence_info = {
         VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
@@ -1675,10 +1672,10 @@ static int provider_initialize(void *context, void *window,
         present_error("allocating the presentation command buffer", result);
         return -1;
     }
-    result = s_present.fn.CreateSemaphore(
-        s_present.device.device, &semaphore_info, NULL, &s_present.acquired);
+    result = s_present.fn.CreateFence(
+        s_present.device.device, &fence_info, NULL, &s_present.acquired);
     if (result != VK_SUCCESS) {
-        present_error("creating the image-acquired semaphore", result);
+        present_error("creating the image-acquired fence", result);
         return -1;
     }
     result = s_present.fn.CreateFence(
@@ -2119,6 +2116,29 @@ static void record_overlay_upload(VkCommandBuffer command,
     s_present.overlay_uploaded = 1;
 }
 
+/*
+ * The next image of the swap chain, once the display no longer shows it. This
+ * thread waits for that, not the queue: the renderer submits to the same queue,
+ * and with VSync a copy that waits there for the image holds back everything
+ * submitted after it until the next refresh (on NVIDIA). The renderer then loses
+ * up to a refresh at each readback.
+ */
+static VkResult acquire_image(uint32_t *image_index)
+{
+    VkResult result = s_present.fn.AcquireNextImageKHR(
+        s_present.device.device, s_present.swapchain, UINT64_MAX,
+        VK_NULL_HANDLE, s_present.acquired, image_index);
+    VkResult waited;
+    if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR)
+        return result;
+    waited = s_present.fn.WaitForFences(
+        s_present.device.device, 1, &s_present.acquired, VK_TRUE, UINT64_MAX);
+    if (waited == VK_SUCCESS)
+        waited = s_present.fn.ResetFences(
+            s_present.device.device, 1, &s_present.acquired);
+    return waited == VK_SUCCESS ? result : waited;
+}
+
 static int provider_present(void *context, const uint32_t *pixels,
                             uint32_t width, uint32_t height,
                             int allow_source, uint64_t frame_id)
@@ -2132,7 +2152,6 @@ static int provider_present(void *context, const uint32_t *pixels,
     VkImageSubresourceRange range;
     VkSubmitInfo submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     VkPresentInfoKHR present = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
 #ifdef BRUTEFORCE_VULKAN_TESTING
     VkBufferImageCopy output_copy;
     VkBufferMemoryBarrier output_barrier = {
@@ -2203,9 +2222,7 @@ static int provider_present(void *context, const uint32_t *pixels,
     overlay = prepare_overlay();
     acquire_result = present_test_failure("acquire-surface-lost")
         ? VK_ERROR_SURFACE_LOST_KHR
-        : s_present.fn.AcquireNextImageKHR(
-            s_present.device.device, s_present.swapchain, UINT64_MAX,
-            s_present.acquired, VK_NULL_HANDLE, &image_index);
+        : acquire_image(&image_index);
     if (acquire_result == VK_ERROR_OUT_OF_DATE_KHR) {
         swapchain_result = recreate_swapchain();
         if (swapchain_result <= 0) {
@@ -2228,9 +2245,7 @@ static int provider_present(void *context, const uint32_t *pixels,
             return prepared;
         }
         overlay = prepare_overlay();
-        acquire_result = s_present.fn.AcquireNextImageKHR(
-            s_present.device.device, s_present.swapchain, UINT64_MAX,
-            s_present.acquired, VK_NULL_HANDLE, &image_index);
+        acquire_result = acquire_image(&image_index);
     }
     if (acquire_result != VK_SUCCESS &&
         acquire_result != VK_SUBOPTIMAL_KHR) {
@@ -2280,9 +2295,7 @@ static int provider_present(void *context, const uint32_t *pixels,
         s_present.test_filter_passes++;
 #endif
     }
-    /* The source stage is the acquire semaphore's wait stage, so the layout
-     * transition is ordered after the presentation engine releases the
-     * image (synchronization validation reports a hazard otherwise). */
+    /* acquire_image has waited until the display released the image. */
     image_barrier(
         s_present.command, s_present.swap_images[image_index],
         s_present.swap_layouts[image_index],
@@ -2391,9 +2404,6 @@ static int provider_present(void *context, const uint32_t *pixels,
         release_source(source);
         return -1;
     }
-    submit.waitSemaphoreCount = 1;
-    submit.pWaitSemaphores = &s_present.acquired;
-    submit.pWaitDstStageMask = &wait_stage;
     submit.commandBufferCount = 1;
     submit.pCommandBuffers = &s_present.command;
     submit.signalSemaphoreCount = 1;

@@ -685,6 +685,10 @@ the aspect-fitted final picture and its filter, VSync mode and
 presentation. The backend and
 provider share the selected instance, device, graphics queue and queue
 family; one lock supplies Vulkan's required external queue synchronization.
+Because the queue is shared, nothing that waits for the display may be
+submitted to it: the window's thread waits for the swap-chain image with a
+fence and submits its copy only then (`acquire_image`,
+[FINDINGS](FINDINGS.md#2026-12-31-vsync-held-the-vulkan-renderer-back)).
 The backend copies the finished color image during flip readback and still
 completes mandatory guest readback before framebuffer publication.
 
@@ -766,7 +770,8 @@ presentation:
 - The swap-chain image's first layout transition used `TOP_OF_PIPE` or
   `BOTTOM_OF_PIPE` as its source stage, so it was not ordered after the
   acquire semaphore's `TRANSFER` wait. Synchronization validation reported
-  a write-after-read hazard; the source stage is now `TRANSFER`.
+  a write-after-read hazard; the source stage is now `TRANSFER`. (Since
+  2026-12-31 a fence has replaced that semaphore.)
 
 Both GPUs now pass the fixture with core and synchronization validation.
 The comparison with D3D11 and its tolerance are in

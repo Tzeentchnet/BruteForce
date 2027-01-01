@@ -1627,9 +1627,11 @@ Steps, in order:
 6. **F-V6: Performance acceptance.** First attribute the movement gap
    (the reduced diagnostic showed 17.469 against 48.193 movement flips/s, a
    single unreviewed pair) using the existing bounded counters, and fix what
-   they attribute without skipping synchronization. Turn VSync off for the
-   comparison, or explain first why Vulkan's flips stop at the refresh rate with it on
-   ([FINDINGS](FINDINGS.md#2026-12-31-with-vsync-on-vulkans-flips-stop-at-the-refresh-rate)). Then run one
+   they attribute without skipping synchronization. *Done 2026-12-31 (synthetic):* with VSync
+   on, the renderer waited for the display
+   ([COMPLETED](COMPLETED.md#f-v-vulkan-as-a-first-class-renderer-choice) item 10).
+   The readback times of 2026-12-02 were measured with that fault, so do not
+   attribute the gap by them. Then run one
    same-generation A/B/A campaign of D3D11, Vulkan and D3D11 with matched
    scripted input. Report distinct world frames, the generation, thread
    count, options and run count. At three game runs this fits the campaign

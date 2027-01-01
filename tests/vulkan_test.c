@@ -4809,6 +4809,157 @@ static int run_cost_measurement(const char *xbe_path)
     return 1;
 }
 
+/* The window's side of run_present_pace: shows the newest flip again and again,
+ * as the framework's window thread does while the game draws. */
+static struct {
+    HANDLE ready;
+    volatile LONG64 flipped;            /* the newest published frame */
+    volatile LONG64 presents, longest;  /* calls; ticks of the longest one */
+    volatile LONG stop, failed;
+} s_pace;
+
+static DWORD WINAPI pace_window_thread(LPVOID unused)
+{
+    enum { SIDE = 4 };
+    static const char class_name[] = "BruteForceVulkanPaceFixture";
+    static uint32_t cpu[SIDE * SIDE];
+    WNDCLASSA window_class;
+    HWND window;
+    (void)unused;
+    memset(&window_class, 0, sizeof window_class);
+    window_class.lpfnWndProc = vulkan_present_window_proc;
+    window_class.hInstance = GetModuleHandleA(NULL);
+    window_class.lpszClassName = class_name;
+    RegisterClassA(&window_class);
+    window = CreateWindowExA(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, class_name,
+                             "Vulkan pace fixture", WS_POPUP | WS_VISIBLE, 0, 0, 320, 240,
+                             NULL, NULL, window_class.hInstance, NULL);
+    if (!window || recomp_present_provider_initialize(window, SIDE, SIDE) != 1)
+        InterlockedExchange(&s_pace.failed, 1);
+    SetEvent(s_pace.ready);
+    while (!s_pace.failed && !s_pace.stop) {
+        LARGE_INTEGER start, end;
+        pump_window_messages();
+        QueryPerformanceCounter(&start);
+        if (recomp_present_provider_present(cpu, SIDE, SIDE, 1, (uint64_t)s_pace.flipped) < 0)
+            InterlockedExchange(&s_pace.failed, 1);
+        QueryPerformanceCounter(&end);
+        if (end.QuadPart - start.QuadPart > s_pace.longest)
+            s_pace.longest = end.QuadPart - start.QuadPart;
+        InterlockedIncrement64(&s_pace.presents);
+    }
+    recomp_present_provider_shutdown();
+    if (window)
+        DestroyWindow(window);
+    UnregisterClassA(class_name, window_class.hInstance);
+    return 0;
+}
+
+/*
+ * How many frames a second the renderer finishes while another thread shows
+ * them in a window. The renderer must not wait for the display: what it finishes
+ * before the next refresh is the game's time. As a test, VSync on and nothing to
+ * draw; to measure (--pace), also VSync off and more and more to draw.
+ */
+static int run_present_pace(const char *xbe_path, int measure)
+{
+    enum { SIDE = 640 };
+    static const unsigned layers[] = { 0, 40, 160, 320 };
+    const double length = measure ? 1.5 : 0.4;
+    const unsigned loads = measure ? sizeof layers / sizeof layers[0] : 1;
+    const uint32_t color_va = XBOX_CONTIG_BASE + 0x100000;
+    Nv2aRenderState state = default_state();
+    BruteforceRendererStartupResult result;
+    Nv2aSurface surface;
+    Nv2aVertex quad[6];
+    Nv2aBatch batch;
+    LARGE_INTEGER frequency;
+    unsigned vsync, load;
+
+    if (!initialize_memory(xbe_path))
+        return 0;
+    CHECK(_putenv_s("RECOMP_VULKAN_PRESENT", "1") == 0, "present with Vulkan");
+    QueryPerformanceFrequency(&frequency);
+    memset(&surface, 0, sizeof surface);
+    surface.color_va = color_va;
+    surface.width = surface.height = SIDE;
+    surface.pitch = SIDE * 4;
+    surface.bytes_per_pixel = 4;
+    surface.aa_sx = surface.aa_sy = 1;
+    memset(&batch, 0, sizeof batch);
+    batch.vertices = quad;
+    batch.count = 6;
+    batch.state = &state;
+    state.blend_enable = 1;
+    state.blend_src = 0x302;
+    state.blend_dst = 0x303;
+    make_quad(quad, 0, 0, SIDE, SIDE, 0, 0x10FFFFFFu);
+    for (vsync = !measure; vsync < 2; ++vsync) {
+        HANDLE thread;
+        uint64_t frame = 1;
+        double flips = 0, shown = 0;
+
+        CHECK(_putenv_s("RECOMP_PRESENT_VSYNC", vsync ? "1" : "0") == 0, "set VSync");
+        result = bruteforce_vulkan_install(NULL);
+        if (result.status == BRUTEFORCE_RENDERER_STARTUP_UNAVAILABLE)
+            return 77;
+        CHECK(result.status == BRUTEFORCE_RENDERER_STARTUP_SUCCESS, result.reason);
+        memset(&s_pace, 0, sizeof s_pace);
+        s_pace.ready = CreateEventA(NULL, TRUE, FALSE, NULL);
+        bruteforce_vulkan_present_test_next_frame(frame);
+        thread = CreateThread(NULL, 0, pace_window_thread, NULL, 0, NULL);
+        CHECK(s_pace.ready && thread, "start the window's thread");
+        WaitForSingleObject(s_pace.ready, INFINITE);
+        for (load = 0; load < loads && !s_pace.failed; ++load) {
+            LARGE_INTEGER start, now, before;
+            LONG64 presents;
+            uint64_t first;
+            double seconds, longest = 0;
+            unsigned i, warm;
+
+            for (warm = 0; warm < 2; ++warm) {
+                s_pace.longest = 0;
+                presents = s_pace.presents;
+                first = frame;
+                longest = 0;
+                QueryPerformanceCounter(&start);
+                do {
+                    QueryPerformanceCounter(&before);
+                    bruteforce_vulkan_test_clear(&surface, &state, 0xF0, 0xFF204060u, 0);
+                    for (i = 0; i < layers[load]; ++i)
+                        bruteforce_vulkan_test_draw(&surface, &batch);
+                    CHECK(bruteforce_vulkan_test_flip_readback(color_va), "publish a frame");
+                    bruteforce_vulkan_present_test_next_frame(frame + 1);
+                    InterlockedExchange64(&s_pace.flipped, (LONG64)frame++);
+                    QueryPerformanceCounter(&now);
+                    seconds = (double)(now.QuadPart - before.QuadPart) / frequency.QuadPart;
+                    if (seconds > longest)
+                        longest = seconds;
+                    seconds = (double)(now.QuadPart - start.QuadPart) / frequency.QuadPart;
+                } while (seconds < (warm ? length : 0.2));
+            }
+            flips = (frame - first) / seconds;
+            shown = (s_pace.presents - presents) / seconds;
+            printf("VSync %u, %3u layers: %7.1f flips/s (longest %6.2f ms), %7.1f presents/s"
+                   " (longest %6.2f ms)\n", vsync, layers[load], flips, longest * 1000, shown,
+                   1000.0 * s_pace.longest / frequency.QuadPart);
+        }
+        InterlockedExchange(&s_pace.stop, 1);
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+        CloseHandle(s_pace.ready);
+        CHECK(!s_pace.failed, "the window's thread presented");
+        /* Where no refresh holds the window back, there is nothing to compare. */
+        if (!measure && shown < 600)
+            CHECK(flips > shown * 2, "VSync does not make the renderer wait for the display");
+        bruteforce_vulkan_present_test_next_frame(0);
+        CHECK(bruteforce_vulkan_test_validation_errors() == 0, "no validation errors");
+        bruteforce_vulkan_shutdown();
+    }
+    xbox_MemoryLayoutShutdown();
+    return 1;
+}
+
 static int run_tests(const char *xbe_path)
 {
     BruteforceRendererStartupResult result;
@@ -5035,6 +5186,8 @@ static int run_tests(const char *xbe_path)
     CHECK(run_child(xbe_path, "native", "--native", "native-scale"),
           "run native-scale Vulkan fixture");
     CHECK(run_child(xbe_path, "", "--shaders", "shader"), "run Vulkan shader fixture");
+    CHECK(run_child(xbe_path, "", "--present-wait", "present-wait"),
+          "draw while the window waits for the display");
     CHECK(_putenv_s("RECOMP_GPU_SCALE_RATIO", "2") == 0 &&
           _putenv_s("RECOMP_GPU_MIPS", "1") == 0 &&
           _putenv_s("RECOMP_GPU_UPSCALE_MIP_BIAS", "auto") == 0,
@@ -5103,9 +5256,13 @@ int main(int argc, char **argv)
         result = run_shader_tests(argv[1]);
     else if (argc == 3 && strcmp(argv[2], "--cost") == 0)
         result = run_cost_measurement(argv[1]);
+    else if (argc == 3 && strcmp(argv[2], "--pace") == 0)
+        result = run_present_pace(argv[1], 1);
+    else if (argc == 3 && strcmp(argv[2], "--present-wait") == 0)
+        result = run_present_pace(argv[1], 0);
     else if (argc != 2) {
         fprintf(stderr, "usage: vulkan_test <synthetic.xbe>"
-                        " [--scaled|--native|--ratio|--time|--census|--shaders|--cost]\n");
+                        " [--scaled|--native|--ratio|--time|--census|--shaders|--present-wait|--cost|--pace]\n");
         return 2;
     } else
         result = run_tests(argv[1]);

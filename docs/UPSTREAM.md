@@ -362,7 +362,10 @@ With the user's approval, a comment was posted to #306 on 2026-12-02
 status: awaiting maintainer answers to Q1/Q2 and #380. It supplies the
 [per-flip readback measurement](./FINDINGS.md#2026-12-02-per-flip-colour-readback-cost-vulkan-and-d3d11)
 for #380 and proposes keeping per-flip readback as the safe default, with
-on-demand readback as a declared opt-in. It notes that local 0016 also chose a
+on-demand readback as a declared opt-in. (Found 2026-12-31: its Vulkan times, 7.6 to 12.5 ms a flip, probably include
+waiting for the display, a fault of this project's presenter that is now fixed
+([FINDINGS](FINDINGS.md#2026-12-31-vsync-held-the-vulkan-renderer-back)).
+Repeat the measurement, then correct the comment; both need the user's approval.) It notes that local 0016 also chose a
 separate optional table and offers patch 0048's provider as the
 host-registered presentation route for rtaranu's Q2. It also proposes a shared
 version/size/capability header as the next PR, then durable failure, and

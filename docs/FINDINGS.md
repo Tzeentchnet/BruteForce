@@ -10,11 +10,14 @@ asset formats and importer research in
 in [RENDERING.md](./RENDERING.md), and general framework contributions are
 in [UPSTREAM.md](./UPSTREAM.md).
 
-## 2026-12-31 With VSync on, Vulkan's flips stop at the refresh rate
+## 2026-12-31 VSync held the Vulkan renderer back
 
-**In two sessions of play with VSync on, Vulkan never counted more flips than the display's refresh rate of about 144 Hz. In one on
-Direct3D 11 the count went far above it. A speed comparison with VSync on would therefore measure the display.** Found in the logs of sessions
-that were played for other reasons; the play was not matched, and these are flips, not distinct world frames.
+**With VSync on, the Vulkan renderer waited for the display on the RTX 5070. It could not finish more flips than the
+display has refreshes, and it also lost speed below that: in a test that draws for about 7.5 ms a frame, 72 flips a second instead of 133. Fixed; the
+test now reaches the same rate with VSync on as with it off. Not yet seen in the game.**
+
+*How it was noticed.* In two sessions of play with VSync on, Vulkan never counted more flips than the display's refresh rate of about
+144 Hz. In one on Direct3D 11 the count went far above it. The play was not matched, and these are flips, not distinct world frames:
 
 | Session (RTX 5070, 4.5x, VSync on) | Highest 10-second rate | Flips per second in the last minute |
 | --- | --- | --- |
@@ -22,9 +25,41 @@ that were played for other reasons; the play was not matched, and these are flip
 | Vulkan, `4d2edb9`, 160 s | 143.4 | 64 to 143 |
 | Direct3D 11, `4d2edb9`, 195 s | 376.5 | 184 to 245 |
 
-*Hypothesis, not tested:* Vulkan's swap chain is in FIFO mode with VSync, so presenting waits for the display. Presenting and
-drawing share one queue and its lock (`bruteforce_vulkan_present_queue_lock`), so the renderer waits as well. A player sees
-no more than 144 pictures a second either way; whether the wait costs time where the game runs slower than that is unknown.
+*Cause.* The window's thread asked for the next image of the swap chain and submitted its copy at once, with a semaphore that
+is signaled when the display lets go of that image. The renderer submits to the same queue. On the NVIDIA driver, everything
+submitted after that copy waited with it, until the next refresh. The renderer waits for its own work at least once a flip, for the
+readback, so each flip could lose up to a refresh. A first explanation, that the two threads hold up each other through the lock of the queue, was wrong: the
+lock is unchanged, and the limit is gone.
+
+*Fix.* The window's thread now waits for the image itself, with a fence, and submits its copy only then (`acquire_image`). Nothing that
+waits for the display is in the queue any more. Readback, PFB, semaphore and flip ordering of the game are unchanged, and the
+window still shows one picture for each refresh.
+
+Measured with the new `bruteforce_vulkan_test --pace`, one run each: one thread draws and flips, another shows the flips in a window on
+the 144 Hz display. The numbers are flips per second of that test, Release, without validation:
+
+| Card, scale | Layers drawn | VSync off | VSync on, before | VSync on, after |
+| --- | --- | --- | --- | --- |
+| RTX 5070, 4.5x | 0 | 1,823 | 144 | 1,969 |
+| RTX 5070, 4.5x | 40 | 386 | 144 | 405 |
+| RTX 5070, 4.5x | 160 | 133 | 72 | 134 |
+| RTX 5070, 4.5x | 320 | 72 | 54 | 72 |
+| Radeon, 1x | 0 | 1,561 | 1,728 | 1,721 |
+| Radeon, 1x | 160 | 112 | 112 | 112 |
+
+The window showed 144 pictures a second in every row with VSync on. The Radeon's driver did not have the fault.
+
+*Tests.* `--present-wait`, which the fixture now runs, requires more than two flips for each refresh. It fails with the old
+code on the RTX 5070 (144.0 flips, 141.5 pictures) and passes with the new on both cards, without validation errors.
+
+*Not covered:*
+
+- The game. Whether a player notices it is open. The renderer now runs as fast as it can with VSync on, as Direct3D 11 does, which also means more
+  work for the graphics card than before.
+- The [readback measurement of 2026-12-02](#2026-12-02-per-flip-colour-readback-cost-vulkan-and-d3d11) was made with this fault, VSync on
+  and the same card. Its Vulkan times (7.6 to 12.5 ms a flip) are probably too high. It has not been repeated.
+- The slow Vulkan run of the November pair (17.469 flips a second in movement, [PERFPLAN](PERFPLAN.md)) was made before Vulkan had its own
+  presentation, so this fault does not explain it.
 
 ## 2026-12-31 Characters cast no shadows on the GPU renderers
 
@@ -3667,6 +3702,11 @@ its periodic line rounded to 0.01 ms per interval and includes its
 coherent-surface fast path. Movement flip rates were 28.8-31.1 flips/s on
 Vulkan and 48.8-52.7 flips/s on D3D11 (flips, not distinct world frames; the
 campaign is unreviewed and exited with the benchmark's inconclusive status).
+
+**Caution, added 2026-12-31:** the three Vulkan runs presented with VSync on (`mode=2`, FIFO, in their logs), on the card where
+[VSync held the renderer back](#2026-12-31-vsync-held-the-vulkan-renderer-back) until then. Their waits, and so
+the readback times and flip rates above, probably include waiting for the display. How much is unknown until the
+measurement is repeated. The D3D11 runs are not affected.
 
 **Hypothesis, not measured:** most Vulkan readback time is CPU/GPU
 serialization at the frame boundary rather than transfer cost, so on-demand
